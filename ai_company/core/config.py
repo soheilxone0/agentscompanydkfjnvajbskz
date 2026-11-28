@@ -1,0 +1,112 @@
+"""Runtime configuration for AI Company OS.
+
+Everything is environment-driven so the same code runs locally, in Docker and
+in CI.  No paid service is required: the default provider is a deterministic
+offline model that exercises the full orchestration pipeline.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _env_str(name: str, default: str) -> str:
+    value = os.getenv(name)
+    return value.strip() if value and value.strip() else default
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.getenv(name, "").strip() or default)
+    except ValueError:
+        return default
+
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.getenv(name, "").strip() or default)
+    except ValueError:
+        return default
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+@dataclass
+class Settings:
+    """All knobs of the company, with safe defaults."""
+
+    company_name: str = field(default_factory=lambda: _env_str("COMPANY_NAME", "AI Company OS"))
+    founder_name: str = field(default_factory=lambda: _env_str("COMPANY_FOUNDER", "Founder"))
+    data_dir: Path = field(default_factory=lambda: Path(_env_str("COMPANY_DATA_DIR", str(REPO_ROOT / "data"))))
+    seed_knowledge_dir: Path = field(
+        default_factory=lambda: Path(_env_str("COMPANY_SEED_KNOWLEDGE", str(REPO_ROOT / "knowledge" / "seed")))
+    )
+    yaml_agents_dir: Path = field(
+        default_factory=lambda: Path(_env_str("COMPANY_AGENTS_DIR", str(REPO_ROOT / "agents")))
+    )
+    llm_provider: str = field(default_factory=lambda: _env_str("COMPANY_LLM_PROVIDER", "mock"))
+    llm_model: str = field(default_factory=lambda: _env_str("COMPANY_LLM_MODEL", "company-mock-1"))
+    llm_base_url: str = field(default_factory=lambda: _env_str("COMPANY_LLM_BASE_URL", ""))
+    llm_api_key: str = field(default_factory=lambda: _env_str("COMPANY_LLM_API_KEY", ""))
+    llm_temperature: float = field(default_factory=lambda: _env_float("COMPANY_LLM_TEMPERATURE", 0.6))
+    llm_max_tokens: int = field(default_factory=lambda: _env_int("COMPANY_LLM_MAX_TOKENS", 900))
+    llm_timeout: float = field(default_factory=lambda: _env_float("COMPANY_LLM_TIMEOUT", 90.0))
+    embedding_provider: str = field(default_factory=lambda: _env_str("COMPANY_EMBEDDING_PROVIDER", "hashing"))
+    embedding_model: str = field(
+        default_factory=lambda: _env_str("COMPANY_EMBEDDING_MODEL", "text-embedding-3-small")
+    )
+    embedding_dim: int = field(default_factory=lambda: _env_int("COMPANY_EMBEDDING_DIM", 512))
+    max_rounds: int = field(default_factory=lambda: _env_int("COMPANY_MAX_ROUNDS", 6))
+    max_turns: int = field(default_factory=lambda: _env_int("COMPANY_MAX_TURNS", 48))
+    max_seconds: int = field(default_factory=lambda: _env_int("COMPANY_MAX_SECONDS", 900))
+    max_tokens_budget: int = field(default_factory=lambda: _env_int("COMPANY_MAX_TOKENS", 240_000))
+    evolution_enabled: bool = field(default_factory=lambda: _env_bool("COMPANY_EVOLUTION", True))
+    evolution_min_messages: int = field(default_factory=lambda: _env_int("COMPANY_EVOLUTION_MIN_MESSAGES", 2))
+    max_learned_notes: int = field(default_factory=lambda: _env_int("COMPANY_MAX_NOTES", 24))
+    founder_token: str = field(default_factory=lambda: _env_str("COMPANY_FOUNDER_TOKEN", "local-founder"))
+    require_founder_token: bool = field(
+        default_factory=lambda: _env_bool("COMPANY_REQUIRE_FOUNDER_TOKEN", False)
+    )
+    cors_origins: str = field(default_factory=lambda: _env_str("COMPANY_CORS_ORIGINS", "*"))
+    openagents_base_url: str = field(
+        default_factory=lambda: _env_str("OPENAGENTS_BASE_URL", "http://localhost:8700")
+    )
+    openagents_enabled: bool = field(default_factory=lambda: _env_bool("OPENAGENTS_ENABLED", True))
+    api_base_url: str = field(default_factory=lambda: _env_str("COMPANY_API_URL", "http://localhost:8088"))
+
+    @property
+    def db_path(self) -> Path:
+        return self.data_dir / "company.db"
+
+    @property
+    def artifacts_dir(self) -> Path:
+        return self.data_dir / "artifacts"
+
+    @property
+    def uploads_dir(self) -> Path:
+        return self.data_dir / "uploads"
+
+    def ensure_dirs(self) -> None:
+        for path in (self.data_dir, self.artifacts_dir, self.uploads_dir):
+            path.mkdir(parents=True, exist_ok=True)
+
+
+_settings: Settings | None = None
+
+
+def get_settings(refresh: bool = False) -> Settings:
+    """Process-wide settings singleton (tests may reset it)."""
+    global _settings
+    if _settings is None or refresh:
+        _settings = Settings()
+        _settings.ensure_dirs()
+    return _settings

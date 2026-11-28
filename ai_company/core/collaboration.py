@@ -1,0 +1,912 @@
+"""Multi-agent collaboration engine.
+
+This is the part the founder asked for explicitly: agents that talk to *each
+other*, disagree, critique each other's work, revise, and only then let the CEO
+summarise.  It is round-based and event-sourced, with hard budgets so a group of
+models can never loop forever.
+
+A round looks like:
+
+1. CEO chairs: states the question for the round and names who must answer whom.
+2. Direct exchanges: agent A critiques agent B's last claim, B answers directly
+   (``reply_to`` points at A's message), and the room can join.
+3. Votes: on open decision topics each specialist records a stance with a
+   rationale; conflicting stances are surfaced, not hidden.
+4. Review: the QA gate consumes the produced artifact and either approves or
+   requests changes; a revision turn is granted once.
+5. CEO synthesis: decisions, dissent and next actions are written down.
+
+Budgets: ``max_rounds``, ``max_turns``, ``max_seconds`` and ``max_tokens`` are
+enforced before every turn; the stop reason is recorded on the project.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+from pydantic import BaseModel, Field
+
+from ..models import (
+    AgentProfile, AgentStatus, Artifact, Decision, DecisionStatus, EventRecord, Intent, Message,
+    ModelConfig, Project, ProjectStatus, Room, Stance, Task, TaskStatus, now_ts,
+)
+from ..org.directory import AgentDirectory, get_directory
+from ..org.evolution import EvolutionEngine
+from .bus import EventBus, IntentTracker, get_bus, get_tracker
+from .config import Settings, get_settings
+from .db import Database, get_db
+from .knowledge import KnowledgeBase, get_knowledge
+from .llm import LLMResponse, build_llm, call_llm, parse_json
+
+logger = logging.getLogger(__name__)
+
+MAX_ROOM_CONTEXT_CHARS = 5200
+
+
+class GuardrailError(RuntimeError):
+    """Raised when a budget or policy stops the run."""
+
+
+class BudgetState(BaseModel):
+    max_rounds: int = 6
+    max_turns: int = 48
+    max_seconds: int = 900
+    max_tokens: int = 240_000
+    rounds: int = 0
+    turns: int = 0
+    tokens: int = 0
+    started_at: float = Field(default_factory=time.time)
+    stop_reason: str = ""
+
+    def elapsed(self) -> float:
+        return time.time() - self.started_at
+
+    def check(self) -> Optional[str]:
+        if self.turns >= self.max_turns:
+            return f"turn budget exhausted ({self.max_turns} turns)"
+        if self.tokens >= self.max_tokens:
+            return f"token budget exhausted ({self.max_tokens} tokens)"
+        if self.elapsed() >= self.max_seconds:
+            return f"time budget exhausted ({self.max_seconds}s)"
+        return None
+
+    def snapshot(self) -> Dict[str, Any]:
+        return {
+            "turns": self.turns, "rounds": self.rounds, "tokens": self.tokens,
+            "seconds": round(self.elapsed(), 2), "max_turns": self.max_turns,
+            "max_rounds": self.max_rounds, "max_tokens": self.max_tokens,
+            "max_seconds": self.max_seconds, "stop_reason": self.stop_reason,
+        }
+
+
+class TurnOutcome(BaseModel):
+    message: Message
+    stance: str = "support"
+    confidence: float = 0.6
+    open_question: str = ""
+    tokens: int = 0
+
+
+class CollaborationEngine:
+    def __init__(
+        self,
+        *,
+        db: Optional[Database] = None,
+        directory: Optional[AgentDirectory] = None,
+        knowledge: Optional[KnowledgeBase] = None,
+        bus: Optional[EventBus] = None,
+        tracker: Optional[IntentTracker] = None,
+        settings: Optional[Settings] = None,
+        evolution: Optional[EvolutionEngine] = None,
+    ):
+        self.settings = settings or get_settings()
+        self.db = db or get_db()
+        self.directory = directory or get_directory()
+        self.knowledge = knowledge or get_knowledge()
+        self.bus = bus or get_bus()
+        self.tracker = tracker or get_tracker()
+        self.evolution = evolution or EvolutionEngine(
+            db=self.db, directory=self.directory, bus=self.bus, settings=self.settings,
+            knowledge=self.knowledge,
+        )
+
+    # ================================================================= helpers
+    async def _emit(self, type: str, **kwargs) -> EventRecord:
+        return await self.bus.publish(type, **kwargs)
+
+    def _system_message(self, room_id: str, text: str, *, intent: str = "system",
+                        project_id: Optional[str] = None, metadata: Optional[Dict[str, Any]] = None) -> Message:
+        message = Message(room_id=room_id, sender_id="system", sender_kind="system",
+                          text=text, intent=intent, metadata=metadata or {})
+        self.db.save_message(message, project_id=project_id)
+        return message
+
+    async def post_human_message(self, room_id: str, text: str, sender: str = "founder",
+                                 project_id: Optional[str] = None,
+                                 mentions: Optional[List[str]] = None) -> Message:
+        message = Message(room_id=room_id, sender_id=sender, sender_kind="human", text=text,
+                          intent="chair", mentions=mentions or [], metadata={"project_id": project_id})
+        self.db.save_message(message, project_id=project_id)
+        await self._emit("room.message", room_id=room_id, project_id=project_id, message=text[:200],
+                         payload={"sender": sender, "message_id": message.message_id})
+        return message
+
+    def room_transcript(self, room_id: str, limit: int = 60) -> List[Message]:
+        rows = self.db.list_messages(room_id, limit=limit)
+        return [Message(**row) for row in rows]
+
+    def _room_context(self, room_id: str, current_agent: str, limit: int = 60) -> Tuple[str, Dict[str, str]]:
+        """Render a compact transcript and map message_id -> short ref."""
+        messages = self.room_transcript(room_id, limit=limit)
+        lines: List[str] = []
+        refs: Dict[str, str] = {}
+        total = 0
+        for msg in reversed(messages):
+            if msg.sender_kind == "agent":
+                name = msg.sender_id
+                agent = self.directory.try_get(msg.sender_id)
+                if agent:
+                    name = f"{agent.name} ({agent.agent_id})"
+            elif msg.sender_kind == "human":
+                name = "FOUNDER"
+            else:
+                name = "SYSTEM"
+            text = msg.text.strip()
+            if len(text) > 900:
+                text = text[:900] + " …"
+            label = f"[{msg.sender_id}::{msg.message_id[-4:]}]"
+            refs[msg.message_id] = msg.message_id
+            block = f"{label} {name} · {msg.intent}\n{text}"
+            if total + len(block) > MAX_ROOM_CONTEXT_CHARS:
+                break
+            lines.append(block)
+            total += len(block)
+        lines.reverse()
+        return "\n\n".join(lines), refs
+
+    def _model_config(self, agent: AgentProfile, project: Optional[Project] = None) -> ModelConfig:
+        cfg = agent.model.model_copy()
+        if cfg.provider == "inherit" and cfg.model == "inherit":
+            company = self.db.get_company() or {}
+            default = (company.get("default_model") or {})
+            if default.get("provider") and default["provider"] != "inherit":
+                cfg.provider = default["provider"]
+            if default.get("model") and default["model"] != "inherit":
+                cfg.model = default["model"]
+        return cfg
+
+    # =================================================================== turns
+    async def run_turn(
+        self,
+        agent: AgentProfile,
+        project: Project,
+        room: Room,
+        *,
+        instructions: str,
+        round_no: int,
+        budget: BudgetState,
+        purpose: str = "turn",
+        json_mode: bool = True,
+        reply_to: Optional[str] = None,
+        task_id: Optional[str] = None,
+    ) -> TurnOutcome:
+        """One focused contribution from one agent, with knowledge + memory."""
+        stop = budget.check()
+        if stop:
+            budget.stop_reason = stop
+            raise GuardrailError(stop)
+        if agent.status != AgentStatus.ACTIVE:
+            raise GuardrailError(f"Agent {agent.agent_id} is {agent.status}")
+
+        transcript, _refs = self._room_context(room.room_id, agent.agent_id)
+
+        # knowledge retrieval scoped to the agent
+        query = f"{project.goal} {instructions}"
+        context = self.knowledge.answer_context(query, scopes=agent.knowledge_scopes,
+                                               agent_id=agent.agent_id, top_k=3)
+        citations = context.get("citations", [])
+        if citations:
+            agent.metrics.knowledge_hits += len(citations)
+
+        others = ", ".join(
+            f"{a.name} ({a.agent_id}, {a.role})" for a in self.directory.list()
+            if a.agent_id in project.team and a.agent_id != agent.agent_id
+        ) or "no other specialists"
+
+        task_section = ""
+        if task_id:
+            task_row = self.db.get_task(task_id)
+            if task_row:
+                task = Task(**task_row)
+                task_section = (
+                    f"\nYOUR OPEN TASK\n{task.title} - {task.description}\n"
+                    f"Status: {task.status.value if hasattr(task.status, 'value') else task.status}"
+                )
+
+        user_prompt = f"""PROJECT: {project.name}
+OBJECTIVE: {project.goal}
+CONSTRAINTS: {'; '.join(project.constraints) or 'none stated'}
+ROUND {round_no} of {budget.max_rounds} | turns left: {max(0, budget.max_turns - budget.turns)}
+TEAMMATES YOU CAN TALK TO DIRECTLY: {others}
+{task_section}
+
+CONVERSATION SO FAR (most recent last)
+{transcript or '(this is the first message in the room)'}
+
+EVIDENCE FROM YOUR KNOWLEDGE BASE
+{context.get('text') or '(no matching document - say so instead of inventing sources)'}
+
+WHAT THE COMPANY NEEDS FROM YOU NOW
+{instructions}
+
+[[TASK:{purpose}]]
+Reply as JSON with these keys:
+{{"content": "your message to the room, 90-220 words, addressing specific teammates by name when you disagree",
+ "intent": "propose|critique|support|answer|question|warn|refine|synthesize|vote",
+ "stance": "support|object|abstain",
+ "confidence": 0.0-1.0,
+ "open_question": "the single question that would most improve this plan (or empty)",
+ "cites_knowledge": true/false}}"""
+        cfg = self._model_config(agent, project)
+        llm = build_llm(self.settings, cfg)
+        response: LLMResponse = await call_llm(
+            llm,
+            [
+                {"role": "system", "content": agent.system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            temperature=cfg.temperature if cfg.temperature is not None else self.settings.llm_temperature,
+            max_tokens=cfg.max_tokens or self.settings.llm_max_tokens,
+            json_mode=json_mode,
+            agent_id=agent.agent_id,
+            project_id=project.project_id,
+            kind=purpose,
+        )
+
+        data = parse_json(response.text, {})
+        content = (data.get("content") or data.get("text") or "").strip()
+        if not content:
+            # structured purposes (review/vote/synthesis, or a malformed reply)
+            structured = {k: v for k, v in data.items() if k in {
+                "verdict", "score", "findings", "required_changes", "blocking", "resolution",
+                "rationale", "requires_founder_approval", "dissenting_views", "summary", "next_actions",
+            }}
+            if structured:
+                content = "\n".join(f"{k.replace('_', ' ')}: {v}" for k, v in structured.items())
+            else:
+                clean = response.text.strip()
+                content = clean if clean and not clean.startswith("{") else (
+                    f"{agent.name} has no contribution this round."
+                )
+        if not content:
+            content = f"{agent.name} has no contribution this round."
+        intent = str(data.get("intent") or self._default_intent(agent)).lower()
+        if intent not in {i.value for i in Intent}:
+            intent = self._default_intent(agent)
+        stance = str(data.get("stance") or "support").lower()
+        if stance not in {s.value for s in Stance}:
+            stance = "support"
+
+        message = Message(
+            room_id=room.room_id, sender_id=agent.agent_id, sender_kind="agent",
+            text=content, intent=intent, reply_to=reply_to, task_id=task_id,
+            round=round_no, metadata={
+                "stance": stance,
+                "confidence": data.get("confidence", 0.6),
+                "citations": citations,
+                "project_id": project.project_id,
+                "open_question": data.get("open_question", ""),
+                "raw_response": response.text[:4000],
+                "provider": response.provider,
+                "model": response.model,
+            },
+        )
+        self.db.save_message(message, project_id=project.project_id)
+
+        # accounting + memory
+        budget.turns += 1
+        budget.tokens += response.tokens_in + response.tokens_out
+        agent.metrics.turns += 1
+        agent.metrics.messages += 1
+        if intent == "critique":
+            agent.metrics.critiques_given += 1
+        if intent == "support":
+            agent.metrics.approvals += 1
+        self.tracker.record(project.project_id, agent.agent_id, intent)
+        self.directory.save(agent)
+
+        await self._emit(
+            "agent.turn", project_id=project.project_id, agent_id=agent.agent_id, room_id=room.room_id,
+            message=content[:180],
+            payload={"intent": intent, "stance": stance, "round": round_no,
+                     "citations": [c["doc_id"] for c in citations], "tokens": response.tokens_in + response.tokens_out},
+        )
+        return TurnOutcome(
+            message=message, stance=stance,
+            confidence=float(data.get("confidence") or 0.6),
+            open_question=str(data.get("open_question") or ""),
+            tokens=response.tokens_in + response.tokens_out,
+        )
+
+    @staticmethod
+    def _default_intent(agent: AgentProfile) -> str:
+        if agent.is_ceo:
+            return "chair"
+        if agent.agent_id in {"qa_reviewer", "financial_analyst"}:
+            return "critique"
+        if agent.agent_id == "legal_risk":
+            return "warn"
+        return "propose"
+
+    # =============================================================== planning
+    async def plan_project(self, project: Project, founder_request: str,
+                           budget: BudgetState) -> Dict[str, Any]:
+        ceo = self.directory.get_ceo()
+        roster = [a for a in self.directory.list()
+                  if not a.is_ceo and a.status == AgentStatus.ACTIVE]
+        roster_desc = "\n".join(f"- {a.agent_id}: {a.role} - {a.mission}" for a in roster)
+        prompt = f"""You are the CEO of an AI company. The founder asked:
+
+REQUEST: {founder_request}
+
+Available specialists:
+{roster_desc}
+
+Produce a JSON plan:
+{{"project_name": "short name",
+ "objective": "one sentence",
+ "team": ["agent_id", ...]  // 5-8 specialists actually needed
+ "tasks": [{{"role": "agent_id", "title": "...", "description": "acceptance-criteria style", "priority": 1}}],
+ "decisions": ["a decision topic the team must settle"],
+ "success_criteria": ["..."],
+ "first_speaker": "agent_id",
+ "risks": ["..."]}}
+[[TASK:plan]]"""
+        llm = build_llm(self.settings, self._model_config(ceo))
+        response = await call_llm(
+            llm,
+            [{"role": "system", "content": ceo.system_prompt}, {"role": "user", "content": prompt}],
+            temperature=0.3, max_tokens=1200, json_mode=True,
+            agent_id=ceo.agent_id, project_id=project.project_id, kind="plan",
+        )
+        budget.turns += 1
+        budget.tokens += response.tokens_in + response.tokens_out
+        fallback = {
+            "project_name": project.name, "objective": project.goal,
+            "team": ["business_strategist", "researcher", "product_manager", "software_architect",
+                     "developer", "financial_analyst", "qa_reviewer", "project_manager"],
+            "tasks": [], "decisions": [f"What is the best approach for: {project.goal}?"],
+            "success_criteria": ["Every claim sourced or labelled a hypothesis", "Owner per task"],
+            "first_speaker": "business_strategist", "risks": ["Team converges without evidence"],
+        }
+        plan = parse_json(response.text, fallback)
+        # keep only real, active agents - always include the critical reviewers
+        valid_ids = {a.agent_id for a in roster}
+        team = [t for t in (plan.get("team") or []) if t in valid_ids]
+        for required in ("qa_reviewer", "financial_analyst"):
+            if required in valid_ids and required not in team:
+                team.append(required)
+        if not team:
+            team = [t for t in fallback["team"] if t in valid_ids]
+        plan["team"] = team[:8]
+        if plan.get("first_speaker") not in team:
+            plan["first_speaker"] = team[0]
+        await self._emit("project.plan", project_id=project.project_id, agent_id=ceo.agent_id,
+                         message=f"Plan ready: {len(team)} specialists, {len(plan.get('tasks') or [])} tasks",
+                         payload={"team": plan["team"], "decisions": plan.get("decisions", [])})
+        return plan
+
+    # ================================================================ project
+    async def run_project(
+        self,
+        project: Project,
+        founder_request: str,
+        *,
+        plan: Optional[Dict[str, Any]] = None,
+        budget: Optional[BudgetState] = None,
+    ) -> Project:
+        """Run the whole collaboration and return the updated project."""
+        budget = budget or BudgetState(
+            max_rounds=self.settings.max_rounds, max_turns=self.settings.max_turns,
+            max_seconds=self.settings.max_seconds, max_tokens=self.settings.max_tokens_budget,
+        )
+        if project.status in {ProjectStatus.COMPLETED, ProjectStatus.CANCELLED}:
+            return project
+
+        project.status = ProjectStatus.PLANNING
+        project.updated_at = now_ts()
+        self.db.save_project(project)
+        await self._emit("project.started", project_id=project.project_id,
+                         message=f"Project '{project.name}' started for: {founder_request[:160]}")
+
+        room = Room(name=f"Room · {project.name}", kind="channel", project_id=project.project_id,
+                    topic=project.goal, members=["ceo"])
+        self.db.save_room(room)
+        project.room_id = room.room_id
+        self.db.save_project(project)
+
+        self._system_message(room.room_id, f"Founder request: {founder_request}", project_id=project.project_id)
+        await self._emit("room.created", project_id=project.project_id, room_id=room.room_id,
+                         message=f"Room created for {project.name}")
+
+        ceo = self.directory.get_ceo()
+        plan = plan or await self.plan_project(project, founder_request, budget)
+
+        # ---- staff the project
+        team_ids = [
+            aid for aid in plan.get("team", [])
+            if self.directory.try_get(aid) and self.directory.get(aid).status == AgentStatus.ACTIVE
+        ]
+        project.team = ["ceo"] + team_ids
+        room.members = list(project.team)
+        self.db.save_room(room)
+        if not project.name:
+            project.name = (plan.get("project_name") or project.goal[:48] or "New project").strip()
+        self.db.save_project(project)
+
+        tasks: List[Task] = []
+        role_to_task: Dict[str, Task] = {}
+        for spec in plan.get("tasks") or []:
+            role = spec.get("role")
+            if role not in team_ids:
+                continue
+            task = Task(
+                project_id=project.project_id, title=spec.get("title") or "Task",
+                description=spec.get("description") or "", assignee=role,
+                priority=int(spec.get("priority") or 2), created_by="ceo", round_created=1,
+            )
+            self.db.save_task(task)
+            tasks.append(task)
+            role_to_task.setdefault(role, task)
+
+        decisions: List[Decision] = []
+        for topic in (plan.get("decisions") or [])[:3]:
+            decision = Decision(project_id=project.project_id, topic=str(topic),
+                                options=[], requires_founder_approval=False)
+            self.db.save_decision(decision)
+            decisions.append(decision)
+
+        project.status = ProjectStatus.RUNNING
+        self.db.save_project(project)
+        await self._emit("project.staffed", project_id=project.project_id,
+                         message=f"Team: {', '.join(project.team)}",
+                         payload={"tasks": [t.task_id for t in tasks],
+                                  "decisions": [d.decision_id for d in decisions]})
+
+        # ---- round 1: CEO kick-off
+        kickoff = (
+            f"Round 1 kick-off. Objective: {plan.get('objective') or project.goal}\n"
+            f"Open the discussion. Name the ONE assumption this plan dies without, tell the team "
+            f"who must answer whom, and set the bar for evidence this round."
+        )
+        try:
+            ceo_outcome = await self.run_turn(ceo, project, room, instructions=kickoff,
+                                              round_no=1, budget=budget, purpose="turn")
+        except GuardrailError as exc:
+            return await self._finish(project, budget, str(exc), plan, tasks, decisions, room)
+
+        # ---- round 1: positions, then real direct exchanges
+        speakers = [s for s in [plan.get("first_speaker")] + team_ids if s and s != "ceo"]
+        seen: List[str] = []
+        for agent_id in speakers:
+            if agent_id in seen or agent_id not in team_ids:
+                continue
+            seen.append(agent_id)
+            if budget.check():
+                break
+            agent = self.directory.get(agent_id) if self.directory.try_get(agent_id) else None
+            if agent is None:
+                continue
+            task = role_to_task.get(agent_id)
+            instruction = (
+                f"Give your opening position on the objective. "
+                f"{'Start with the most contestable assumption you see in the CEO and teammate messages.' if agent_id == speakers[0] else 'Respond directly to at least one named teammate: agree or disagree and say why.'} "
+                f"Then state what you commit to deliver for this project."
+            )
+            try:
+                outcome = await self.run_turn(agent, project, room, instructions=instruction,
+                                              round_no=1, budget=budget,
+                                              reply_to=ceo_outcome.message.message_id,
+                                              task_id=task.task_id if task else None)
+            except GuardrailError as exc:
+                return await self._finish(project, budget, str(exc), plan, tasks, decisions, room)
+            if task:
+                task.status = TaskStatus.IN_PROGRESS
+                task.updated_at = now_ts()
+                self.db.save_task(task)
+
+        # ---- rounds 2..N: debate, critique, vote, revise
+        while budget.rounds < budget.max_rounds:
+            stop = budget.check()
+            if stop:
+                budget.stop_reason = stop
+                break
+            budget.rounds += 1
+            round_no = budget.rounds + 1
+            project.usage["rounds"] = round_no
+            await self._emit("collaboration.round", project_id=project.project_id,
+                             message=f"Round {round_no} starting",
+                             payload={"turns": budget.turns, "tokens": budget.tokens})
+
+            # (a) pick the sharpest critique for this round
+            try:
+                pair = await self._run_critique_exchange(project, room, team_ids, round_no, budget, decisions)
+            except GuardrailError as exc:
+                budget.stop_reason = str(exc)
+                break
+
+            # (b) someone must answer the critique directly
+            if pair and budget.check() is None:
+                critic_id, target_id = pair
+                target = self.directory.try_get(target_id)
+                if target:
+                    try:
+                        await self.run_turn(
+                            target, project, room, round_no=round_no, budget=budget, purpose="turn",
+                            instructions=(
+                                f"{self.directory.get(critic_id).name} ({critic_id}) criticized your work. "
+                                f"Answer them directly, concede what is right, and state precisely what you "
+                                f"change in your position or deliverable."
+                            ),
+                            task_id=role_to_task[target_id].task_id if target_id in role_to_task else None,
+                        )
+                        target.metrics.revisions += 1
+                        self.directory.save(target)
+                    except GuardrailError as exc:
+                        budget.stop_reason = str(exc)
+                        break
+
+            # (c) settle decisions with stances
+            for decision in list(decisions):
+                if decision.status in {DecisionStatus.DECIDED, DecisionStatus.APPROVED}:
+                    continue
+                if budget.check():
+                    break
+                await self._collect_stances(project, room, decision, team_ids, round_no, budget)
+
+            # (d) build / refresh the shared deliverable
+            if budget.check() is None:
+                try:
+                    artifact, qa_verdict = await self._produce_and_review(
+                        project, room, plan, tasks, round_no, budget
+                    )
+                except GuardrailError as exc:
+                    budget.stop_reason = str(exc)
+                    break
+                if qa_verdict == "approve":
+                    budget.stop_reason = budget.stop_reason or "quality gate passed"
+                    break
+
+            if all(d.status == DecisionStatus.DECIDED for d in decisions) and budget.rounds >= 2:
+                budget.stop_reason = budget.stop_reason or "decisions settled"
+                break
+
+        # ---- final: CEO synthesis + decisions + report
+        return await self._finish(project, budget, budget.stop_reason or "completed",
+                                  plan, tasks, decisions, room)
+
+    # ------------------------------------------------------- critique exchanges
+    async def _run_critique_exchange(
+        self, project: Project, room: Room, team_ids: List[str], round_no: int,
+        budget: BudgetState, decisions: Sequence[Decision],
+    ) -> Optional[Tuple[str, str]]:
+        """Have one specialist critique another - chosen by the QA/finance lens."""
+        critic_candidates = [a for a in ("qa_reviewer", "financial_analyst", "software_architect", "legal_risk")
+                             if a in team_ids]
+        critic_id = critic_candidates[(round_no - 2) % len(critic_candidates)] if critic_candidates else team_ids[0]
+        critic = self.directory.get(critic_id)
+
+        # target = agent with the most recent substantive message (not the critic)
+        transcript = self.room_transcript(room.room_id, limit=30)
+        target_id = next(
+            (m.sender_id for m in reversed(transcript)
+             if m.sender_kind == "agent" and m.sender_id not in {critic_id, "ceo"}),
+            team_ids[0],
+        )
+        target = self.directory.get(target_id)
+
+        open_topic = next((d.topic for d in decisions if d.status != DecisionStatus.DECIDED), "")
+        instruction = (
+            f"Round {round_no} critical review. {target.name} ({target_id}) made the last substantive claim. "
+            f"Quote the exact claim, state whether you support or object, and give the evidence or arithmetic "
+            f"that decides it. If the plan has a contradiction with another teammate, name both sides."
+            + (f" Also take a position on this open decision: {open_topic}" if open_topic else "")
+        )
+        try:
+            outcome = await self.run_turn(critic, project, room, instructions=instruction,
+                                          round_no=round_no, budget=budget, purpose="review")
+        except GuardrailError:
+            raise
+        target.metrics.critiques_received += 1
+        self.directory.save(target)
+        await self._emit("collaboration.critique", project_id=project.project_id, agent_id=critic_id,
+                         room_id=room.room_id,
+                         message=f"{critic.name} reviewed {target.name}",
+                         payload={"critic": critic_id, "target": target_id,
+                                  "stance": outcome.stance, "intent": outcome.message.intent})
+        return (critic_id, target_id)
+
+    # -------------------------------------------------------------- stances
+    async def _collect_stances(self, project: Project, room: Room, decision: Decision,
+                               team_ids: List[str], round_no: int, budget: BudgetState) -> None:
+        voters = [a for a in team_ids if a != "ceo"][:5]
+        for agent_id in voters:
+            if budget.check():
+                return
+            if agent_id in decision.stances and decision.stances[agent_id].get("stance"):
+                continue
+            agent = self.directory.try_get(agent_id)
+            if not agent:
+                continue
+            instruction = (
+                f"VOTE on this decision: '{decision.topic}'. "
+                f"Options on the table so far: {decision.options or 'none proposed yet'}. "
+                f"Reply in at most 70 words: your stance, your rationale (evidence or arithmetic), and - "
+                f"if you disagree - the exact option you would choose instead."
+            )
+            try:
+                outcome = await self.run_turn(agent, project, room, instructions=instruction,
+                                              round_no=round_no, budget=budget, purpose="turn")
+            except GuardrailError:
+                return
+            decision.stances[agent_id] = {
+                "stance": outcome.stance,
+                "rationale": outcome.message.text[:400],
+                "confidence": outcome.confidence,
+            }
+            if outcome.stance == "object" and not decision.options:
+                decision.options.append(outcome.message.text[:160])
+            decision.updated_at = now_ts()
+            self.db.save_decision(decision)
+
+        stances = {v.get("stance") for v in decision.stances.values()}
+        if len(stances) > 1:
+            decision.conflict = True
+        if len(decision.stances) >= min(3, len(voters)):
+            decision.status = DecisionStatus.DEBATING
+            # CEO resolves contested decisions with the evidence on the table
+            await self._ceo_resolve(project, room, decision, round_no, budget)
+
+    async def _ceo_resolve(self, project: Project, room: Room, decision: Decision,
+                           round_no: int, budget: BudgetState) -> None:
+        if budget.check():
+            return
+        ceo = self.directory.get_ceo()
+        summary = "\n".join(
+            f"- {self.directory.get(aid).name if self.directory.try_get(aid) else aid}: "
+            f"{v['stance']} - {v['rationale'][:200]}"
+            for aid, v in decision.stances.items()
+        )
+        instruction = (
+            f"Decide this: '{decision.topic}'.\nRecorded stances:\n{summary}\n"
+            f"Pick the option the evidence supports (not the loudest voice), state the rationale, "
+            f"note the dissent that remains, and whether founder approval is required."
+        )
+        try:
+            outcome = await self.run_turn(ceo, project, room, instructions=instruction,
+                                          round_no=round_no, budget=budget, purpose="decide")
+        except GuardrailError:
+            return
+        resolution = outcome.message.text.strip()
+        decision.resolution = resolution[:2000]
+        decision.decided_by = "ceo"
+        decision.status = DecisionStatus.AWAITING_FOUNDER if decision.requires_founder_approval else DecisionStatus.DECIDED
+        decision.updated_at = now_ts()
+        self.db.save_decision(decision)
+        await self._emit("decision.resolved", project_id=project.project_id, agent_id="ceo",
+                         room_id=room.room_id, message=decision.topic,
+                         payload={"decision_id": decision.decision_id, "resolution": resolution[:400],
+                                  "conflict": decision.conflict, "status": str(decision.status)})
+
+    # ------------------------------------------------------------ deliverables
+    async def _produce_and_review(self, project: Project, room: Room, plan: Dict[str, Any],
+                                  tasks: List[Task], round_no: int, budget: BudgetState):
+        # 1) CEO asks the owner of the highest-priority open task to write the deliverable
+        open_tasks = [t for t in tasks if t.status not in {TaskStatus.APPROVED, TaskStatus.COMPLETED}]
+        owner_task = None
+        for task in sorted(open_tasks, key=lambda t: t.priority):
+            if self.directory.try_get(task.assignee):
+                owner_task = task
+                break
+        if owner_task is None and tasks:
+            owner_task = tasks[0]
+        if owner_task is None:
+            owner_task = Task(project_id=project.project_id, title="Final deliverable",
+                              description="Produce the project deliverable", assignee="project_manager")
+            self.db.save_task(owner_task)
+            tasks.append(owner_task)
+
+        owner = self.directory.get(owner_task.assignee)
+        transcript, _ = self._room_context(room.room_id, owner.agent_id)
+        existing = self.db.find_artifact(project.project_id, "main_deliverable")
+        instruction = (
+            f"Write the current deliverable for the project ('{owner_task.title}'). "
+            f"Use the agreed decisions and cite the evidence from teammates. Markdown, max 700 words, "
+            f"sections: Summary, Plan, Owners & sequence, Metrics, Risks & open questions."
+            + (f" Previous version exists; revise it rather than rewriting from scratch:\n{existing['content'][:1200]}"
+               if existing else "")
+        )
+        try:
+            outcome = await self.run_turn(owner, project, room, instructions=instruction,
+                                          round_no=round_no, budget=budget, purpose="deliverable",
+                                          task_id=owner_task.task_id)
+        except GuardrailError:
+            raise
+        artifact = Artifact(
+            project_id=project.project_id, key="main_deliverable",
+            title=f"{project.name} · deliverable v{(existing or {}).get('version', 0) + 1}",
+            content=outcome.message.text, author=owner.agent_id,
+            version=(existing or {}).get("version", 0) + 1,
+            citations=(outcome.message.metadata or {}).get("citations", []),
+        )
+        self.db.save_artifact(artifact)
+        self._write_artifact_file(artifact)
+        owner_task.status = TaskStatus.WAITING_FOR_REVIEW
+        owner_task.result = outcome.message.text[:2000]
+        owner_task.updated_at = now_ts()
+        self.db.save_task(owner_task)
+        await self._emit("artifact.updated", project_id=project.project_id, agent_id=owner.agent_id,
+                         room_id=room.room_id, message=f"Deliverable v{artifact.version} by {owner.name}",
+                         payload={"artifact_id": artifact.artifact_id, "version": artifact.version})
+
+        # 2) QA gate
+        qa = self.directory.try_get("qa_reviewer")
+        if not qa or budget.check():
+            return artifact, "request_changes"
+        qa_instruction = (
+            f"QUALITY GATE. Review the deliverable written by {owner.name}:\n\n{artifact.content[:2600]}\n\n"
+            f"Verdict rules: approve only if every claim is sourced or labelled as a hypothesis and the "
+            f"success metric is numeric. Otherwise request changes with a concrete list. "
+            f'Reply JSON: {{"verdict": "approve|request_changes", "score": 0-10, "findings": ["..."], '
+            f'"required_changes": ["..."], "blocking": true}}'
+        )
+        try:
+            outcome = await self.run_turn(qa, project, room, instructions=qa_instruction,
+                                          round_no=round_no, budget=budget, purpose="review",
+                                          task_id=None)
+        except GuardrailError:
+            raise
+        review = parse_json(outcome.message.metadata.get("raw_response", "") or outcome.message.text,
+                            {"verdict": "request_changes", "findings": [], "required_changes": []})
+        verdict = str(review.get("verdict") or "request_changes").lower()
+        if verdict not in {"approve", "request_changes"}:
+            verdict = "request_changes" if review.get("blocking") else "approve"
+        owner_task.review_notes.append({
+            "round": round_no, "reviewer": "qa_reviewer", "verdict": verdict,
+            "findings": review.get("findings", []),
+            "required_changes": review.get("required_changes", []),
+            "score": review.get("score"),
+        })
+        owner_task.status = TaskStatus.APPROVED if verdict == "approve" else TaskStatus.NEEDS_REVISION
+        owner_task.updated_at = now_ts()
+        self.db.save_task(owner_task)
+        if verdict == "approve":
+            qa.metrics.approvals += 1
+            self.directory.save(qa)
+        await self._emit("quality.review", project_id=project.project_id, agent_id="qa_reviewer",
+                         room_id=room.room_id, message=f"Verdict: {verdict}",
+                         payload={"artifact_id": artifact.artifact_id, "verdict": verdict,
+                                  "findings": review.get("findings", []),
+                                  "required_changes": review.get("required_changes", [])})
+        return artifact, verdict
+
+    def _write_artifact_file(self, artifact: Artifact) -> None:
+        try:
+            path = self.settings.artifacts_dir / f"{artifact.project_id}__{artifact.key}__v{artifact.version}.md"
+            path.write_text(artifact.content, encoding="utf-8")
+        except Exception as exc:  # pragma: no cover
+            logger.warning("Could not write artifact file: %s", exc)
+
+    # ----------------------------------------------------------------- finish
+    async def _finish(self, project: Project, budget: BudgetState, stop_reason: str,
+                      plan: Dict[str, Any], tasks: List[Task], decisions: List[Decision],
+                      room: Room) -> Project:
+        ceo = self.directory.get_ceo()
+        artifact_row = self.db.find_artifact(project.project_id, "main_deliverable")
+        artifact_text = (artifact_row or {}).get("content", "")[:2400]
+        decision_lines = "\n".join(
+            f"- {d.topic}: {d.status} | resolution: {(d.resolution or 'still open')[:240]}"
+            for d in decisions
+        ) or "- no formal decisions were opened"
+        task_lines = "\n".join(
+            f"- [{t.status}] {t.title} ({t.assignee})" for t in tasks
+        ) or "- no tasks"
+
+        summary_prompt = (
+            f"Close the project for the founder.\n\n"
+            f"Deliverable (latest version):\n{artifact_text}\n\n"
+            f"Decisions:\n{decision_lines}\n\nTasks:\n{task_lines}\n\n"
+            f"Stop reason: {stop_reason}\n"
+            f"Write a founder-ready summary in Markdown with: outcome, what was decided (and the dissent), "
+            f"what is still unproven, and the exact next action with an owner. Max 400 words."
+        )
+        summary = ""
+        if budget.check() is None:
+            try:
+                outcome = await self.run_turn(ceo, project, room, instructions=summary_prompt,
+                                              round_no=budget.rounds + 1, budget=budget, purpose="synthesize")
+                summary = outcome.message.text
+            except GuardrailError:
+                summary = ""
+        if not summary:
+            summary = (f"Project closed ({stop_reason}). Deliverable: "
+                       f"{(artifact_row or {}).get('title', 'n/a')}. Decisions: {len(decisions)}.")
+
+        project.summary = summary
+        project.final_report = self._build_report(project, plan, tasks, decisions, artifact_row or {},
+                                                  budget, stop_reason)
+        project.stop_reason = stop_reason
+        project.status = ProjectStatus.AWAITING_APPROVAL if any(
+            d.status == DecisionStatus.AWAITING_FOUNDER for d in decisions
+        ) else ProjectStatus.COMPLETED
+        project.usage = budget.snapshot()
+        project.updated_at = now_ts()
+        self.db.save_project(project)
+
+        # evolution: let each participant learn from the run
+        if self.settings.evolution_enabled:
+            evolved = await self.evolution.evolve_team(project, room.room_id, decisions, tasks)
+            project.evolved_agents = evolved
+            self.db.save_project(project)
+
+        await self._emit("project.finished", project_id=project.project_id,
+                         message=f"Project finished: {project.status} ({stop_reason})",
+                         payload={"status": str(project.status), "usage": project.usage,
+                                  "evolved": project.evolved_agents})
+        return project
+
+    def _build_report(self, project: Project, plan: Dict[str, Any], tasks: List[Task],
+                      decisions: List[Decision], artifact: Dict[str, Any],
+                      budget: BudgetState, stop_reason: str) -> str:
+        lines = [
+            f"# {project.name} - Final Report",
+            "",
+            f"**Objective:** {plan.get('objective') or project.goal}",
+            f"**Status:** {project.status.value if hasattr(project.status, 'value') else project.status}",
+            f"**Stop reason:** {stop_reason}",
+            f"**Team:** {', '.join(project.team)}",
+            "",
+            "## CEO summary",
+            project.summary or "(no summary)",
+            "",
+            "## Decisions",
+        ]
+        for d in decisions:
+            lines.append(f"### {d.topic}")
+            lines.append(f"- Status: {d.status.value if hasattr(d.status, 'value') else d.status}")
+            if d.conflict:
+                lines.append("- Conflict: yes (stances diverged)")
+            for who, stance in d.stances.items():
+                lines.append(f"- {who}: **{stance.get('stance')}** - {stance.get('rationale', '')[:220]}")
+            if d.resolution:
+                lines.append(f"- CEO resolution: {d.resolution[:600]}")
+            lines.append("")
+        lines += ["## Tasks", ]
+        for t in tasks:
+            lines.append(f"- `{t.status.value if hasattr(t.status, 'value') else t.status}` **{t.title}** "
+                         f"({t.assignee})")
+            for note in t.review_notes:
+                lines.append(f"  - QA round {note.get('round')}: {note.get('verdict')} "
+                             f"{'; '.join(note.get('required_changes') or [])[:200]}")
+        lines += ["", "## Deliverable", artifact.get("content", "(no deliverable produced)")[:6000], ""]
+        lines += ["## Budget usage", json.dumps(budget.snapshot(), indent=2), ""]
+        return "\n".join(lines)
+
+
+_engine: Optional[CollaborationEngine] = None
+
+
+def get_engine() -> CollaborationEngine:
+    global _engine
+    if _engine is None:
+        _engine = CollaborationEngine()
+    return _engine
+
+
+def reset_engine() -> None:
+    global _engine
+    _engine = None

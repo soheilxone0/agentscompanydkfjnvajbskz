@@ -1,0 +1,473 @@
+"""SQLite persistence for the company (single file, zero external services).
+
+The whole company state - agents, projects, tasks, messages, decisions,
+artifacts, knowledge, usage, events and evolution history - lives in one
+database so it can be copied, backed up and inspected with any sqlite tool.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional, Type, TypeVar
+
+from pydantic import BaseModel
+
+from .config import Settings, get_settings
+
+T = TypeVar("T", bound=BaseModel)
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS agents (
+    agent_id TEXT PRIMARY KEY,
+    data TEXT NOT NULL,
+    status TEXT,
+    is_ceo INTEGER DEFAULT 0,
+    updated_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS company (
+    key TEXT PRIMARY KEY,
+    data TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS projects (
+    project_id TEXT PRIMARY KEY,
+    data TEXT NOT NULL,
+    status TEXT,
+    updated_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS tasks (
+    task_id TEXT PRIMARY KEY,
+    project_id TEXT,
+    data TEXT NOT NULL,
+    status TEXT,
+    updated_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS decisions (
+    decision_id TEXT PRIMARY KEY,
+    project_id TEXT,
+    data TEXT NOT NULL,
+    status TEXT,
+    updated_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS rooms (
+    room_id TEXT PRIMARY KEY,
+    data TEXT NOT NULL,
+    kind TEXT,
+    project_id TEXT
+);
+CREATE TABLE IF NOT EXISTS messages (
+    message_id TEXT PRIMARY KEY,
+    room_id TEXT,
+    project_id TEXT,
+    sender_id TEXT,
+    data TEXT NOT NULL,
+    created_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_messages_room ON messages(room_id, created_at);
+CREATE TABLE IF NOT EXISTS artifacts (
+    artifact_id TEXT PRIMARY KEY,
+    project_id TEXT,
+    key TEXT,
+    data TEXT NOT NULL,
+    updated_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS events (
+    event_id TEXT PRIMARY KEY,
+    type TEXT,
+    project_id TEXT,
+    agent_id TEXT,
+    data TEXT NOT NULL,
+    created_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_events_project ON events(project_id, created_at);
+CREATE TABLE IF NOT EXISTS usage (
+    usage_id TEXT PRIMARY KEY,
+    agent_id TEXT,
+    project_id TEXT,
+    data TEXT NOT NULL,
+    created_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS knowledge_docs (
+    doc_id TEXT PRIMARY KEY,
+    title TEXT,
+    scope TEXT,
+    data TEXT NOT NULL,
+    created_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS knowledge_chunks (
+    chunk_id TEXT PRIMARY KEY,
+    doc_id TEXT,
+    scope TEXT,
+    content TEXT,
+    embedding TEXT,
+    created_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_chunks_scope ON knowledge_chunks(scope);
+CREATE TABLE IF NOT EXISTS evolutions (
+    evolution_id TEXT PRIMARY KEY,
+    agent_id TEXT,
+    data TEXT NOT NULL,
+    created_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS approvals (
+    approval_id TEXT PRIMARY KEY,
+    project_id TEXT,
+    data TEXT NOT NULL,
+    status TEXT,
+    created_at INTEGER
+);
+"""
+
+
+class Database:
+    """Tiny thread-safe sqlite wrapper (JSON documents + a few indexed columns)."""
+
+    def __init__(self, settings: Optional[Settings] = None):
+        self.settings = settings or get_settings()
+        self.settings.ensure_dirs()
+        self.path: Path = self.settings.db_path
+        self._lock = threading.RLock()
+        self._local = threading.local()
+        self._init_schema()
+
+    # ------------------------------------------------------------------ helpers
+    def _conn(self) -> sqlite3.Connection:
+        conn = getattr(self._local, "conn", None)
+        if conn is None:
+            conn = sqlite3.connect(self.path, check_same_thread=False)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA foreign_keys=ON")
+            self._local.conn = conn
+        return conn
+
+    def _init_schema(self) -> None:
+        with self._lock:
+            conn = self._conn()
+            conn.executescript(SCHEMA)
+            conn.commit()
+
+    def close(self) -> None:
+        conn = getattr(self._local, "conn", None)
+        if conn is not None:
+            conn.close()
+            self._local.conn = None
+
+    # ---------------------------------------------------------- generic helpers
+    def execute(self, sql: str, params: Iterable[Any] = ()) -> sqlite3.Cursor:
+        with self._lock:
+            conn = self._conn()
+            cur = conn.execute(sql, tuple(params))
+            conn.commit()
+            return cur
+
+    def query(self, sql: str, params: Iterable[Any] = ()) -> List[sqlite3.Row]:
+        with self._lock:
+            return list(self._conn().execute(sql, tuple(params)).fetchall())
+
+    @staticmethod
+    def dump(model: BaseModel) -> str:
+        return model.model_dump_json()
+
+    def _upsert_model(self, table: str, pk: str, model: BaseModel, columns: Dict[str, Any]) -> None:
+        cols = ["data", *columns.keys()]
+        values = [self.dump(model), *columns.values()]
+        placeholders = ", ".join("?" for _ in cols)
+        updates = ", ".join(f"{c}=excluded.{c}" for c in cols)
+        sql = (
+            f"INSERT INTO {table} ({pk}, {', '.join(cols)}) VALUES (?, {placeholders}) "
+            f"ON CONFLICT({pk}) DO UPDATE SET {updates}"
+        )
+        self.execute(sql, [getattr(model, pk), *values])
+
+    # ------------------------------------------------------------------- agents
+    def save_agent(self, agent) -> None:
+        self._upsert_model(
+            "agents",
+            "agent_id",
+            agent,
+            {"status": str(agent.status.value if hasattr(agent.status, "value") else agent.status),
+             "is_ceo": int(agent.is_ceo), "updated_at": agent.updated_at},
+        )
+
+    def get_agent(self, agent_id: str) -> Optional[Dict[str, Any]]:
+        rows = self.query("SELECT data FROM agents WHERE agent_id=?", (agent_id,))
+        return json.loads(rows[0]["data"]) if rows else None
+
+    def list_agents(self) -> List[Dict[str, Any]]:
+        rows = self.query("SELECT data FROM agents ORDER BY is_ceo DESC, agent_id")
+        return [json.loads(r["data"]) for r in rows]
+
+    def delete_agent(self, agent_id: str) -> None:
+        self.execute("DELETE FROM agents WHERE agent_id=?", (agent_id,))
+
+    # ------------------------------------------------------------------ company
+    def save_company(self, company: BaseModel, key: str = "profile") -> None:
+        self.execute(
+            "INSERT INTO company (key, data) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET data=excluded.data",
+            (key, self.dump(company)),
+        )
+
+    def get_company(self, key: str = "profile") -> Optional[Dict[str, Any]]:
+        rows = self.query("SELECT data FROM company WHERE key=?", (key,))
+        return json.loads(rows[0]["data"]) if rows else None
+
+    # ----------------------------------------------------------------- projects
+    def save_project(self, project) -> None:
+        self._upsert_model(
+            "projects", "project_id", project,
+            {"status": str(project.status.value if hasattr(project.status, "value") else project.status),
+             "updated_at": project.updated_at},
+        )
+
+    def get_project(self, project_id: str) -> Optional[Dict[str, Any]]:
+        rows = self.query("SELECT data FROM projects WHERE project_id=?", (project_id,))
+        return json.loads(rows[0]["data"]) if rows else None
+
+    def list_projects(self) -> List[Dict[str, Any]]:
+        rows = self.query("SELECT data FROM projects ORDER BY updated_at DESC")
+        return [json.loads(r["data"]) for r in rows]
+
+    # -------------------------------------------------------------------- tasks
+    def save_task(self, task) -> None:
+        self._upsert_model(
+            "tasks", "task_id", task,
+            {"project_id": task.project_id,
+             "status": str(task.status.value if hasattr(task.status, "value") else task.status),
+             "updated_at": task.updated_at},
+        )
+
+    def get_task(self, task_id: str) -> Optional[Dict[str, Any]]:
+        rows = self.query("SELECT data FROM tasks WHERE task_id=?", (task_id,))
+        return json.loads(rows[0]["data"]) if rows else None
+
+    def list_tasks(self, project_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        if project_id:
+            rows = self.query("SELECT data FROM tasks WHERE project_id=? ORDER BY data", (project_id,))
+        else:
+            rows = self.query("SELECT data FROM tasks ORDER BY updated_at DESC")
+        return [json.loads(r["data"]) for r in rows]
+
+    # ---------------------------------------------------------------- decisions
+    def save_decision(self, decision) -> None:
+        self._upsert_model(
+            "decisions", "decision_id", decision,
+            {"project_id": decision.project_id,
+             "status": str(decision.status.value if hasattr(decision.status, "value") else decision.status),
+             "updated_at": decision.updated_at},
+        )
+
+    def get_decision(self, decision_id: str) -> Optional[Dict[str, Any]]:
+        rows = self.query("SELECT data FROM decisions WHERE decision_id=?", (decision_id,))
+        return json.loads(rows[0]["data"]) if rows else None
+
+    def list_decisions(self, project_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        if project_id:
+            rows = self.query("SELECT data FROM decisions WHERE project_id=? ORDER BY updated_at", (project_id,))
+        else:
+            rows = self.query("SELECT data FROM decisions ORDER BY updated_at DESC")
+        return [json.loads(r["data"]) for r in rows]
+
+    # -------------------------------------------------------------------- rooms
+    def save_room(self, room) -> None:
+        self._upsert_model("rooms", "room_id", room,
+                           {"kind": room.kind, "project_id": room.project_id})
+
+    def get_room(self, room_id: str) -> Optional[Dict[str, Any]]:
+        rows = self.query("SELECT data FROM rooms WHERE room_id=?", (room_id,))
+        return json.loads(rows[0]["data"]) if rows else None
+
+    def list_rooms(self, project_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        if project_id:
+            rows = self.query("SELECT data FROM rooms WHERE project_id=?", (project_id,))
+        else:
+            rows = self.query("SELECT data FROM rooms ORDER BY room_id")
+        return [json.loads(r["data"]) for r in rows]
+
+    # ----------------------------------------------------------------- messages
+    def save_message(self, message, project_id: Optional[str] = None) -> None:
+        self.execute(
+            "INSERT INTO messages (message_id, room_id, project_id, sender_id, data, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(message_id) DO UPDATE SET data=excluded.data",
+            (message.message_id, message.room_id, project_id, message.sender_id,
+             self.dump(message), message.created_at),
+        )
+
+    def list_messages(self, room_id: str, limit: int = 200, after: int = 0) -> List[Dict[str, Any]]:
+        rows = self.query(
+            "SELECT data FROM messages WHERE room_id=? AND created_at>=? ORDER BY created_at, rowid LIMIT ?",
+            (room_id, after, limit),
+        )
+        return [json.loads(r["data"]) for r in rows]
+
+    def list_messages_by_sender(self, sender_id: str, limit: int = 20) -> List[Dict[str, Any]]:
+        rows = self.query(
+            "SELECT data FROM messages WHERE sender_id=? ORDER BY created_at DESC LIMIT ?",
+            (sender_id, limit),
+        )
+        return [json.loads(r["data"]) for r in rows]
+
+    def count_messages(self, project_id: str) -> int:
+        rows = self.query("SELECT COUNT(*) AS c FROM messages WHERE project_id=?", (project_id,))
+        return int(rows[0]["c"]) if rows else 0
+
+    # ---------------------------------------------------------------- artifacts
+    def save_artifact(self, artifact) -> None:
+        self._upsert_model("artifacts", "artifact_id", artifact,
+                           {"project_id": artifact.project_id, "key": artifact.key,
+                            "updated_at": artifact.updated_at})
+
+    def get_artifact(self, artifact_id: str) -> Optional[Dict[str, Any]]:
+        rows = self.query("SELECT data FROM artifacts WHERE artifact_id=?", (artifact_id,))
+        return json.loads(rows[0]["data"]) if rows else None
+
+    def find_artifact(self, project_id: str, key: str) -> Optional[Dict[str, Any]]:
+        rows = self.query("SELECT data FROM artifacts WHERE project_id=? AND key=?", (project_id, key))
+        return json.loads(rows[0]["data"]) if rows else None
+
+    def list_artifacts(self, project_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        if project_id:
+            rows = self.query("SELECT data FROM artifacts WHERE project_id=? ORDER BY updated_at DESC", (project_id,))
+        else:
+            rows = self.query("SELECT data FROM artifacts ORDER BY updated_at DESC")
+        return [json.loads(r["data"]) for r in rows]
+
+    # ------------------------------------------------------------------- events
+    def save_event(self, event, project_id: Optional[str] = None) -> None:
+        self.execute(
+            "INSERT OR REPLACE INTO events (event_id, type, project_id, agent_id, data, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (event.event_id, event.type, project_id or event.project_id, event.agent_id,
+             self.dump(event), event.created_at),
+        )
+
+    def list_events(self, project_id: Optional[str] = None, limit: int = 200) -> List[Dict[str, Any]]:
+        if project_id:
+            rows = self.query(
+                "SELECT data FROM events WHERE project_id=? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                (project_id, limit),
+            )
+        else:
+            rows = self.query("SELECT data FROM events ORDER BY created_at DESC, rowid DESC LIMIT ?", (limit,))
+        return [json.loads(r["data"]) for r in rows]
+
+    # -------------------------------------------------------------------- usage
+    def save_usage(self, usage) -> None:
+        self.execute(
+            "INSERT OR REPLACE INTO usage (usage_id, agent_id, project_id, data, created_at) VALUES (?, ?, ?, ?, ?)",
+            (usage.usage_id, usage.agent_id, usage.project_id, self.dump(usage), usage.created_at),
+        )
+
+    def list_usage(self, project_id: Optional[str] = None, limit: int = 500) -> List[Dict[str, Any]]:
+        if project_id:
+            rows = self.query("SELECT data FROM usage WHERE project_id=? ORDER BY created_at DESC LIMIT ?",
+                              (project_id, limit))
+        else:
+            rows = self.query("SELECT data FROM usage ORDER BY created_at DESC LIMIT ?", (limit,))
+        return [json.loads(r["data"]) for r in rows]
+
+    def usage_totals(self) -> Dict[str, Any]:
+        rows = self.query(
+            "SELECT COALESCE(SUM(json_extract(data,'$.tokens_in')),0) AS tin,"
+            " COALESCE(SUM(json_extract(data,'$.tokens_out')),0) AS tout,"
+            " COALESCE(SUM(json_extract(data,'$.cost_usd')),0) AS cost, COUNT(*) AS calls FROM usage"
+        )
+        row = rows[0]
+        return {"tokens_in": int(row["tin"]), "tokens_out": int(row["tout"]),
+                "cost_usd": round(float(row["cost"]), 6), "calls": int(row["calls"])}
+
+    # ---------------------------------------------------------------- knowledge
+    def save_knowledge_doc(self, doc) -> None:
+        self.execute(
+            "INSERT INTO knowledge_docs (doc_id, title, scope, data, created_at) VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(doc_id) DO UPDATE SET data=excluded.data, title=excluded.title, scope=excluded.scope",
+            (doc.doc_id, doc.title, doc.scope, self.dump(doc), doc.created_at),
+        )
+
+    def get_knowledge_doc(self, doc_id: str) -> Optional[Dict[str, Any]]:
+        rows = self.query("SELECT data FROM knowledge_docs WHERE doc_id=?", (doc_id,))
+        return json.loads(rows[0]["data"]) if rows else None
+
+    def list_knowledge_docs(self) -> List[Dict[str, Any]]:
+        rows = self.query("SELECT data FROM knowledge_docs ORDER BY created_at DESC")
+        return [json.loads(r["data"]) for r in rows]
+
+    def delete_knowledge_doc(self, doc_id: str) -> None:
+        self.execute("DELETE FROM knowledge_docs WHERE doc_id=?", (doc_id,))
+        self.execute("DELETE FROM knowledge_chunks WHERE doc_id=?", (doc_id,))
+
+    def save_chunk(self, chunk_id: str, doc_id: str, scope: str, content: str, embedding: List[float]) -> None:
+        self.execute(
+            "INSERT OR REPLACE INTO knowledge_chunks (chunk_id, doc_id, scope, content, embedding, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (chunk_id, doc_id, scope, content, json.dumps(embedding), 0),
+        )
+
+    def list_chunks(self, scopes: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+        if scopes:
+            marks = ", ".join("?" for _ in scopes)
+            rows = self.query(f"SELECT * FROM knowledge_chunks WHERE scope IN ({marks})", scopes)
+        else:
+            rows = self.query("SELECT * FROM knowledge_chunks")
+        return [
+            {"chunk_id": r["chunk_id"], "doc_id": r["doc_id"], "scope": r["scope"],
+             "content": r["content"], "embedding": json.loads(r["embedding"])}
+            for r in rows
+        ]
+
+    # --------------------------------------------------------------- evolutions
+    def save_evolution(self, evo) -> None:
+        self.execute(
+            "INSERT OR REPLACE INTO evolutions (evolution_id, agent_id, data, created_at) VALUES (?, ?, ?, ?)",
+            (evo.evolution_id, evo.agent_id, self.dump(evo), evo.created_at),
+        )
+
+    def list_evolutions(self, agent_id: Optional[str] = None, limit: int = 200) -> List[Dict[str, Any]]:
+        if agent_id:
+            rows = self.query("SELECT data FROM evolutions WHERE agent_id=? ORDER BY created_at DESC LIMIT ?",
+                              (agent_id, limit))
+        else:
+            rows = self.query("SELECT data FROM evolutions ORDER BY created_at DESC LIMIT ?", (limit,))
+        return [json.loads(r["data"]) for r in rows]
+
+    # ---------------------------------------------------------------- approvals
+    def save_approval(self, approval) -> None:
+        self.execute(
+            "INSERT INTO approvals (approval_id, project_id, data, status, created_at) VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(approval_id) DO UPDATE SET data=excluded.data, status=excluded.status",
+            (approval.approval_id, approval.project_id, self.dump(approval), approval.status,
+             approval.created_at),
+        )
+
+    def get_approval(self, approval_id: str) -> Optional[Dict[str, Any]]:
+        rows = self.query("SELECT data FROM approvals WHERE approval_id=?", (approval_id,))
+        return json.loads(rows[0]["data"]) if rows else None
+
+    def list_approvals(self, status: Optional[str] = None) -> List[Dict[str, Any]]:
+        if status:
+            rows = self.query("SELECT data FROM approvals WHERE status=? ORDER BY created_at DESC", (status,))
+        else:
+            rows = self.query("SELECT data FROM approvals ORDER BY created_at DESC")
+        return [json.loads(r["data"]) for r in rows]
+
+    # --------------------------------------------------------------- maintenance
+    def stats(self) -> Dict[str, int]:
+        tables = ["agents", "projects", "tasks", "decisions", "rooms", "messages",
+                  "artifacts", "events", "usage", "knowledge_docs", "knowledge_chunks", "evolutions"]
+        out = {}
+        for table in tables:
+            rows = self.query(f"SELECT COUNT(*) AS c FROM {table}")
+            out[table] = int(rows[0]["c"])
+        return out
+
+
+_db: Optional[Database] = None
+
+
+def get_db(refresh: bool = False) -> Database:
+    global _db
+    if _db is None or refresh:
+        _db = Database()
+    return _db

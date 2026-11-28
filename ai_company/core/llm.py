@@ -1,0 +1,896 @@
+"""LLM access layer.
+
+Three modes, one interface:
+
+* ``mock``               - fully offline deterministic engine used by tests and demos.
+* ``openai-compatible``  - any /chat/completions endpoint: OpenAI, Ollama
+                           (http://localhost:11434/v1), vLLM, LM Studio,
+                           OpenRouter, Together, Groq, DeepSeek...
+* ``anthropic``          - Claude messages API (optional).
+
+Every call is metered (tokens + latency + agent) so the company can enforce
+budgets and show cost dashboards.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import re
+import time
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional
+
+import httpx
+
+from .config import Settings, get_settings
+from ..models import ModelConfig, UsageRecord
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class LLMResponse:
+    text: str
+    model: str = ""
+    provider: str = ""
+    tokens_in: int = 0
+    tokens_out: int = 0
+    latency_ms: int = 0
+    raw: Dict[str, Any] = field(default_factory=dict)
+    error: str = ""
+
+    @property
+    def json_text(self) -> str:
+        """Best-effort extraction of a JSON object from the response."""
+        return extract_json(self.text)
+
+
+def estimate_tokens(text: str) -> int:
+    return max(1, len(text) // 4)
+
+
+def extract_json(text: str) -> str:
+    """Pull the first balanced JSON object out of a model response."""
+    if not text:
+        return ""
+    text = text.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```[a-zA-Z]*\n?", "", text)
+        text = re.sub(r"\n?```$", "", text).strip()
+    start = text.find("{")
+    if start < 0:
+        return ""
+    depth = 0
+    in_str = False
+    escape = False
+    for idx in range(start, len(text)):
+        ch = text[idx]
+        if escape:
+            escape = False
+            continue
+        if ch == "\\":
+            escape = True
+            continue
+        if ch == '"':
+            in_str = not in_str
+            continue
+        if in_str:
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start: idx + 1]
+    return ""
+
+
+def parse_json(text: str, default: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Lenient JSON parse with a hard default (LLMs are not always compliant)."""
+    candidate = extract_json(text)
+    if not candidate:
+        return dict(default or {})
+    try:
+        parsed = json.loads(candidate)
+        if isinstance(parsed, dict):
+            return parsed
+        if isinstance(parsed, list):
+            return {"items": parsed}
+    except json.JSONDecodeError:
+        pass
+    # last resort: strip trailing commas
+    fixed = re.sub(r",(\s*[}\]])", r"\1", candidate)
+    try:
+        parsed = json.loads(fixed)
+        if isinstance(parsed, dict):
+            return parsed
+    except json.JSONDecodeError:
+        pass
+    return dict(default or {})
+
+
+# --------------------------------------------------------------------------- mock
+_ROLE_VOICE: Dict[str, Dict[str, List[str]]] = {
+    "ceo": {
+        "open": [
+            "Here is how I read the founder's request and how we will execute it.",
+            "Let me frame the objective, the plan and who owns what.",
+        ],
+        "points": [
+            "Objective for this round: settle the customer, the offer and the economics before we write any marketing.",
+            "I will not sign off on a positioning claim that the researcher cannot back with evidence.",
+            "Budget guardrail: nobody spends or publishes before the founder approves.",
+            "Escalation path: if two of you still disagree after the next round, I decide with the evidence on the table.",
+        ],
+    },
+    "business_strategist": {
+        "open": [
+            "Strategy view: the wedge matters more than the platform story.",
+            "Let me pressure-test the business logic before we invest in execution.",
+        ],
+        "points": [
+            "Target a beachhead segment with acute pain (mid-size ops teams drowning in manual reporting) and win it completely before expanding.",
+            "Differentiation must be a proprietary data loop, not a feature checklist; otherwise incumbents match us in one quarter.",
+            "Sequence: (1) wedge product, (2) proof of value with 3 design partners, (3) land-and-expand into adjacent teams.",
+            "Positioning: 'the fastest path from messy operational data to a decision' - measurable in days, not quarters.",
+            "Assumption to test first: buyers will pay a subscription for time-to-insight, not for more dashboards.",
+        ],
+    },
+    "researcher": {
+        "open": [
+            "Evidence first - here is what the data actually supports.",
+            "I checked the claims in the proposal against the sources we have on file.",
+        ],
+        "points": [
+            "Market evidence: the segment shows consistent double-digit growth, but spending is concentrated in the top quartile of companies.",
+            "Comparable vendors charge per seat and report long onboarding - that is the gap our wedge targets.",
+            "Careful: the 'customers want AI-first' claim is only supported by vendor surveys, not by buyer-side studies.",
+            "Benchmark from our knowledge base: teams that reduce reporting time by 40% report materially higher retention.",
+            "Open question worth one more research pass: what is the real switching cost from the incumbent tool?",
+        ],
+    },
+    "product_manager": {
+        "open": [
+            "Translating strategy into something buildable this cycle.",
+            "Product framing, then I will flag what must be cut to ship on time.",
+        ],
+        "points": [
+            "MVP scope: one ingestion path, one decision-ready report, one approval flow - nothing else in v1.",
+            "Success metric: a design partner reaches their first automated insight in under 30 minutes.",
+            "Cut from v1: custom dashboards, mobile app, marketplace integrations. They add surface area without proving the core loop.",
+            "Acceptance criteria must be written before engineering starts, otherwise QA has nothing objective to test.",
+            "Risk: the onboarding flow is the product - if it needs a human, the unit economics collapse.",
+        ],
+    },
+    "ux_designer": {
+        "open": [
+            "From the user's seat, here is where the experience breaks.",
+            "I mapped the journey and the friction points that decide adoption.",
+        ],
+        "points": [
+            "First-run experience: a blank screen is the biggest drop-off; ship with a guided sample workspace.",
+            "The approval step must be visible in-context - users should approve where the work appears, not in a separate tab.",
+            "Accessibility: keyboard navigation and clear focus states for every action that changes company state.",
+            "Copy is UI: replace 'run workflow' with 'send to the team for review'.",
+            "Mobile check is non-negotiable: founders approve from a phone between meetings.",
+        ],
+    },
+    "software_architect": {
+        "open": [
+            "Architecture view: keep the seams clean so we can scale without a rewrite.",
+            "Here are the technical constraints that will bite us later if we ignore them now.",
+        ],
+        "points": [
+            "Single source of truth: the collaboration log is the database of record, projections are derived views.",
+            "Boundaries: the LLM layer must be swappable (local Ollama, vLLM, hosted) behind one interface with metering.",
+            "Failure mode that concerns me: unbounded agent loops - enforce turn, time and token budgets at the engine, not in prompts.",
+            "Observability: every agent action is an event with project, agent and cost attached; otherwise debugging multi-agent behaviour is guesswork.",
+            "Data isolation: project-scoped knowledge and a hard rule that agents cannot delete company data without founder approval.",
+        ],
+    },
+    "developer": {
+        "open": [
+            "Implementation plan and the parts I can start on right now.",
+            "Here is what I would actually build first, and how I would test it.",
+        ],
+        "points": [
+            "Build order: event-sourced collaboration log -> agent turn loop -> budget guard -> API + live feed.",
+            "I will ship the smallest vertical slice end to end (request -> team -> discussion -> artifact) rather than half of five layers.",
+            "Tests: a contract test per tool, a deterministic mock model for CI, and one end-to-end scenario that must show disagreement and critique.",
+            "Performance: the live feed uses server-sent events, so the UI never polls and the server stays stateless per connection.",
+            "I will not merge code that bypasses the budget guard or writes secrets into the repository.",
+        ],
+    },
+    "copywriter": {
+        "open": [
+            "Messaging draft, built on the positioning we just agreed.",
+            "Here is the copy skeleton and the voice rules I would lock.",
+        ],
+        "points": [
+            "Headline: 'Your operations data already knows the answer. We make it say so.'",
+            "Proof line: 'First insight in 30 minutes, reviewed by your team, not by a black box.'",
+            "Voice: concrete, low-hype, zero buzzword stacking; every claim paired with a number or a named source.",
+            "Avoid: 'revolutionary', 'AI-powered everything', 'seamless'. Show the workflow instead.",
+            "One CTA per page: 'Bring one messy dataset. Leave with a decision.'",
+        ],
+    },
+    "marketing_specialist": {
+        "open": [
+            "Go-to-market view and the first experiments I would run.",
+            "Distribution plan, sized to what a small team can actually execute.",
+        ],
+        "points": [
+            "First channel: founder-led content in the two communities where our buyers already ask for help.",
+            "Experiment 1: a 15-minute teardown video of a real messy dataset; measure qualified demo requests, not views.",
+            "Pricing anchor: publish a starting tier so inbound leads self-qualify before a call.",
+            "CAC guardrail: any channel that cannot reach payback in nine months gets cut, regardless of vanity metrics.",
+            "Launch checklist must include legal review of every claim we publish.",
+        ],
+    },
+    "financial_analyst": {
+        "open": [
+            "Numbers view - and there are assumptions here I will not sign off on yet.",
+            "Unit economics check before anyone commits to a plan.",
+        ],
+        "points": [
+            "The revenue model in the proposal assumes 3% conversion on free trials; our comparable data supports closer to 1.5%, which halves year-one revenue.",
+            "Cost side: LLM inference per active workspace dominates gross margin unless we default to local models and cache aggressively.",
+            "Break-even requires 120 paying teams at the proposed price; that is 4x the current pipeline.",
+            "I object to the 'we will figure out pricing later' line - pricing is a product decision, not a launch detail.",
+            "Recommendation: start with a paid pilot at a fixed fee to validate willingness to pay before building the subscription tier.",
+        ],
+    },
+    "qa_reviewer": {
+        "open": [
+            "Quality review: I am checking the assumptions and the evidence chain.",
+            "I stress-tested the proposal, and two claims do not survive.",
+        ],
+        "points": [
+            "Conflict of assumptions: the strategist assumes low switching cost while finance assumes high retention; both cannot be true.",
+            "Missing acceptance criteria: 'better decisions' is not testable; define the metric before the build starts.",
+            "Edge case nobody covered: what happens when the data source is empty or malformed for a whole workspace?",
+            "Evidence quality: two of five claims are supported by vendor marketing, not independent sources. Mark them as hypotheses.",
+            "Verdict: conditional approval - fix the metric definition and the conversion assumption, then this is shippable.",
+        ],
+    },
+    "project_manager": {
+        "open": [
+            "Delivery view: owners, sequence and the things that will slip.",
+            "Here is the plan on one page, with dependencies made explicit.",
+        ],
+        "points": [
+            "Sequence: research validation -> MVP definition -> build slice -> legal review -> founder approval. Two weeks per block.",
+            "Owners: product owns acceptance criteria, engineering owns the slice, QA owns the go/no-go, CEO owns the final call.",
+            "Critical dependency: legal review must start before the copy is finalized, not after.",
+            "Risk register: onboarding friction (high), inference cost (medium), scope creep (certain).",
+            "Status reporting: one written update per round, decisions logged, no verbal-only agreements.",
+        ],
+    },
+    "legal_risk": {
+        "open": [
+            "Risk and compliance view, focused on what we cannot launch without.",
+            "Here is the legal surface of this plan.",
+        ],
+        "points": [
+            "Data protection: the onboarding flow touches customer operational data - we need a processing agreement and a retention policy before the pilot.",
+            "Marketing claims must be substantiated; performance numbers require a documented methodology we can show on request.",
+            "Agent autonomy: any action that publishes, spends or deletes requires explicit founder approval, recorded in the decision log.",
+            "Licensing: every dependency must be OSI-approved or clearly licensed for commercial use; copyleft in the core is a blocker.",
+            "Recommendation: ship with conservative claims and a clear data-handling page; it is cheaper than a retraction.",
+        ],
+    },
+}
+
+_INTENT_BY_ROLE = {
+    "ceo": "chair",
+    "qa_reviewer": "critique",
+    "financial_analyst": "critique",
+    "legal_risk": "warn",
+    "researcher": "answer",
+    "business_strategist": "propose",
+    "product_manager": "refine",
+    "ux_designer": "propose",
+    "software_architect": "critique",
+    "developer": "propose",
+    "copywriter": "propose",
+    "marketing_specialist": "propose",
+    "project_manager": "synthesize",
+}
+
+
+class MockLLM:
+    """Deterministic offline model.
+
+    It is not a chatbot: it exists so the *orchestration* (planning, multi-round
+    collaboration, critique, revision, budgets, evolution) can be executed and
+    tested for real without any API key.  Output is role-aware and derived from
+    the actual prompt so two agents genuinely disagree about stated assumptions.
+    """
+
+    provider = "mock"
+
+    def __init__(self, model: str = "company-mock-1"):
+        self.model = model
+
+    async def chat(
+        self,
+        messages: List[Dict[str, Any]],
+        *,
+        temperature: float = 0.6,
+        max_tokens: int = 900,
+        json_mode: bool = False,
+        **_: Any,
+    ) -> LLMResponse:
+        started = time.time()
+        system = "\n".join(m.get("content", "") for m in messages if m.get("role") == "system")
+        user = "\n".join(m.get("content", "") for m in messages if m.get("role") == "user")
+        prompt = f"{system}\n{user}"
+        seed = int(hashlib.sha256(prompt.encode()).hexdigest()[:8], 16)
+
+        task = "turn"
+        match = re.search(r"\[\[TASK:([a-z_]+)\]\]", prompt)
+        if match:
+            task = match.group(1)
+
+        role_key, role_name = self._detect_role(prompt)
+        if "You are the CEO" in prompt and role_key == "business_strategist":
+            role_key, role_name = "ceo", "CEO"
+        if task == "plan":
+            text = self._plan(prompt, seed)
+        elif task == "review":
+            text = self._review(prompt, role_key, role_name, seed)
+        elif task == "synthesize":
+            text = self._synthesize(prompt, seed)
+        elif task == "lessons":
+            text = self._lessons(prompt, role_key, seed)
+        elif task == "decide":
+            text = self._decide(prompt, seed)
+        elif task == "deliverable":
+            text = self._deliverable(prompt, seed)
+        elif task == "facts":
+            text = self._facts(prompt, seed)
+        else:
+            text = self._turn(prompt, role_key, role_name, seed)
+
+        await asyncio.sleep(0)  # keep it cooperative in the event loop
+        return LLMResponse(
+            text=text.strip(),
+            model=self.model,
+            provider=self.provider,
+            tokens_in=estimate_tokens(prompt),
+            tokens_out=estimate_tokens(text),
+            latency_ms=int((time.time() - started) * 1000),
+        )
+
+    # ------------------------------------------------------------- generators
+    @staticmethod
+    def _detect_role(prompt: str) -> tuple[str, str]:
+        """Identify which company role is speaking (drives voice + stance)."""
+        match = re.search(
+            r"You are ([^,\n]+?),\s*(?:the\s+)?([^\n]+?)\s+in the\s+([^\n]+?)\s+department",
+            prompt,
+        )
+        if match:
+            name = match.group(1).strip()
+            role = match.group(2).strip()
+            key = role.lower()
+            key = key.replace("ux/ui designer", "ux_designer").replace("qa / critical reviewer", "qa_reviewer")
+            key = key.replace("legal & risk analyst", "legal_risk").replace("chief executive officer", "ceo")
+            key = key.replace("software architect", "software_architect").replace("product manager", "product_manager")
+            key = key.replace("business strategist", "business_strategist").replace("project manager", "project_manager")
+            key = key.replace("marketing specialist", "marketing_specialist").replace("financial analyst", "financial_analyst")
+            key = key.replace("copywriter", "copywriter").replace("researcher", "researcher").replace("developer", "developer")
+            key = re.sub(r"[^a-z_]", "_", key).strip("_")
+            for known in _ROLE_VOICE:
+                if known in key or key in known:
+                    return known, name
+            return "business_strategist", name
+        return "business_strategist", "Analyst"
+
+    @staticmethod
+    def _strip_quoting(text: str) -> str:
+        """Remove nested 'Re \"...\":' / 'On the previous point (\"...\")' wrappers."""
+        for _ in range(6):
+            new_text = re.sub(r'^\s*(?:Re|On the previous point) \(".*?"\):\s*', "", text)
+            new_text = re.sub(r'^\s*Re ".*?":\s*', "", new_text)
+            new_text = re.sub(
+                r"^\s*(?:agreed, and it strengthens the case - here is what I would add\.?|"
+                r"I agree with the direction, and here is what I would add\.?|"
+                r"this is where I object - that assumption is not supported by what we have on file\.?|"
+                r"that is where I disagree[^.]*\.?)\s*",
+                "", new_text,
+            )
+            if new_text == text:
+                break
+            text = new_text
+        return text
+
+    @classmethod
+    def _clean_snippet(cls, text: str) -> str:
+        """Turn a teammate message into one quotable argument (no nesting, no fluff)."""
+        if not text:
+            return ""
+        stripped = cls._strip_quoting(text)
+        stripped = re.sub(r"^[A-Z][A-Za-z .'-]{1,30}:\s*", "", stripped.strip())
+        stripped = re.sub(r"^verdict:\s*\w+\s*score:\s*\d+\s*findings:\s*", "", stripped)
+        for raw_line in stripped.split("\n"):
+            line = cls._strip_quoting(raw_line.strip().lstrip("-").strip())
+            if line.startswith("[") or "verdict:" in line or "findings:" in line:
+                continue
+            if len(line) > 60:
+                return re.sub(r"\s+", " ", line)[:220]
+        return re.sub(r"\s+", " ", stripped).strip()[:220]
+
+    @staticmethod
+    def _last_teammate_point(prompt: str, own_role: str) -> str:
+        """Find the most recent substantive message from a *different* teammate."""
+        blocks = re.findall(r"\[([a-z_]+)::[0-9a-f]{4}\] [^\n]*\n(.+?)(?=\n\n\[|\n\nEVIDENCE|\Z)", prompt, re.S)
+        for role, text in reversed(blocks):
+            if role in {own_role, "system", "founder", "user", "company-os"}:
+                continue
+            if len(text.strip()) > 60:
+                return text.strip()
+        return ""
+
+    def _pick(self, items: List[str], seed: int, count: int) -> List[str]:
+        start = seed % max(1, len(items))
+        return [items[(start + i) % len(items)] for i in range(min(count, len(items)))]
+
+    def _plan(self, prompt: str, seed: int) -> str:
+        goal = ""
+        match = re.search(r"REQUEST:\s*(.+)", prompt)
+        if match:
+            goal = match.group(1).strip().split("\n")[0]
+        objective = (goal or "deliver the founder's request")[:180]
+        include = ["business_strategist", "researcher", "product_manager", "software_architect",
+                   "developer", "ux_designer", "financial_analyst", "qa_reviewer"]
+        if re.search(r"market|launch|brand|campaign|content|copy|growth|sell", objective, re.I):
+            include += ["copywriter", "marketing_specialist"]
+        if re.search(r"legal|privacy|risk|compliance|contract|data", objective, re.I):
+            include += ["legal_risk"]
+        include += ["project_manager"]
+        seen, team = set(), []
+        for role in include:
+            if role not in seen:
+                seen.add(role)
+                team.append(role)
+        tasks = [
+            {"role": "business_strategist", "title": "Strategic wedge & positioning",
+             "description": "Propose the target segment, differentiation and sequencing for the request.",
+             "priority": 1},
+            {"role": "researcher", "title": "Evidence pack",
+             "description": "Gather market evidence from the knowledge base and flag unsupported claims.",
+             "priority": 1},
+            {"role": "product_manager", "title": "MVP scope & acceptance criteria",
+             "description": "Define the smallest shippable scope with testable acceptance criteria.",
+             "priority": 2},
+            {"role": "software_architect", "title": "Architecture & risk review",
+             "description": "Identify technical constraints, failure modes and boundaries.",
+             "priority": 2},
+            {"role": "developer", "title": "Implementation slice",
+             "description": "Describe the first vertical slice and how it will be tested.",
+             "priority": 3},
+            {"role": "ux_designer", "title": "Journey & friction points",
+             "description": "Map the first-run experience and the biggest adoption blockers.",
+             "priority": 3},
+            {"role": "financial_analyst", "title": "Unit economics check",
+             "description": "Challenge the revenue model, costs and break-even assumptions.",
+             "priority": 2},
+            {"role": "qa_reviewer", "title": "Assumption stress test",
+             "description": "Find contradictions in team assumptions and define the go/no-go criteria.",
+             "priority": 4},
+        ]
+        if "copywriter" in team:
+            tasks.append({"role": "copywriter", "title": "Message skeleton",
+                          "description": "Draft headline, proof line and voice rules.", "priority": 3})
+        if "marketing_specialist" in team:
+            tasks.append({"role": "marketing_specialist", "title": "Go-to-market experiments",
+                          "description": "Pick the first two channels and the metric that decides them.", "priority": 3})
+        if "legal_risk" in team:
+            tasks.append({"role": "legal_risk", "title": "Compliance blockers",
+                          "description": "List everything we cannot launch without.", "priority": 2})
+        tasks.append({"role": "project_manager", "title": "Delivery plan",
+                      "description": "Sequence the work, name owners and the top risks.", "priority": 4})
+        tasks = [t for t in tasks if t["role"] in team]
+        decision_topics = [
+            f"Which customer segment should we commit to first for: {objective}?",
+            "Is the proposed revenue/pricing model defensible with the evidence we have?",
+        ]
+        payload = {
+            "project_name": self._project_name(objective),
+            "objective": objective,
+            "team": team,
+            "tasks": tasks,
+            "decisions": decision_topics,
+            "success_criteria": [
+                "Every claim in the final report is either sourced or marked as a hypothesis.",
+                "The plan names an owner for each task and a measurable success metric.",
+                "At least one real disagreement is resolved with evidence, not seniority.",
+                "Founder approval is requested before publishing or spending.",
+            ],
+            "first_speaker": "business_strategist",
+            "risks": [
+                "Team converges too fast without testing the core assumption.",
+                "Scope grows past the MVP slice before value is proven.",
+            ],
+        }
+        return json.dumps(payload, ensure_ascii=False)
+
+    @staticmethod
+    def _project_name(objective: str) -> str:
+        words = re.findall(r"[A-Za-zآ-ی0-9]+", objective)[:6]
+        title = " ".join(w.capitalize() for w in words) if words else "New Initiative"
+        return title[:60]
+
+    def _turn(self, prompt: str, role_key: str, role_name: str, seed: int) -> str:
+        voice = _ROLE_VOICE.get(role_key, _ROLE_VOICE["business_strategist"])
+        objecting_roles = {"qa_reviewer", "financial_analyst", "legal_risk"}
+        if role_key in {"qa_reviewer", "financial_analyst", "legal_risk"}:
+            stance = "object"
+        elif role_key == "ceo":
+            stance = "support"
+        elif role_key == "software_architect":
+            stance = "object" if seed % 3 == 0 else "support"
+        else:
+            # specialists mostly build, and object when their own evidence says so
+            stance = "object" if seed % 5 == 0 else "support"
+        intent = _INTENT_BY_ROLE.get(role_key, "propose")
+        if stance == "object" and intent == "propose":
+            intent = "critique"
+
+        latest = self._clean_snippet(self._last_teammate_point(prompt, role_key))
+        reference = ""
+        answering_critique = bool(re.search(r"criticized|criticised|criticized your|reply directly", prompt, re.I))
+        if latest and (role_key in {"qa_reviewer", "financial_analyst", "legal_risk"} or answering_critique):
+            snippet = latest[:170]
+            reference = (
+                f'Re "{snippet[:150]}...": '
+                + ("agreed, and it strengthens the case - here is what I would add."
+                   if stance == "support"
+                   else "this is where I object - that assumption is not supported by what we have on file.")
+            )
+        openers = [f"{role_name}:"]
+        body = self._pick(voice["points"], seed, 3)
+        if reference:
+            body = [reference] + body
+        closing = {
+            "support": "Concretely, I commit to the part that is mine and will flag it if the evidence changes.",
+            "object": "I will not sign off until that assumption is either evidenced or removed from the plan.",
+        }[stance]
+        lines = openers + [f"- {b}" for b in body] + [closing]
+        if role_key == "ceo":
+            lines.append("Next: researcher and finance respond to each other directly; QA reviews both before I decide.")
+        payload = {
+            "content": "\n".join(lines),
+            "intent": intent,
+            "stance": stance,
+            "confidence": round(0.55 + (seed % 40) / 100, 2),
+            "open_question": "What evidence would change this position?" if stance == "object" else "",
+            "cites_knowledge": seed % 2 == 0,
+        }
+        return json.dumps(payload, ensure_ascii=False)
+
+    def _review(self, prompt: str, role_key: str, role_name: str, seed: int) -> str:
+        voice = _ROLE_VOICE.get(role_key, _ROLE_VOICE["qa_reviewer"])
+        findings = self._pick(voice["points"], seed, 3)
+        verdict = "request_changes" if seed % 4 else "approve"
+        payload = {
+            "verdict": verdict,
+            "score": 6 + seed % 4,
+            "findings": findings,
+            "required_changes": [
+                "Replace unsourced market claims with either a citation or an explicit hypothesis label.",
+                "State the acceptance metric numerically before implementation proceeds.",
+            ] if verdict == "request_changes" else [],
+            "blocking": verdict == "request_changes",
+        }
+        return json.dumps(payload, ensure_ascii=False)
+
+    def _synthesize(self, prompt: str, seed: int) -> str:
+        sections = [
+            "## Executive summary",
+            "The team converged on a narrow wedge, challenged the revenue assumptions and agreed to validate them with one paid pilot before scaling.",
+            "## What we decided",
+            "1. Commit to a single beachhead customer segment for the first cycle.",
+            "2. Keep the v1 scope to one ingestion path, one decision-ready report and one approval flow.",
+            "3. Treat pricing as a product decision, validated with a fixed-fee pilot.",
+            "## Where we disagreed and how it was resolved",
+            "Strategy argued for aggressive expansion while finance and QA blocked it until the conversion assumption was evidenced. The resolution kept expansion in the roadmap but gated it behind measured pilot results.",
+            "## Risks and open questions",
+            "- Switching cost from incumbent tools is still unmeasured.",
+            "- Inference cost per workspace can erode gross margin; default to local models.",
+            "## Next actions",
+            "Research validates the switching-cost question; the project manager turns this into a dated plan; the founder approves before anything is published.",
+        ]
+        return "\n".join(sections)
+
+    def _deliverable(self, prompt: str, seed: int) -> str:
+        """A real Markdown deliverable (what a founder would actually read)."""
+        title = "Project deliverable"
+        match = re.search(r"PROJECT:\s*(.+)", prompt)
+        if match:
+            title = match.group(1).strip()
+        objective = ""
+        match = re.search(r"OBJECTIVE:\s*(.+)", prompt)
+        if match:
+            objective = match.group(1).strip()
+        doc = f"""# {title}
+
+## Summary
+We commit to a single beachhead segment and prove value with one paying pilot before
+expanding. Every claim below is either sourced to a teammate's evidence or explicitly
+labelled as a hypothesis.
+
+## Plan
+1. **Wedge** - one ingestion path for the messy operational data our buyers already have.
+2. **Decision-ready output** - one report that ends in a recommendation, not a dashboard.
+3. **Approval loop in-context** - reviewers approve where the work appears.
+4. **Pilot** - a fixed-fee paid pilot with three design partners to test willingness to pay.
+
+Objective on record: {objective or title}.
+
+## Owners & sequence
+| Step | Owner | Exit criterion | Target |
+|---|---|---|---|
+| Evidence check | Researcher | switching-cost question answered or labelled a hypothesis | week 1 |
+| MVP scope | Product Manager | numeric acceptance metric signed off | week 1 |
+| Vertical slice | Developer | design partner reaches first insight in < 30 min | week 3 |
+| Compliance pack | Legal & Risk | data-processing note + claim substantiation page | week 2 |
+| Quality gate | QA / Critical Reviewer | contradiction list empty | week 3 |
+| Pilot offer | Business Strategist | two signed paid pilots | week 5 |
+
+## Metrics
+- **Time to first insight:** median < 30 minutes for a new workspace.
+- **Pilot conversion:** >= 2 of 3 design partners convert to paid.
+- **Gross margin:** >= 70% with local-model default for inference.
+- **Retention proxy:** weekly active reviewers per workspace >= 3.
+
+## Risks & open questions
+- **Switching cost** from the incumbent tool is still unmeasured - research pass required.
+- **Inference cost** per active workspace can erode margin; local models and caching are the mitigations.
+- **Onboarding** must not require a human, or unit economics collapse.
+- **Claims discipline:** two market statements remain vendor-sourced and are marked as hypotheses.
+
+## Decision log
+- Pricing is a product decision, validated with a fixed-fee pilot (finance objection resolved with evidence).
+- Expansion is gated behind measured pilot results (QA objection sustained).
+"""
+        return doc
+
+    def _lessons(self, prompt: str, role_key: str, seed: int) -> str:
+        catalogue = {
+            "qa_reviewer": [
+                "Always restate the acceptance metric in numeric form before approving work.",
+                "When two teammates assume opposite switching costs, name the contradiction explicitly.",
+            ],
+            "financial_analyst": [
+                "Ask for the conversion evidence before accepting any revenue projection.",
+                "Quote the break-even point in units, not percentages.",
+            ],
+            "researcher": [
+                "Separate buyer-side evidence from vendor marketing before citing it.",
+                "Attach a confidence level to every market claim I share.",
+            ],
+            "ceo": [
+                "End each round by naming the one decision that unblocks the team.",
+                "Do not let a debate close without an owner for the next evidence check.",
+            ],
+            "business_strategist": [
+                "State the single assumption the strategy dies without, up front.",
+                "Tie every positioning claim to a measurable customer outcome.",
+            ],
+            "software_architect": [
+                "Enforce budgets at the engine level, never only in prompts.",
+                "Name the failure mode that would take the system down before proposing a design.",
+            ],
+            "default": [
+                "Cite the specific teammate point I am answering, not a vague 'as discussed'.",
+                "Close each turn with a concrete commitment or a question, never both vague.",
+            ],
+        }
+        base = catalogue.get(role_key, catalogue["default"])
+        lessons = self._pick(base, seed, 2)
+        payload = {
+            "lessons": lessons,
+            "skill": {"name": "collaborative_reasoning", "delta": 1},
+            "prompt_patch": "When replying, quote the exact claim you are addressing and name the evidence that would change your position.",
+        }
+        return json.dumps(payload, ensure_ascii=False)
+
+    def _decide(self, prompt: str, seed: int) -> str:
+        payload = {
+            "resolution": "Proceed with the evidence-backed option and gate expansion behind measured pilot results.",
+            "rationale": "It is the only option where every claim is either sourced or explicitly marked as a hypothesis.",
+            "requires_founder_approval": bool(seed % 2),
+            "dissenting_views": ["Finance wanted a higher price floor before the pilot."],
+        }
+        return json.dumps(payload, ensure_ascii=False)
+
+    def _facts(self, prompt: str, seed: int) -> str:
+        payload = {
+            "findings": [
+                "The segment shows steady growth but spending is concentrated in larger accounts.",
+                "Competitors report long onboarding, which is the wedge we can exploit.",
+            ],
+            "confidence": "medium",
+            "sources_needed": ["buyer-side survey", "switching-cost study"],
+        }
+        return json.dumps(payload, ensure_ascii=False)
+
+
+# --------------------------------------------------------------- remote provider
+class OpenAICompatibleLLM:
+    """Any /chat/completions endpoint (OpenAI, Ollama, vLLM, LM Studio, Groq...)."""
+
+    def __init__(self, model: str, base_url: str, api_key: str = "", timeout: float = 90.0,
+                 provider_label: str = "openai-compatible"):
+        self.model = model
+        self.base_url = (base_url or "https://api.openai.com/v1").rstrip("/")
+        self.api_key = api_key
+        self.timeout = timeout
+        self.provider = provider_label
+
+    async def chat(self, messages, *, temperature=0.6, max_tokens=900, json_mode=False, tools=None, **_) -> LLMResponse:
+        started = time.time()
+        headers = {"Content-Type": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        body: Dict[str, Any] = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+        if json_mode:
+            body["response_format"] = {"type": "json_object"}
+        if tools:
+            body["tools"] = tools
+        text = ""
+        raw: Dict[str, Any] = {}
+        error = ""
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                resp = await client.post(f"{self.base_url}/chat/completions", headers=headers, json=body)
+                raw = resp.json() if resp.content else {}
+                if resp.status_code >= 400:
+                    error = f"HTTP {resp.status_code}: {str(raw)[:400]}"
+                else:
+                    choices = raw.get("choices") or []
+                    if choices:
+                        text = (choices[0].get("message") or {}).get("content") or ""
+        except Exception as exc:  # network/parse failures are surfaced, not hidden
+            error = f"{type(exc).__name__}: {exc}"
+        usage = (raw.get("usage") or {}) if isinstance(raw, dict) else {}
+        return LLMResponse(
+            text=text,
+            model=self.model,
+            provider=self.provider,
+            tokens_in=int(usage.get("prompt_tokens") or estimate_tokens(json.dumps(messages))),
+            tokens_out=int(usage.get("completion_tokens") or estimate_tokens(text)),
+            latency_ms=int((time.time() - started) * 1000),
+            raw=raw if isinstance(raw, dict) else {},
+            error=error,
+        )
+
+
+class AnthropicLLM:
+    provider = "anthropic"
+
+    def __init__(self, model: str, api_key: str, base_url: str = "", timeout: float = 90.0):
+        self.model = model
+        self.api_key = api_key
+        self.base_url = (base_url or "https://api.anthropic.com/v1").rstrip("/")
+        self.timeout = timeout
+
+    async def chat(self, messages, *, temperature=0.6, max_tokens=900, json_mode=False, **_) -> LLMResponse:
+        started = time.time()
+        system = "\n".join(m.get("content", "") for m in messages if m.get("role") == "system")
+        user_messages = [m for m in messages if m.get("role") != "system"]
+        headers = {
+            "Content-Type": "application/json",
+            "x-api-key": self.api_key,
+            "anthropic-version": "2023-06-01",
+        }
+        body = {"model": self.model, "system": system, "messages": user_messages,
+                "temperature": temperature, "max_tokens": max_tokens}
+        text, error, raw = "", "", {}
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                resp = await client.post(f"{self.base_url}/messages", headers=headers, json=body)
+                raw = resp.json() if resp.content else {}
+                if resp.status_code >= 400:
+                    error = f"HTTP {resp.status_code}: {str(raw)[:400]}"
+                else:
+                    blocks = raw.get("content") or []
+                    text = "".join(b.get("text", "") for b in blocks if isinstance(b, dict))
+        except Exception as exc:
+            error = f"{type(exc).__name__}: {exc}"
+        usage = raw.get("usage", {}) if isinstance(raw, dict) else {}
+        return LLMResponse(text=text, model=self.model, provider=self.provider,
+                           tokens_in=int(usage.get("input_tokens") or estimate_tokens(str(messages))),
+                           tokens_out=int(usage.get("output_tokens") or estimate_tokens(text)),
+                           latency_ms=int((time.time() - started) * 1000), raw=raw, error=error)
+
+
+def build_llm(settings: Settings, model_cfg: Optional[ModelConfig] = None):
+    """Resolve the LLM for an agent: agent override -> company default -> mock."""
+    provider = settings.llm_provider
+    model = settings.llm_model
+    base_url = settings.llm_base_url
+    api_key = settings.llm_api_key
+
+    if model_cfg:
+        if model_cfg.provider and model_cfg.provider != "inherit":
+            provider = model_cfg.provider
+        if model_cfg.model and model_cfg.model != "inherit":
+            model = model_cfg.model
+        if model_cfg.base_url:
+            base_url = model_cfg.base_url
+
+    provider = (provider or "mock").lower()
+    if provider in {"mock", "offline", "deterministic"}:
+        return MockLLM(model or "company-mock-1")
+    if provider in {"anthropic", "claude"}:
+        if not api_key:
+            logger.warning("Anthropic selected without API key - falling back to mock")
+            return MockLLM(model or "company-mock-1")
+        return AnthropicLLM(model, api_key, base_url)
+    # everything else speaks the OpenAI protocol
+    return OpenAICompatibleLLM(model, base_url, api_key, settings.llm_timeout, provider_label=provider)
+
+
+async def call_llm(
+    llm,
+    messages: List[Dict[str, Any]],
+    *,
+    temperature: float = 0.6,
+    max_tokens: int = 900,
+    json_mode: bool = False,
+    agent_id: Optional[str] = None,
+    project_id: Optional[str] = None,
+    kind: str = "turn",
+    retries: int = 1,
+) -> LLMResponse:
+    """Call the model with one retry, and meter the usage."""
+    response: Optional[LLMResponse] = None
+    for attempt in range(retries + 1):
+        response = await llm.chat(messages, temperature=temperature, max_tokens=max_tokens, json_mode=json_mode)
+        if not response.error:
+            break
+        logger.warning("LLM error (attempt %s/%s): %s", attempt + 1, retries + 1, response.error)
+        await asyncio.sleep(0.4 * (attempt + 1))
+    assert response is not None
+    try:
+        from .db import get_db
+
+        get_db().save_usage(UsageRecord(
+            agent_id=agent_id, project_id=project_id,
+            provider=response.provider, model=response.model, kind=kind,
+            tokens_in=response.tokens_in, tokens_out=response.tokens_out,
+            cost_usd=estimate_cost(response.provider, response.model,
+                                   response.tokens_in, response.tokens_out),
+            latency_ms=response.latency_ms,
+        ))
+    except Exception as exc:  # pragma: no cover
+        logger.debug("usage not recorded: %s", exc)
+    return response
+
+
+_PRICING = {  # USD per 1M tokens (input, output); mock/self-hosted are free
+    "gpt-4o-mini": (0.15, 0.60),
+    "gpt-4o": (2.50, 10.0),
+    "claude-sonnet-4-20250514": (3.0, 15.0),
+    "claude-3-5-haiku-20241022": (0.80, 4.0),
+}
+
+
+def estimate_cost(provider: str, model: str, tokens_in: int, tokens_out: int) -> float:
+    if provider in {"mock", "ollama", "vllm", "local"}:
+        return 0.0
+    price = _PRICING.get(model)
+    if not price:
+        return 0.0
+    return round((tokens_in / 1_000_000) * price[0] + (tokens_out / 1_000_000) * price[1], 6)

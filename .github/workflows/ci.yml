@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pytest pytest-asyncio httpx
+
+      - name: Byte-compile every module
+        run: python -m compileall -q ai_company integrations scripts
+
+      - name: Run the test suite (offline mock model)
+        env:
+          COMPANY_LLM_PROVIDER: mock
+        run: python -m pytest tests -q
+
+      - name: Smoke-test the API
+        env:
+          COMPANY_LLM_PROVIDER: mock
+          COMPANY_DATA_DIR: /tmp/ci-data
+        run: |
+          python -m ai_company.server &
+          for i in $(seq 1 30); do
+            curl -sf http://localhost:8088/api/health && break || sleep 1
+          done
+          curl -sf http://localhost:8088/api/health | tee /dev/stderr | grep -q '"status":"ok"'
+          curl -sf -o /dev/null -w "%{http_code}\n" http://localhost:8088/ | grep -q 200
+          curl -sf http://localhost:8088/api/openagents/bundle | grep -q "class NetworkMod"
+          kill %1

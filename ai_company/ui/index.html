@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>AI Company OS</title>
+<link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+<div id="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="logo">◆</div>
+      <div>
+        <div class="brand-name">AI Company</div>
+        <div class="brand-sub" id="org-count">13 employees</div>
+      </div>
+    </div>
+    <nav id="nav">
+      <button class="nav-item active" data-view="dashboard"><span>▤</span>Dashboard</button>
+      <button class="nav-item" data-view="organization"><span>◫</span>Organization</button>
+      <button class="nav-item" data-view="workspace"><span>☰</span>Workspace</button>
+      <button class="nav-item" data-view="agents"><span>◉</span>Agents</button>
+      <button class="nav-item" data-view="projects"><span>▦</span>Projects</button>
+      <button class="nav-item" data-view="knowledge"><span>◈</span>Knowledge</button>
+      <button class="nav-item" data-view="decisions"><span>⚖</span>Decisions</button>
+      <button class="nav-item" data-view="evolution"><span>↻</span>Evolution</button>
+      <button class="nav-item" data-view="openagents"><span>⌘</span>OpenAgents</button>
+    </nav>
+    <div class="sidebar-foot">
+      <div class="live-dot"></div><span id="conn-status">live</span>
+      <div class="prov" id="provider-badge">mock</div>
+    </div>
+  </aside>
+
+  <main>
+    <header class="topbar">
+      <div>
+        <h1 id="view-title">Company Dashboard</h1>
+        <p id="view-sub" class="muted">Founder view · everything the company is doing right now</p>
+      </div>
+      <div class="topbar-actions">
+        <button class="btn ghost" id="refresh-btn">Refresh</button>
+        <button class="btn primary" id="new-project-btn">+ New request</button>
+      </div>
+    </header>
+
+    <section id="view-dashboard" class="view active">
+      <div class="kpi-grid" id="kpis"></div>
+      <div class="split">
+        <div class="card">
+          <div class="card-head"><h2>Live activity</h2><span class="pill" id="feed-count">0 events</span></div>
+          <div id="live-feed" class="feed"></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>Needs your approval</h2></div>
+          <div id="approvals-box" class="list"></div>
+          <div class="card-head" style="margin-top:18px"><h2>Decisions with conflict</h2></div>
+          <div id="conflicts-box" class="list"></div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Active projects</h2></div>
+        <div id="projects-table" class="table-wrap"></div>
+      </div>
+    </section>
+
+    <section id="view-organization" class="view">
+      <div class="split">
+        <div class="card" id="org-chart"></div>
+        <div class="card">
+          <div class="card-head"><h2>Reporting lines</h2></div>
+          <div id="org-lines" class="list"></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="view-workspace" class="view">
+      <div class="workspace-layout">
+        <div class="card room-list">
+          <div class="card-head"><h2>Rooms</h2></div>
+          <div id="room-list" class="list"></div>
+        </div>
+        <div class="card room">
+          <div class="card-head">
+            <h2 id="room-title">Select a project room</h2>
+            <span class="pill" id="room-meta"></span>
+          </div>
+          <div id="room-messages" class="messages"></div>
+          <form id="composer" class="composer">
+            <input id="composer-input" placeholder="Message the room as the founder…" autocomplete="off" />
+            <button class="btn primary" type="submit">Send</button>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <section id="view-agents" class="view">
+      <div class="grid" id="agent-grid"></div>
+      <div class="card" id="agent-detail" style="display:none"></div>
+    </section>
+
+    <section id="view-projects" class="view">
+      <div id="project-cards" class="grid"></div>
+    </section>
+
+    <section id="view-knowledge" class="view">
+      <div class="split">
+        <div class="card">
+          <div class="card-head"><h2>Upload knowledge</h2></div>
+          <form id="kb-form" class="stack">
+            <input name="title" placeholder="Title" required />
+            <textarea name="text" rows="5" placeholder="Paste document text (or use upload)…"></textarea>
+            <select name="scope">
+              <option value="shared">shared (whole company)</option>
+              <option value="strategy">strategy</option>
+              <option value="research">research</option>
+              <option value="product">product</option>
+              <option value="design">design</option>
+              <option value="engineering">engineering</option>
+              <option value="copywriting">copywriting</option>
+              <option value="marketing">marketing</option>
+              <option value="finance">finance</option>
+              <option value="qa">qa</option>
+              <option value="pm">pm</option>
+              <option value="legal">legal</option>
+            </select>
+            <button class="btn primary" type="submit">Ingest text</button>
+          </form>
+          <form id="kb-upload" class="stack">
+            <input type="file" name="file" />
+            <select name="scope">
+              <option value="shared">shared</option><option value="strategy">strategy</option>
+              <option value="research">research</option><option value="product">product</option>
+              <option value="design">design</option><option value="engineering">engineering</option>
+              <option value="copywriting">copywriting</option><option value="marketing">marketing</option>
+              <option value="finance">finance</option><option value="qa">qa</option>
+              <option value="pm">pm</option><option value="legal">legal</option>
+            </select>
+            <button class="btn" type="submit">Upload PDF / DOCX / MD</button>
+          </form>
+          <div class="row">
+            <button class="btn ghost" id="kb-seed">Load shipped seeds</button>
+            <button class="btn ghost" id="kb-search-btn">Search</button>
+          </div>
+          <input id="kb-query" placeholder="Semantic search query…" />
+          <div id="kb-results" class="list"></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>Documents</h2><span class="pill" id="kb-stats"></span></div>
+          <div id="kb-docs" class="list"></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="view-decisions" class="view">
+      <div class="card"><div id="decisions-box"></div></div>
+    </section>
+
+    <section id="view-evolution" class="view">
+      <div class="card">
+        <div class="card-head"><h2>How agents improve themselves</h2></div>
+        <p class="muted">After every project each participant reflects on its own behaviour and applies
+          bounded self-edits: lessons, skill levels, prompt refinements. Every change is versioned and
+          can be rolled back.</p>
+      </div>
+      <div id="evolution-box" class="grid"></div>
+    </section>
+
+    <section id="view-openagents" class="view">
+      <div class="card">
+        <div class="card-head"><h2>OpenAgents bridge</h2><span class="pill" id="oa-status">…</span></div>
+        <p class="muted">The company is built on OpenAgents: the roster is exported as a real OpenAgents
+          network (network.yaml + agents/*.yaml + the company_bridge mod) so your staff can also talk over
+          OpenAgents' event bus and appear in OpenAgents Studio.</p>
+        <div class="row">
+          <button class="btn" id="oa-sync">Sync company → OpenAgents</button>
+          <button class="btn ghost" id="oa-bundle">Show generated workspace</button>
+        </div>
+        <div id="oa-info" class="list"></div>
+        <pre id="oa-bundle-out" class="codebox"></pre>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

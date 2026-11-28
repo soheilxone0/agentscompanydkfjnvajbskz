@@ -1,0 +1,34 @@
+[project]
+name = "ai-company-os"
+version = "1.0.0"
+description = "A self-improving AI company (CEO + 12 specialists) built on OpenAgents"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+dependencies = [
+  "fastapi>=0.110",
+  "uvicorn[standard]>=0.29",
+  "pydantic>=2.6",
+  "httpx>=0.27",
+  "PyYAML>=6.0",
+  "pypdf>=4.0",
+  "python-docx>=1.1",
+]
+
+[project.optional-dependencies]
+openagents = ["openagents[sdk]>=0.9.3"]
+dev = ["pytest>=8.0", "pytest-asyncio>=0.23"]
+
+[project.scripts]
+ai-company = "ai_company.server:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["ai_company*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+filterwarnings = ["ignore::DeprecationWarning"]

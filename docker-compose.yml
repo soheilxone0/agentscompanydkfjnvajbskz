@@ -1,0 +1,49 @@
+services:
+  company:
+    build: .
+    image: ai-company-os:1.0.0
+    container_name: ai-company
+    ports:
+      - "8088:8088"
+    volumes:
+      - ./data:/app/data
+      - ./agents:/app/agents
+    environment:
+      - COMPANY_DATA_DIR=/app/data
+      - COMPANY_LLM_PROVIDER=${COMPANY_LLM_PROVIDER:-mock}
+      - COMPANY_LLM_MODEL=${COMPANY_LLM_MODEL:-company-mock-1}
+      - COMPANY_LLM_BASE_URL=${COMPANY_LLM_BASE_URL:-}
+      - COMPANY_LLM_API_KEY=${COMPANY_LLM_API_KEY:-}
+      - COMPANY_EVOLUTION=${COMPANY_EVOLUTION:-true}
+      - COMPANY_REQUIRE_FOUNDER_TOKEN=${COMPANY_REQUIRE_FOUNDER_TOKEN:-false}
+      - COMPANY_FOUNDER_TOKEN=${COMPANY_FOUNDER_TOKEN:-local-founder}
+      # when the OpenAgents service below is used, point the bridge at it
+      - OPENAGENTS_BASE_URL=${OPENAGENTS_BASE_URL:-http://openagents:8700}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8088/api/health').status==200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # Optional: the OpenAgents workspace generated from the roster.
+  # Generate the files first:  python -m ai_company.runtime.openagents_bridge --install ./openagents_workspace --overwrite
+  openagents:
+    image: python:3.11-slim
+    container_name: ai-company-openagents
+    working_dir: /workspace
+    command: >
+      bash -lc "pip install -q 'openagents[sdk]' &&
+                openagents --no-banner network start ."
+    ports:
+      - "8700:8700"
+      - "8600:8600"
+    volumes:
+      - ./openagents_workspace:/workspace
+    environment:
+      - COMPANY_API_URL=http://company:8088
+      - COMPANY_LLM_API_KEY=${COMPANY_LLM_API_KEY:-}
+    depends_on:
+      - company
+    restart: unless-stopped
+    profiles: ["openagents"]
