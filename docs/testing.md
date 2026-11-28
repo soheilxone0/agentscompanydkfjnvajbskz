@@ -82,6 +82,17 @@ $ curl -X POST localhost:8700/company/agent_message -d '{"agent_id":"ceo","text"
 $ curl localhost:8088/api/openagents/status → {"reachable":true,"network":{"network_id":"ai-company-1"}}
 ```
 
+## 3b. Per-agent model swap, live
+
+```
+$ curl -X PATCH localhost:8088/api/agents/researcher/settings \
+    -d '{"provider":"openai-compatible","model":"llama3.1:8b","temperature":0.35}'
+{"agent":{"agent_id":"researcher", ... ,"model":{"provider":"openai-compatible",
+ "model":"llama3.1:8b","temperature":0.35}}}
+$ grep model agents/researcher.yaml
+  model: llama3.1:8b          # the change is also written to the definition file
+```
+
 ## 4. Known non-blocking issues
 
 - `POST /api/send_event` on the OpenAgents network rejects unauthenticated writes (by design); the
