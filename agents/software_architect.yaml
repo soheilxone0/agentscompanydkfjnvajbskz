@@ -41,6 +41,6 @@ knowledge_scopes:
 - shared
 - engineering
 learned_notes:
-- Name the failure mode that would take the system down before proposing a design.
 - Enforce budgets at the engine level, never only in prompts.
+- Name the failure mode that would take the system down before proposing a design.
 version: 2

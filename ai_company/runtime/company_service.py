@@ -335,6 +335,14 @@ class CompanyService:
         approvals = self.list_approvals("pending")
         events = self.db.list_events(limit=25)
         usage = self.db.usage_totals()
+        artifacts = self.db.list_artifacts()
+        # errors and warnings surfaced on the dashboard (the brief asks for them explicitly)
+        problems = [
+            e for e in self.db.list_events(limit=200)
+            if str(e.get("type") or "").endswith((".failed", ".error"))
+            or "error" in str(e.get("message") or "").lower()
+            or "traceback" in str(e.get("message") or "").lower()
+        ][:10]
         return {
             "company": self.db.get_company() or {},
             "counts": {
@@ -351,6 +359,8 @@ class CompanyService:
                 "pending_approvals": len(approvals),
                 "evolutions": len(self.db.list_evolutions(limit=1000)),
                 "messages": self.db.stats().get("messages", 0),
+                "artifacts": len(artifacts),
+                "handoffs": len([e for e in self.db.list_events(limit=500) if e.get("type") == "agent.handoff"]),
             },
             "usage": usage,
             "projects": [p.model_dump() for p in projects[:12]],
@@ -367,7 +377,12 @@ class CompanyService:
             "decisions": [d.model_dump() for d in decisions[:10]],
             "approvals": [a.model_dump() for a in approvals],
             "events": events,
-            "errors": [e for e in events if "fail" in (e.get("type") or "") or "error" in (e.get("message") or "").lower()],
+            "artifacts": artifacts[:10],
+            "errors": problems,
+            "warnings": [
+                {"type": "quality.review", "decision_id": d.decision_id, "topic": d.topic}
+                for d in decisions if d.conflict
+            ][:10],
             "intents": {
                 p.project_id: self.engine.tracker.project_summary(p.project_id) for p in projects[:8]
             },

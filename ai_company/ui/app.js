@@ -88,6 +88,8 @@ async function loadDashboard() {
     ["Conflicting decisions", c.decisions_with_conflict, `${c.decisions} decisions`],
     ["Pending approvals", c.pending_approvals, "founder gate"],
     ["Agent evolutions", c.evolutions, "self-improvements"],
+    ["Peer handoffs", c.handoffs, "agent → agent"],
+    ["Deliverables", c.artifacts, "reviewed output"],
     ["Messages", c.messages, "collaboration log"],
     ["Tokens used", (data.usage.tokens_in + data.usage.tokens_out).toLocaleString(), `$${data.usage.cost_usd} cost`],
   ];
@@ -118,6 +120,21 @@ async function loadDashboard() {
       <div class="title">${esc(d.topic).slice(0, 120)}</div>
       <div class="meta">${Object.entries(d.stances || {}).map(([k, v]) => `${esc(k)}: ${esc(v.stance)}`).join(" · ")}</div>
     </div>`).join("") || `<p class="muted">No open conflicts.</p>`;
+
+  const problems = [...(data.errors || []), ...((data.warnings || []).map((w) => ({
+    type: "conflict", message: w.topic, agent_id: null,
+  })))];
+  $("#errors-box").innerHTML = problems.slice(0, 8).map((e) => `
+    <div class="list-item">
+      <div class="title">${esc(e.type)}${e.agent_id ? ` · ${esc(e.agent_id)}` : ""}</div>
+      <div class="meta">${esc((e.message || "").slice(0, 160))}</div>
+    </div>`).join("") || `<p class="muted">No errors. ${(data.warnings || []).length} decision conflicts are tracked separately.</p>`;
+
+  $("#artifacts-box").innerHTML = (data.artifacts || []).map((a) => `
+    <div class="list-item">
+      <div class="title">${esc(a.title || a.key)} · v${a.version}</div>
+      <div class="meta">${esc(a.author)} · ${(a.content || "").length} chars · ${time(a.updated_at || a.created_at)}</div>
+    </div>`).join("") || `<p class="muted">No deliverables yet.</p>`;
 
   $("#projects-table").innerHTML = `
     <table><thead><tr><th>Project</th><th>Status</th><th>Team</th><th>Turns</th><th>Stop reason</th><th></th></tr></thead>
