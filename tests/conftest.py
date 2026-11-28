@@ -72,3 +72,14 @@ def company(tmp_path, monkeypatch):
     yield {"settings": settings, "directory": directory, "knowledge": knowledge,
            "service": service, "engine": service.engine}
     service.db.close()
+
+
+@pytest.fixture()
+def client(company):
+    """HTTP client bound to the isolated company (no network, no uvicorn)."""
+    from fastapi.testclient import TestClient
+
+    from ai_company.api.app import create_app
+
+    with TestClient(create_app()) as test_client:
+        yield test_client

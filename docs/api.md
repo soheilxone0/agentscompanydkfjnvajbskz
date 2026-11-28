@@ -64,7 +64,7 @@ Interactive docs: `/docs` (OpenAPI).
 | GET | `/api/approvals?status=pending` |
 | POST | `/api/approvals/{id}/decision` `{approve, note}` |
 | GET | `/api/evolution?agent_id=` |
-| GET | `/api/events?project_id=&limit=` |
+| GET | `/api/events?project_id=&limit=` | includes `agent.handoff` (peer requests) |
 
 ## OpenAgents bridge
 

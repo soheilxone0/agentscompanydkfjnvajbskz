@@ -4,14 +4,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 
-@pytest.fixture()
-def client(company):
-    from ai_company.api.app import create_app
-
-    with TestClient(create_app()) as test_client:
-        yield test_client
-
-
 def test_health_and_config(client):
     health = client.get("/api/health").json()
     assert health["status"] == "ok"

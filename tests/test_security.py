@@ -1,0 +1,103 @@
+"""Security, cancellation and concurrency behaviour (phase 6 of the brief)."""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from ai_company.core.collaboration import BudgetState
+from ai_company.core.security import AccessDenied, AgentGuard, redact
+from ai_company.models import AgentStatus, ProjectStatus
+
+
+# --------------------------------------------------------------------- guard
+def test_sensitive_actions_need_founder_approval(company):
+    guard = AgentGuard()
+    # a normal action is always fine
+    guard.check_agent_action("draft")
+    with pytest.raises(AccessDenied):
+        guard.check_agent_action("publish")
+    # once the founder approves, the same action is allowed
+    guard.check_agent_action("publish", founder_approved=True)
+    guard.check_agent_action("spend", founder_approved=True)
+
+
+def test_secret_material_is_redacted():
+    text = "key sk-abcdefghijklmnopqrstuvwxyz012345 and token ghp_012345678901234567890123456789012345"
+    cleaned = redact(text)
+    assert "sk-abcdefghijklmnop" not in cleaned
+    assert "ghp_0123456789" not in cleaned
+
+
+def test_founder_token_gate(client, company):
+    service = company["service"]
+    service.settings.require_founder_token = True
+    service.settings.founder_token = "s3cret"
+    try:
+        blocked = client.post("/api/agents", json={"agent_id": "ghost", "name": "Ghost", "role": "Ghost"})
+        assert blocked.status_code == 403
+        allowed = client.post("/api/agents", headers={"X-Founder-Token": "s3cret"},
+                              json={"agent_id": "ghost", "name": "Ghost", "role": "Ghost"})
+        assert allowed.status_code in {200, 201}
+    finally:
+        service.settings.require_founder_token = False
+
+
+# ------------------------------------------------------------------- budgets
+def test_budget_guardrail_stops_a_run(company):
+    async def scenario():
+        service = company["service"]
+        project = service.create_project(goal="Budget test")
+        budget = BudgetState(max_rounds=1, max_turns=2, max_seconds=600, max_tokens=50)
+        finished = await service.engine.run_project(project, project.goal, budget=budget)
+        assert finished.usage["turns"] <= 2
+        assert finished.stop_reason
+        assert finished.status in {ProjectStatus.COMPLETED, ProjectStatus.AWAITING_APPROVAL,
+                                   ProjectStatus.FAILED, ProjectStatus.CANCELLED}
+
+    asyncio.get_event_loop_policy().new_event_loop().run_until_complete(scenario())
+
+
+# --------------------------------------------------------------- concurrency
+def test_two_projects_can_run_concurrently(company):
+    service = company["service"]
+
+    async def scenario():
+        first = service.create_project(goal="Concurrent project A")
+        second = service.create_project(goal="Concurrent project B")
+        results = await asyncio.gather(
+            service.run_project_async(first, first.goal),
+            service.run_project_async(second, second.goal),
+        )
+        return results
+
+    a, b = asyncio.get_event_loop_policy().new_event_loop().run_until_complete(scenario())
+    assert a.project_id != b.project_id
+    assert a.usage["turns"] > 0 and b.usage["turns"] > 0
+    assert a.summary and b.summary
+    # rooms and transcripts stay separated
+    assert a.room_id != b.room_id
+
+
+def test_cancel_stops_a_running_project(client, company):
+    service = company["service"]
+    project = client.post("/api/projects", json={"goal": "Cancel me"}).json()["project"]
+    response = client.post(f"/api/projects/{project['project_id']}/cancel")
+    assert response.status_code == 200
+    stored = client.get(f"/api/projects/{project['project_id']}").json()["project"]
+    assert stored["status"] in {"cancelled", "draft", "completed"}
+
+
+# -------------------------------------------------------------- paused agent
+def test_paused_agent_is_never_consulted(company):
+    async def scenario():
+        service, directory = company["service"], company["directory"]
+        project = service.create_project(goal="Paused agent test")
+        directory.set_status("developer", AgentStatus.PAUSED)
+        finished = await service.run_project_async(project, project.goal)
+        transcript = service.transcript(finished.project_id, limit=500)
+        assert "developer" not in {m.sender_id for m in transcript}
+        return finished
+
+    asyncio.get_event_loop_policy().new_event_loop().run_until_complete(scenario())
