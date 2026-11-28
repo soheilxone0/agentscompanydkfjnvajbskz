@@ -1,9 +1,8 @@
-"""The acceptance scenario: real collaboration between at least five agents.
+"""Structural regression for the local engine, using a deterministic mock.
 
-Requirement from the founder brief (section 11):
-founder request -> CEO staffs 5+ specialists -> they collaborate in a shared room
--> at least two agents disagree -> they talk directly -> one critiques another's
-output -> the receiver answers and revises -> QA re-reviews -> CEO summarises.
+The real acceptance scenario also requires meaningful collaboration using a
+real model in the official OpenAgents Workspace. This local test cannot prove
+that scenario; see docs/acceptance-report.md for observed real-model results.
 """
 
 import pytest
@@ -130,3 +129,123 @@ async def test_agents_request_work_from_each_other(company):
     messages = service.transcript(finished.project_id, limit=500)
     senders = {m.sender_id for m in messages}
     assert {h["payload"]["to"] for h in handoffs} & senders
+
+
+def test_roster_resolution_is_exact_unambiguous_and_accepts_explicit_role_objects(company):
+    from ai_company.core.collaboration import _resolve_roster_member
+    from ai_company.models import AgentProfile
+    roster = [a for a in company['directory'].list() if not a.is_ceo]
+    assert _resolve_roster_member('business_strategist', roster) == 'business_strategist'
+    assert _resolve_roster_member(' Business Strategist ', roster) == 'business_strategist'
+    researcher = company['directory'].get('researcher')
+    assert _resolve_roster_member({'role': researcher.role, 'name': researcher.name}, roster) == 'researcher'
+    assert _resolve_roster_member({'agent_id': 'researcher', 'role': 'Developer'}, roster) is None
+    assert _resolve_roster_member('invented specialist', roster) is None
+    # A duplicate display label cannot silently select one of two specialists.
+    duplicate = AgentProfile(agent_id='other_researcher', name='Other', role=researcher.role, department='Research')
+    assert _resolve_roster_member(researcher.role, roster + [duplicate]) is None
+    # An exact ID still works even if a display label happens to collide.
+    assert _resolve_roster_member('researcher', roster + [duplicate]) == 'researcher'
+
+
+@pytest.mark.asyncio
+async def test_planning_retries_unstaffed_output_and_records_policy_provenance(company, monkeypatch):
+    import json
+    from ai_company.core import collaboration as module
+    from ai_company.core.llm import LLMResponse
+
+    service = company['service']
+    researcher = service.directory.get('researcher')
+    answers = [
+        {'team': ['invented role'], 'tasks': []},
+        {'objective': 'Test an online business',
+         'team': ['Business Strategist', {'name': researcher.name, 'role': researcher.role}],
+         'tasks': [{'role': 'Business Strategist', 'title': 'Choose a segment', 'description': 'Choose a segment'}],
+         'first_speaker': 'Business Strategist'},
+    ]
+    prompts = []
+    async def respond(_llm, messages, **kwargs):
+        prompts.append(messages[-1]['content'])
+        return LLMResponse(text=json.dumps(answers[len(prompts) - 1]), provider='openai-compatible', model='test',
+                           tokens_in=50, tokens_out=20)
+    monkeypatch.setattr(module, 'call_llm', respond)
+    project = service.create_project(goal='Design an online business')
+    budget = module.BudgetState(max_rounds=3, max_turns=20, max_tokens=100000, max_seconds=60)
+    plan = await service.engine.plan_project(project, project.goal, budget, checkpoint=lambda: None)
+    assert budget.turns == 2 and 'previous reply was invalid' in prompts[1]
+    assert plan['_ceo_proposed_team'] == ['business_strategist', 'researcher']
+    assert plan['_selection_source'] == 'ceo'
+    assert set(plan['_supplemented_team']) == {'qa_reviewer', 'financial_analyst', 'product_manager'}
+    assert len(plan['team']) == 5 and plan['first_speaker'] == 'business_strategist'
+    assert next(t for t in plan['tasks'] if t['role'] == 'business_strategist')['title'] == 'Choose a segment'
+    assert set(plan['_supplemented_tasks']) == set(plan['team']) - {'business_strategist'}
+    event = next(e for e in service.db.list_events(project_id=project.project_id) if e['type'] == 'project.plan')
+    assert event['payload']['ceo_proposed_team'] == plan['_ceo_proposed_team']
+    assert event['payload']['tasks_supplemented_by_policy'] == plan['_supplemented_tasks']
+
+
+@pytest.mark.asyncio
+async def test_planning_fails_after_two_unstaffed_model_responses_without_fabricating_team(company, monkeypatch):
+    from ai_company.core import collaboration as module
+    from ai_company.core.llm import LLMResponse
+    async def respond(*args, **kwargs):
+        return LLMResponse(text='{"team":["not a real specialist"],"tasks":[]}', provider='openai-compatible', model='test',
+                           tokens_in=10, tokens_out=10)
+    monkeypatch.setattr(module, 'call_llm', respond)
+    project = company['service'].create_project(goal='Design an online business')
+    budget = module.BudgetState(max_turns=10, max_seconds=30, max_tokens=100000)
+    with pytest.raises(RuntimeError, match='unstaffed plan'):
+        await company['engine'].plan_project(project, project.goal, budget, checkpoint=lambda: None)
+    assert budget.turns == 2
+    assert company['service'].get_project(project.project_id).team == []
+
+
+@pytest.mark.asyncio
+async def test_ceo_planning_honors_shared_and_agent_sampling_limits(company, monkeypatch):
+    from ai_company.core import collaboration as module
+    from ai_company.core.llm import LLMResponse
+    from ai_company.models import CompanyProfile
+    calls = []
+    async def respond(_llm, _messages, **kwargs):
+        calls.append(kwargs)
+        return LLMResponse(text='{"team":["researcher"],"tasks":[]}', provider='openai-compatible', model='test',
+                           tokens_in=10, tokens_out=10)
+    monkeypatch.setattr(module, 'call_llm', respond)
+    service = company['service']
+    profile = CompanyProfile(**service.db.get_company())
+    profile.default_model.temperature = 0.3
+    profile.default_model.max_tokens = 140
+    service.db.save_company(profile)
+    project = service.create_project(goal='Plan a research project')
+    await service.engine.plan_project(project, project.goal, module.BudgetState(max_tokens=100000))
+    assert calls[-1]['temperature'] == 0.3 and calls[-1]['max_tokens'] == 140
+    ceo = service.directory.get_ceo()
+    ceo.model.temperature = 0.15
+    ceo.model.max_tokens = 70
+    service.directory.save(ceo)
+    await service.engine.plan_project(project, project.goal, module.BudgetState(max_tokens=100000))
+    assert calls[-1]['temperature'] == 0.15 and calls[-1]['max_tokens'] == 70
+
+
+def test_founder_team_must_name_active_specialists(client, company):
+    base = {'goal': 'Design a service', 'run': False}
+    assert client.post('/api/projects', json={**base, 'team': ['does_not_exist']}).status_code == 400
+    assert client.post('/api/projects', json={**base, 'team': ['ceo']}).status_code == 400
+    client.post('/api/agents/researcher/pause')
+    assert client.post('/api/projects', json={**base, 'team': ['researcher']}).status_code == 400
+    response = client.post('/api/projects', json={**base, 'team': ['developer', 'developer']})
+    assert response.status_code == 200 and response.json()['project']['team'] == ['developer']
+
+
+@pytest.mark.asyncio
+async def test_paused_founder_selected_specialist_is_not_replaced_during_planning(company, monkeypatch):
+    from ai_company.core import collaboration as module
+    from ai_company.models import AgentStatus
+    service = company['service']
+    project = service.create_project(goal='Plan a service', team=['researcher'])
+    service.directory.set_status('researcher', AgentStatus.PAUSED)
+    async def forbidden(*args, **kwargs):
+        raise AssertionError('Do not call a model after the chosen team becomes unavailable')
+    monkeypatch.setattr(module, 'call_llm', forbidden)
+    with pytest.raises(module.GuardrailError, match='founder-selected'):
+        await service.engine.plan_project(project, project.goal, module.BudgetState())

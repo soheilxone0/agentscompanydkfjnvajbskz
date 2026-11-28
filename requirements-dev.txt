@@ -1,4 +1,7 @@
 -r requirements.txt
 pytest>=8.0
 pytest-asyncio>=0.23
-openagents[sdk]>=0.9.3
+# Offline wheel asset regression in tests/test_distribution.py.
+setuptools>=77
+openagents[sdk]==0.9.3.post20
+mcp>=1.15,<2

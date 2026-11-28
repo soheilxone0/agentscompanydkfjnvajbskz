@@ -7,6 +7,8 @@ retire agents - the API, the CLI and the collaboration engine all go through it.
 from __future__ import annotations
 
 import logging
+import re
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -101,10 +103,21 @@ class AgentDirectory:
     # -------------------------------------------------------------------- write
     def save(self, agent: AgentProfile) -> AgentProfile:
         """Persist to the database and mirror the definition to ``agents/<id>.yaml``."""
+        self._validate_id(agent.agent_id)
         agent.updated_at = now_ts()
         self.db.save_agent(agent)
         self._write_yaml(agent)
         return agent
+
+    @staticmethod
+    def _validate_id(agent_id: str) -> None:
+        if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_-]{0,63}", agent_id or ""):
+            raise DirectoryError("Agent ID must contain only letters, numbers, underscores or hyphens")
+
+    @staticmethod
+    def _validate_model_ref(agent_id: str, model: ModelConfig) -> None:
+        if model.api_key_ref and model.api_key_ref not in {"company", f"agent:{agent_id}"}:
+            raise DirectoryError("An agent may only use its own or the shared model credential")
 
     def _write_yaml(self, agent: AgentProfile) -> None:
         try:
@@ -112,7 +125,7 @@ class AgentDirectory:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(self.to_yaml(agent), encoding="utf-8")
         except Exception as exc:  # never fail a save because the disk is read-only
-            logger.warning("could not mirror %s.yaml: %s", agent.agent_id, exc)
+            logger.warning("could not mirror %s.yaml (%s)", agent.agent_id, type(exc).__name__)
 
     def create(
         self,
@@ -131,12 +144,18 @@ class AgentDirectory:
         emoji: str = "🤖",
         color: str = "#6C8CFF",
         model: Optional[Dict[str, Any]] = None,
+        creativity: float = 0.5,
+        goals: Optional[List[Dict[str, Any]]] = None,
     ) -> AgentProfile:
         from .roster import COMMON_RULES
+        from ..core.evaluation import normalize_goals
 
-        agent_id = (agent_id or name or role).strip().lower().replace(" ", "_").replace("-", "_")
-        if not agent_id:
-            raise DirectoryError("agent_id is required")
+        if agent_id:
+            agent_id = agent_id.strip().lower().replace("-", "_")
+        else:
+            candidate = re.sub(r"[^a-z0-9_]+", "_", (name or role).strip().lower()).strip("_")
+            agent_id = candidate[:50] if candidate else "role_" + uuid.uuid4().hex[:10]
+        self._validate_id(agent_id)
         if self.db.get_agent(agent_id):
             raise DirectoryError(f"Agent '{agent_id}' already exists")
         profile = AgentProfile(
@@ -148,10 +167,11 @@ class AgentDirectory:
             tools=tools or ["search_knowledge", "write_artifact", "flag_risk"],
             knowledge_scopes=knowledge_scopes or ["shared"],
             reports_to=reports_to, emoji=emoji, color=color,
-            model=ModelConfig(**(model or {})),
+            model=ModelConfig(**(model or {})), creativity=creativity, goals=normalize_goals(goals or []),
             skills=[Skill(name=c.replace(" ", "_"), level=1, rationale="initial definition")
                     for c in (capabilities or [role])],
         )
+        self._validate_model_ref(agent_id, profile.model)
         self.save(profile)
         logger.info("Created agent %s (%s)", profile.agent_id, profile.role)
         return profile
@@ -160,7 +180,7 @@ class AgentDirectory:
         agent = self.get(agent_id)
         allowed = {
             "name", "role", "department", "emoji", "color", "persona", "mission", "instruction",
-            "capabilities", "tools", "knowledge_scopes", "reports_to", "status", "model",
+            "capabilities", "tools", "knowledge_scopes", "reports_to", "status", "model", "creativity", "goals",
         }
         unknown = set(patch) - allowed
         if unknown:
@@ -168,10 +188,20 @@ class AgentDirectory:
         for field, value in patch.items():
             if field == "model":
                 agent.model = ModelConfig(**value) if isinstance(value, dict) else value
+                self._validate_model_ref(agent_id, agent.model)
+            elif field == "goals":
+                from ..core.evaluation import normalize_goals
+                agent.goals = normalize_goals(value)
             elif field == "status":
+                if agent.is_ceo and value == AgentStatus.RETIRED.value:
+                    raise DirectoryError("The CEO cannot be retired")
                 agent.status = AgentStatus(value)
             else:
                 setattr(agent, field, value)
+        try:
+            agent = AgentProfile.model_validate(agent.model_dump())
+        except ValueError as exc:
+            raise DirectoryError(str(exc)) from exc
         return self.save(agent)
 
     def set_status(self, agent_id: str, status: AgentStatus | str) -> AgentProfile:
@@ -208,6 +238,8 @@ class AgentDirectory:
             "capabilities": agent.capabilities,
             "tools": agent.tools,
             "knowledge_scopes": agent.knowledge_scopes,
+            "creativity": agent.creativity,
+            "goals": agent.goals,
             "learned_notes": agent.learned_notes,
             "version": agent.version,
         }

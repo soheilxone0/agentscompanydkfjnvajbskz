@@ -34,7 +34,9 @@ def main() -> None:
         port=port,
         log_level=os.getenv("LOG_LEVEL", "info").lower(),
         proxy_headers=True,
-        forwarded_allow_ips="*",
+        # Only a trusted reverse proxy may assert client/scheme headers.
+        # Operators can explicitly configure proxy IPs when it is not local.
+        forwarded_allow_ips=os.getenv("FORWARDED_ALLOW_IPS", "127.0.0.1,::1"),
     )
 
 

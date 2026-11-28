@@ -1,118 +1,86 @@
-# OpenAgents integration (what is real, what was verified)
+# Official OpenAgents integration
 
-The brief required OpenAgents to be the **base**, not an inspiration. This is exactly how it is used.
+## Scope and tested upstream
 
-## 1. Upstream project
+The upstream repository is <https://github.com/openagents-org/openagents> (Apache-2.0). The current **Workspace** is a PostgreSQL-backed FastAPI backend and Next.js frontend. We cloned and inspected commit `c689995b05e9411ae148839763096807997d0b16`, ran its backend and frontend, and exercised the ONM API and the official SDK. The pinned SDK is `openagents[sdk]==0.9.3.post20`; `mcp>=1.15,<2` avoids an observed incompatibility between that SDK and MCP 2.x.
 
-- Repo: `https://github.com/openagents-org/openagents` (Apache-2.0)
-- Version verified locally: **`openagents 0.9.3.post20`** (`pip install "openagents[sdk]"`)
-- Installed and run with the official CLI: `openagents --no-banner network start <workspace>`
-- Studio is launched with the official CLI: `openagents studio --host localhost --port 8700
-  --studio-port 8050` (frontend on :8050, connected to the network on :8700). The first launch
-  installs the studio package (`npm install` + webpack dev server), so it needs network access once.
+The root company Compose file **does not** start the current Workspace. It includes an optional, distinct older OpenAgents **SDK network**. Neither root Compose nor upstream Compose was tested here because Docker was unavailable. For real-model acceptance results see [acceptance-report.md](acceptance-report.md).
 
-## 2. What is taken from OpenAgents (not reimplemented)
+## Portable upstream modifications
 
-| Capability | Where it comes from |
-|---|---|
-| Agent network + topology + transports (HTTP 8700 / gRPC 8600) | `openagents.sdk.network.AgentNetwork`, `sdk.topology` |
-| Event bus, mod pipeline, event gateway | `openagents.sdk.event_gateway`, `event_processor` |
-| Thread messaging mod (channels, threads, DMs, reactions) | `openagents.mods.workspace.messaging` |
-| Project mod (templates, lifecycle, artifacts) | `openagents.mods.workspace.project` |
-| Agent runtime (`CollaboratorAgent`, triggers, `send_channel_message`) | `openagents.agents.collaborator_agent` |
-| Studio UI | served by the HTTP transport |
-| Network config schema, mod loader, adapters | `openagents.utils.mod_loaders`, `sdk.base_mod`, `sdk.base_mod_adapter` |
-
-## 3. What this repository adds (as modular extensions)
-
-1. **`network.yaml` generation** — `ai_company/runtime/openagents_bridge.py` renders the live roster
-   into a real OpenAgents workspace (`network.yaml`, `agents/<id>.yaml`, `mods/company_bridge/`).
-2. **`company_bridge` network mod** (`integrations/openagents/network/mods/company_bridge/mod.py`)
-   - mounted on the network's own aiohttp app (router if unfrozen, middleware otherwise — verified
-     against a running 0.9.3 network),
-   - exposes `GET /company/state`, `GET /company/agents`, `POST /company/announce`,
-     `POST /company/agent_message`,
-   - handles `company.announce` / `company.*` events on the OpenAgents bus,
-   - mirrors board-room channel messages back into the company transcript.
-3. **`company_bridge` agent adapter** (`.../adapter.py`) — tools for every OpenAgents agent:
-   `company_state`, `report_to_company`, `ask_colleague`; auto-announces on connect.
-4. **The company layer** (this repo): CEO planning, multi-round orchestration, budgets, knowledge
-   scopes, evolution, approvals, dashboard. It does **not** re-implement messaging, projects or
-   transports — those stay in OpenAgents.
-
-## 4. Verified end-to-end (real run, not a mock)
+From the company repository root, for an independent upstream checkout:
 
 ```bash
-# 1. start the company control plane
-python -m ai_company.server                      # :8088
-
-# 2. generate + install the OpenAgents workspace from the live roster
-python -m ai_company.runtime.openagents_bridge --install ./openagents_workspace --overwrite
-
-# 3. run the official network
-openagents --no-banner network start ./openagents_workspace
+COMPANY_DIR="$PWD"
+git clone https://github.com/openagents-org/openagents.git ../openagents-company-workspace
+git -C ../openagents-company-workspace checkout --detach c689995b05e9411ae148839763096807997d0b16
+git -C ../openagents-company-workspace apply --check "$COMPANY_DIR/integrations/openagents/patches/workspace-agent-replies.patch"
+git -C ../openagents-company-workspace apply "$COMPANY_DIR/integrations/openagents/patches/workspace-agent-replies.patch"
+# Optional: add a credential-free founder-console link to the existing sidebar,
+# and use a system font so the frontend build doesn't fetch Google Fonts.
+git -C ../openagents-company-workspace apply --check "$COMPANY_DIR/integrations/openagents/patches/workspace-company-ui.patch"
+git -C ../openagents-company-workspace apply "$COMPANY_DIR/integrations/openagents/patches/workspace-company-ui.patch"
 ```
 
-Observed output (abridged):
+Both patches were checked against a clean archive of the pinned commit. The backend patch resolves agent reply citations from the stored event in the same thread, rather than trusting supplied metadata; its upstream tests passed. Experimental agent mode **requires** that patch. The UI patch preserves the official application and adds an external link, not SSO or an embedded founder console. Its URL validator rejects credentials, query strings and fragments. Its production build and browser rendering were tested with a mock run. It does not include npm lockfile changes made while testing locally.
 
-```
-INFO  Successfully loaded local mod: ./company_bridge
-INFO  company_bridge bound to network ai-company-1 (company api: http://localhost:8088)
-INFO  Loaded 4 network mods: ['./company_bridge', 'openagents.mods.workspace.default', …]
-INFO  HTTP transport: Studio frontend enabled at /studio
-INFO  company_bridge routes installed via middleware: GET /company/state, GET /company/agents,
-      POST /company/announce, POST /company/agent_message
-INFO  Started TransportType.HTTP transport on 0.0.0.0:8700
+## Start the Workspace
 
-$ curl localhost:8700/company/state        → {"company": {"name": "AI Company OS", …}}
-$ curl -X POST localhost:8700/company/announce -d '{"text":"Pilot approved"}'
-  → {"ok": true, "channel": "board-room"}
-$ curl -X POST localhost:8700/company/agent_message -d '{"agent_id":"ceo","text":"Top risk this week?"}'
-  → {"message": {"sender_id": "ceo", "text": "Ava: - Budget guardrail: nobody spends …"}}
-$ curl localhost:8088/api/openagents/status → {"reachable": true, "network": {"network_id": "ai-company-1", …}}
-```
-
-Round trip, verified end to end (`announce` → OpenAgents bus → company API):
-
-```
-$ curl -X POST localhost:8700/company/announce -d '{"text":"Round trip verified","channel":"board-room"}'
-{"ok": true, "channel": "board-room", "mirrored": true, "relayed_to_company": true, "delivered": true}
-$ curl "localhost:8088/api/events?limit=1"
-{"type":"openagents.message","message":"openagents: Round trip verified ..."}
-```
-
-Three findings from that run (kept honest, they are upstream behaviour):
-
-- **Upstream skips the mod that sourced an event** (`sdk/event_processor.py`: *"Skip processing if
-  this mod is the source"*). Our first version sourced the announce from the bridge itself, so its
-  own `company.*` handler could never fire. The route now relays to the company API directly and
-  then asks the network to carry the announcement to channel members.
-- **`POST /api/send_event` validates agent secrets**, so mods cannot impersonate agents through the
-  HTTP API. The bridge therefore uses `network.process_event` (the documented internal path that
-  bypasses authentication) and the bridge endpoints, never forged secrets.
-- **OpenAgents freezes its aiohttp router** before serving, so the mod's routes are registered right
-  after startup; the frozen case is handled with an aiohttp middleware (tested on aiohttp 3.14.5).
-
-## 5. Studio
+Follow the pinned upstream `workspace/README.md` and inspect its Compose configuration before use. As an **isolated development** starting point (not a production security recipe):
 
 ```bash
-openagents --no-banner network start ./openagents_workspace     # network + API on :8700
-openagents studio --host localhost --port 8700 --studio-port 8050 --no-browser   # Studio UI
-# → http://localhost:8050
+cd ../openagents-company-workspace/workspace
+# With the UI patch, this is a build-time, public URL to the separate console.
+export NEXT_PUBLIC_COMPANY_UI_URL=http://localhost:8088
+# Upstream dev compose exposes PostgreSQL with the password 'dev': restrict the
+# network, replace credentials, and add TLS before using sensitive data.
+docker compose up -d db
+docker compose build backend frontend
+# Run migrations once; the upstream entrypoint does not run them.
+docker compose run --rm --no-deps --entrypoint alembic backend upgrade head
+docker compose up -d
 ```
 
-The network's own HTTP app meanwhile serves a small company page on <http://localhost:8700/> with
-the live company state, and `/company/*` endpoints as shown above.
+This sequence is supplied for guidance and **has not been executed with Docker**. Upstream's dev frontend builds in `http://localhost:8000` as the browser-facing API URL; that only works in a browser on the same host. For remote/preview use, build with the externally reachable backend URL (or a same-origin proxy), configure upstream CORS/authentication accordingly, and use TLS. Do not expose the default PostgreSQL password or the Workspace backend directly to untrusted users. Consult upstream deployment instructions and review the network/security configuration, migration, backup and user identity setup.
 
-With Studio open, connect agents
-(`openagents agent start ./openagents_workspace/agents/ceo.yaml`), and talk to your staff there.
-The same agents remain visible in the company console, because the bridge mirrors channel traffic
-and exposes the company state over the network's HTTP app.
+Create a dedicated Workspace and obtain its workspace ID and machine token through the official UI or API; protect these as secrets. The upstream API returns a token when creating a workspace. In a restricted development environment, one way to save the response without printing the token is:
 
-## 6. Honest limitations
+```bash
+umask 077
+mkdir -p "$HOME/.config/ai-company"
+curl -fsS http://localhost:8000/v1/workspaces \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"Dedicated company workspace","creator_email":"owner@example.com"}' \
+  > "$HOME/.config/ai-company/workspace.json"
+```
 
-- OpenAgents' `CollaboratorAgent` needs a real LLM key to produce non-trivial replies; with no key
-  the company console (which defaults to the deterministic mock) is the way to exercise the system.
-- The message `secret` mechanism means the bridge cannot impersonate arbitrary agents via
-  `/api/send_event`; that is by design and not worked around.
-- Only the HTTP transport is used by the bridge; gRPC stays available for agents as shipped upstream.
+This example's `creator_email` is client-provided, **not** verified identity or a membership. Establish the actual owner through your trusted upstream authentication/claim flow and choose the same owner email below. Machine tokens have broad Workspace access and can assert human-looking sender metadata; the adapter cannot independently prove that a message was written by the founder. Do not put tokens in links, frontend build arguments, logs or screenshots.
+
+## Connect the company server
+
+In the company server's environment (after activating its virtualenv):
+
+```bash
+pip install 'openagents[sdk]==0.9.3.post20' 'mcp>=1.15,<2'
+export COMPANY_FOUNDER_TOKEN="${COMPANY_FOUNDER_TOKEN:?Set a long random founder token first}"
+export OPENAGENTS_WORKSPACE_ENABLED=true
+export OPENAGENTS_WORKSPACE_AGENTS_ENABLED=true   # separate, experimental opt-in
+export OPENAGENTS_WORKSPACE_URL=http://127.0.0.1:8000  # from the company server's network
+export OPENAGENTS_WORKSPACE_ID="$(python -c 'import json,os; print(json.load(open(os.path.expanduser("~/.config/ai-company/workspace.json")))["data"]["workspaceId"])')"
+export OPENAGENTS_WORKSPACE_TOKEN="$(python -c 'import json,os; print(json.load(open(os.path.expanduser("~/.config/ai-company/workspace.json")))["data"]["token"])')"
+export OPENAGENTS_WORKSPACE_OWNER_EMAIL=owner@example.com
+# Also configure a real local model as shown in models.md.
+python -m ai_company.server
+```
+
+Use different internal addresses if company and Workspace run in different containers. Root Compose passes these variables, and `INSTALL_OPENAGENTS_SDK=true` installs the SDK in the company image, but that configuration has not been built here. Check `/api/openagents/workspace/status` with the founder token. Create a project in the founder console, leave the team unspecified if the CEO should staff it, and choose `workspace_agents_preview`. The planner accepts exact unambiguous IDs, roles or names, retries once if the model named no active specialists, and fails if still unstaffed. Policy can add QA/finance and fill a short team or missing tasks; the project metadata and kickoff identify CEO proposals and policy additions separately. Founder-selected teams override CEO staffing. The company's UI and the official Workspace show the run; the optional link merely navigates between them and each requires its own authentication.
+
+## Three different integrations
+
+1. **Local engine + mirror** (`OPENAGENTS_WORKSPACE_ENABLED=true`, agents flag false): the local company engine runs the work. The bridge creates private project threads, exports company messages/files and imports external chat as **untrusted** records. Imports do not autonomously start model work. The mirror is opt-in and synchronizes *all* eligible project content, not just the visible project.
+2. **Experimental Workspace agents** (both flags true and `execution_mode=workspace_agents_preview`): the company CEO planner creates a team/plan; per-agent async workers join, heartbeat and poll using the upstream SDK; messages are posted using the upstream ONM API. Targeted peer replies can trigger further bounded model calls. The coordinator solicits a draft, QA review, at most one revision/re-review and a CEO summary. It posts the effective quality-gate result separately from the model's review and compares revision text exactly; neither validation nor a text difference proves reasoning or correctness. QA is given at most 6,000 deliverable characters, and an artifact that does not fit cannot pass the gate on a partial review. Revision and summary requests prioritize gate feedback and explicitly label any excerpt. Known provider output-limit stops and the 8,000-character Workspace-message cap are flagged, but an absent provider stop reason is unknown. Run-scoped signatures, event-id binding, deduplication, channel checks and a SQLite claim restrict unintended work. Workers still share a process and a broad Workspace machine token; this is not OS, identity or tenant isolation. Founder messages are relayed from the authenticated company console; raw Workspace text is not assumed to be the founder.
+3. **Legacy SDK network**: `python -m ai_company.runtime.openagents_bridge --install ./openagents_workspace --overwrite` generates upstream SDK network/agent files plus the `company_bridge` mod. It is separate from the current Workspace. The generated SDK network is unauthenticated: restrict it to a trusted network. Control proxies hold the founder credential, `/company/*` requires a separate bridge token, and workers get only a restricted event-sink token. This shared token does not prove agent identity. Shared board-room project mirroring is deliberately disabled because it cannot isolate projects. Standalone SDK workers need their own model credentials; exported YAML never contains keys.
+
+## Operational limitations
+
+Run one company process only. Run secrets and deduplication are in memory, so crashes do not resume Workspace-agent runs; stale claims need founder cancellation. Channel checks have time-of-check/time-of-use windows; a remote write, local SQLite row and filesystem artifact cannot be one transaction. The Workspace token can access other threads and its holder is trusted. QA/review output and private RAG snippets can be wrong or leaked into the shared run; prompt-injection warnings are not a security boundary. See [operations](operations.md) and [limits](roadmap-and-limits.md).

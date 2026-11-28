@@ -1,115 +1,24 @@
-# Agents: create, edit, remove, configure
+# Agent configuration
 
-## 1. Two ways to create an agent
-
-**UI**: *Agents* → (API) or the console. **API**:
+The founder can inspect and change the CEO and twelve seeded specialists, add roles, and pause or retire specialists via the console or authenticated API. The CEO cannot be retired. A profile includes name, role, mission, persona, instruction, capabilities, tool labels, knowledge scopes, reporting line, creativity, goals and model settings. The CEO planner considers active profiles; QA and finance can be added by policy. You may also specify a team explicitly.
 
 ```bash
-curl -X POST localhost:8088/api/agents -H 'content-type: application/json' -d '{
-  "agent_id": "growth_hacker",
-  "name": "Tara",
-  "role": "Growth Hacker",
-  "department": "Marketing",
-  "persona": "Runs fast experiments, kills channels without payback.",
-  "mission": "Find one repeatable acquisition loop per quarter.",
-  "capabilities": ["growth loops", "experiment design"],
-  "tools": ["search_knowledge", "write_artifact"],
-  "knowledge_scopes": ["shared", "marketing"],
-  "reports_to": "ceo",
-  "emoji": "🚀",
-  "color": "#22c55e",
-  "model": {"provider": "openai-compatible", "model": "llama3.1:8b",
-            "base_url": "http://localhost:11434/v1", "temperature": 0.4}
-}'
+curl -fsS -X POST http://localhost:8088/api/agents \
+  -H "X-Founder-Token: $COMPANY_FOUNDER_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"agent_id":"growth_hacker","name":"Tara","role":"Growth Hacker",
+       "department":"Marketing","mission":"Find a measurable acquisition channel",
+       "knowledge_scopes":["shared","marketing"],"reports_to":"ceo"}'
+
+curl -fsS -X PATCH http://localhost:8088/api/agents/developer/settings \
+  -H "X-Founder-Token: $COMPANY_FOUNDER_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"provider":"openai-compatible","model":"your-coder-model",
+       "base_url":"http://127.0.0.1:11434/v1","temperature":0.2}'
 ```
 
-**YAML import** (the file format is also what the system exports):
+`GET /api/agents/{id}/yaml` exports a definition. Profile changes may be mirrored into the configured `COMPANY_AGENTS_DIR` as YAML; model secrets are not exported. Before committing any learned profile, review it for sensitive generated text. The API can pause/resume, retire and inspect agent history. A founder-only rollback endpoint exists for local-engine evolution records.
 
-```yaml
-# agents/growth_hacker.yaml
-agent_id: growth_hacker
-name: Tara
-role: Growth Hacker
-department: Marketing
-emoji: 🚀
-color: '#22c55e'
-reports_to: ceo
-model: {provider: openai-compatible, model: llama3.1:8b, base_url: 'http://localhost:11434/v1'}
-persona: Runs fast experiments, kills channels without payback.
-mission: Find one repeatable acquisition loop per quarter.
-instruction: |
-  You own acquisition loops. Every experiment has one metric and a kill criterion.
-capabilities: [growth loops, experiment design]
-tools: [search_knowledge, write_artifact]
-knowledge_scopes: [shared, marketing]
-learned_notes: []
-version: 1
-```
+The `tools` field describes capabilities to the prompting/orchestration layer; it does not magically grant arbitrary shell, browser, spending or repository access. Read-only HTTP source access is separately configured by the founder and assigned to specific agent IDs. Knowledge retrieval limits departmental and private scopes and checks persisted project membership, but an agent can still reveal a retrieved snippet in a shared message. All participants and configured model providers must be trusted with the conversation.
 
-```python
-from pathlib import Path
-from ai_company.org.directory import get_directory
-get_directory().import_yaml(Path("agents/growth_hacker.yaml"), overwrite=False)
-```
+Model fields normally inherit from the company then environment; explicit endpoint/provider changes do not inherit unrelated shared secrets. Vault keys are bound to the destination; re-enter a key after changing its provider or URL. See [models](models.md).
 
-## 2. Edit / pause / retire
-
-| Action | API |
-|---|---|
-| Edit fields | `PATCH /api/agents/{id}` (name, role, department, persona, mission, instruction, capabilities, tools, knowledge_scopes, reports_to, model) |
-| Pause (excluded from new teams) | `POST /api/agents/{id}/pause` |
-| Resume | `POST /api/agents/{id}/resume` |
-| Retire (keeps history) | `DELETE /api/agents/{id}` |
-| Hard delete | `DELETE /api/agents/{id}?hard=true` (CEO cannot be deleted) |
-| Export YAML | `GET /api/agents/{id}/yaml` |
-| Reset the founding roster | `POST /api/agents/reset-roster` |
-
-## 3. Fields that matter
-
-| Field | Effect |
-|---|---|
-| `instruction` | the **seed** definition. Evolution appends a `Learned refinements:` block; it never rewrites the seed or the safety rules |
-| `persona`, `mission` | how the agent is framed in every prompt |
-| `capabilities` | drive the initial skills and the CEO's staffing decisions |
-| `tools` | capabilities the agent may use in its own reasoning (`search_knowledge`, `write_artifact`, `flag_risk`, `request_review`, `update_task`, `ask_agent`, `request_founder_approval`) |
-| `knowledge_scopes` | which knowledge bases it may retrieve from (always plus `shared`) |
-| `reports_to` | the org chart / reporting lines |
-| `model` | per-agent provider, model, base_url, temperature, max_tokens (`inherit` = company default) |
-| `status` | `active` / `paused` / `retired` |
-
-## 4. Per-agent models
-
-```bash
-# CEO on a strong hosted model, the rest on a local one
-curl -X PATCH localhost:8088/api/agents/ceo/settings -H 'content-type: application/json' \
-  -d '{"provider":"openai","model":"gpt-4o","temperature":0.3}'
-curl -X PATCH localhost:8088/api/agents/developer/settings -H 'content-type: application/json' \
-  -d '{"provider":"openai-compatible","model":"qwen2.5-coder:14b",
-       "base_url":"http://localhost:11434/v1","max_tokens":800}'
-# or the nested form on the generic endpoint
-curl -X PATCH localhost:8088/api/agents/researcher -H 'content-type: application/json' \
-  -d '{"model":{"provider":"openai-compatible","model":"llama3.1:8b"}}'
-```
-
-## 5. How an agent's prompt is assembled
-
-```
-You are {name}, {role} in the {department} department of an AI company.
-Mission: {mission}
-Persona: {persona}
-{instruction}                       ← seed rules + learned refinements
-Lessons you learned while working in this company:
-- …                                  ← last 12 learned notes (evolution)
-```
-
-plus a per-turn user message containing: project objective, constraints, round/turn budget,
-teammates it can address, the room transcript (with `[agent::msgid]` references),
-knowledge excerpts with citations, the specific instruction for this turn, and the required JSON
-schema (`content`, `intent`, `stance`, `confidence`, `open_question`).
-
-## 6. Guardrails that apply to every agent
-
-- no publish / spend / delete / legal commitment without a recorded founder approval;
-- one focused contribution per turn; budgets are enforced by the engine;
-- it may disagree, and must quote the claim it answers and say what evidence would change its mind;
-- every message it sends is stored with `intent`, `stance`, `citations` and cost.
+Local-mode reflection, when enabled, can append bounded learned notes and prompt refinements and persist versioned records. It does not fine-tune weights or guarantee improved quality. The experimental Workspace runtime does **not** currently run the local evolution cycle. See [self-improvement](self-improvement.md). Model instructions and stored lessons are not a security boundary: review outputs, changes and sensitive actions yourself.

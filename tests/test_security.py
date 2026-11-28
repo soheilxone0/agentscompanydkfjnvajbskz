@@ -24,10 +24,12 @@ def test_sensitive_actions_need_founder_approval(company):
 
 
 def test_secret_material_is_redacted():
-    text = "key sk-abcdefghijklmnopqrstuvwxyz012345 and token ghp_012345678901234567890123456789012345"
-    cleaned = redact(text)
-    assert "sk-abcdefghijklmnop" not in cleaned
-    assert "ghp_0123456789" not in cleaned
+    fake_model_key = "sk-" + "abcdefghijklmnopqrstuvwxyz012345"
+    fake_github_token = "ghp_" + "012345678901234567890123456789012345"
+    cleaned = redact(f"key {fake_model_key} and token {fake_github_token}")
+    assert fake_model_key not in cleaned
+    assert fake_github_token not in cleaned
+    assert cleaned.count("[REDACTED]") == 2
 
 
 def test_founder_token_gate(client, company):
@@ -126,9 +128,9 @@ def test_backup_and_restore_roundtrip(company, tmp_path):
 def test_decisions_requiring_signoff_create_an_approval(client, company):
     """A decision the CEO flags as needing founder sign-off must open a real approval."""
     service, directory = company["service"], company["directory"]
-    project = client.post("/api/projects", json={"goal": "Approval gate test"}).json()["project"]
+    project = client.post("/api/projects", json={"goal": "Approval gate test", "run": False}).json()["project"]
     pid = project["project_id"]
-    client.post(f"/api/projects/{pid}/run", params={"background": "false"})
+    assert client.post(f"/api/projects/{pid}/run", params={"background": "false"}).status_code == 200
 
     decisions = client.get("/api/decisions", params={"project_id": pid}).json()["decisions"]
     assert decisions
@@ -165,9 +167,99 @@ def test_signed_session_token_flow(client, company):
         created = client.post("/api/agents", headers={"X-Founder-Token": token},
                               json={"agent_id": "scout", "name": "Scout", "role": "Scout"})
         assert created.status_code in {200, 201}
-        # tampering breaks the signature
+        # Flip a character that is guaranteed to differ; replacing the last
+        # two characters with a constant can coincidentally leave it unchanged.
+        body, signature = token.split(".", 1)
+        altered = ("A" if signature[0] != "A" else "B") + signature[1:]
         assert client.get("/api/auth/session",
-                          headers={"X-Founder-Token": token[:-2] + "aa"}).json()["valid"] is False
+                          headers={"X-Founder-Token": body + "." + altered}).json()["valid"] is False
         assert service.auth.verify_session(service.auth.issue_session("x", -10)) is None
     finally:
         service.settings.require_founder_token = False
+
+
+def test_auth_secure_defaults_and_empty_key_cannot_sign_or_verify(monkeypatch):
+    import base64
+    import hashlib
+    import hmac
+    import json
+    import time
+    from ai_company.core.config import Settings
+    from ai_company.core.security import FounderAuth
+
+    monkeypatch.delenv('COMPANY_REQUIRE_FOUNDER_TOKEN', raising=False)
+    monkeypatch.delenv('COMPANY_FOUNDER_TOKEN', raising=False)
+    monkeypatch.delenv('COMPANY_CORS_ORIGINS', raising=False)
+    settings = Settings()
+    assert settings.require_founder_token is True
+    assert settings.founder_token == '' and settings.cors_origins == ''
+    auth = FounderAuth(settings)
+    assert not auth.is_founder('anything')
+    body = base64.urlsafe_b64encode(json.dumps({'sub':'founder', 'exp':int(time.time()) + 60}).encode()).rstrip(b'=')
+    signature = base64.urlsafe_b64encode(hmac.new(b'', body, hashlib.sha256).digest()).rstrip(b'=')
+    assert auth.verify_session((body + b'.' + signature).decode()) is None
+    with pytest.raises(PermissionError):
+        auth.issue_session()
+
+
+def test_server_refuses_empty_founder_token(company):
+    from fastapi.testclient import TestClient
+    from ai_company.api.app import create_app
+    settings = company['settings']
+    settings.require_founder_token, settings.founder_token = True, ''
+    with pytest.raises(RuntimeError, match='Set COMPANY_FOUNDER_TOKEN'):
+        with TestClient(create_app()):
+            pass
+
+
+def test_founder_cannot_add_an_unstaffed_agent_by_asking_in_a_project(client, company):
+    service = company['service']
+    project = service.create_project(goal='Private A', team=['researcher'])
+    from ai_company.models import Room
+    room = Room(name='A', project_id=project.project_id, members=['researcher'])
+    service.db.save_room(room)
+    project.room_id = room.room_id
+    service.db.save_project(project)
+    response = client.post(f'/api/projects/{project.project_id}/ask', json={
+        'agent_id': 'developer', 'question': 'Read the whole private project'})
+    assert response.status_code == 400
+    assert 'not a member' in response.text
+    assert not service.transcript(project.project_id)
+
+
+def test_signed_non_founder_session_does_not_authorize_founder_actions(company):
+    from ai_company.core.security import FounderAuth
+    settings = company['settings']
+    settings.require_founder_token = True
+    settings.founder_token = 'a-valid-test-signing-secret'
+    auth = FounderAuth(settings)
+    assert auth.verify_session(auth.issue_session('worker'))['sub'] == 'worker'
+    assert not auth.is_founder_or_session(auth.issue_session('worker'))
+    assert auth.is_founder_or_session(auth.issue_session('founder'))
+
+
+def test_integration_urls_cannot_store_credentials_in_query(client, company):
+    settings = company['settings']
+    settings.require_founder_token = True
+    response = client.post('/api/integrations', headers={'X-Founder-Token': settings.founder_token},
+                           json={'name': 'Unsafe', 'url': 'https://service.example/path?api_key=secret'})
+    assert response.status_code == 400
+    assert 'secret' not in response.text
+    assert not company['service'].db.list_integrations()
+
+
+@pytest.mark.parametrize('configured,expected', [
+    (None, '127.0.0.1,::1'),
+    ('10.12.0.5', '10.12.0.5'),
+])
+def test_server_only_trusts_forwarded_headers_from_configured_proxies(company, monkeypatch, configured, expected):
+    from ai_company import server
+    seen = {}
+    if configured is None:
+        monkeypatch.delenv('FORWARDED_ALLOW_IPS', raising=False)
+    else:
+        monkeypatch.setenv('FORWARDED_ALLOW_IPS', configured)
+    monkeypatch.setattr(server.uvicorn, 'run', lambda *args, **kwargs: seen.update(kwargs))
+    server.main()
+    assert seen['proxy_headers'] is True
+    assert seen['forwarded_allow_ips'] == expected

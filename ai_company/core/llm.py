@@ -8,8 +8,9 @@ Three modes, one interface:
                            OpenRouter, Together, Groq, DeepSeek...
 * ``anthropic``          - Claude messages API (optional).
 
-Every call is metered (tokens + latency + agent) so the company can enforce
-budgets and show cost dashboards.
+Completed attempts and best-effort interruption records are metered for
+budgeting and dashboards. Provider-reported, estimated, failed, or interrupted
+usage can be incomplete; these records are not a billing guarantee.
 """
 
 from __future__ import annotations
@@ -41,6 +42,7 @@ class LLMResponse:
     latency_ms: int = 0
     raw: Dict[str, Any] = field(default_factory=dict)
     error: str = ""
+    estimated: bool = False
 
     @property
     def json_text(self) -> str:
@@ -50,6 +52,37 @@ class LLMResponse:
 
 def estimate_tokens(text: str) -> int:
     return max(1, len(text) // 4)
+
+
+def model_output_truncated(result: LLMResponse) -> Optional[bool]:
+    """Interpret known provider stop reasons; None means the provider did not say.
+
+    A normal stop does not prove an answer is correct or complete. Never infer
+    truncation solely from a token count or copy provider response bodies into
+    project metadata.
+    """
+    raw = result.raw if isinstance(result.raw, dict) else {}
+    choices = raw.get("choices")
+    reason = (choices[0].get("finish_reason") if isinstance(choices, list) and choices
+              and isinstance(choices[0], dict) else raw.get("stop_reason"))
+    if not isinstance(reason, str):
+        return None
+    reason = reason.lower()
+    if reason in {"length", "max_tokens", "max_output_tokens"}:
+        return True
+    if reason in {"stop", "end_turn", "stop_sequence"}:
+        return False
+    return None
+
+
+def safe_model_error(error: str) -> str:
+    """Return a useful category without exposing untrusted provider bodies or URLs."""
+    match = re.match(r"^(ReadTimeout|ConnectTimeout|ConnectError|RemoteProtocolError|HTTP [45][0-9]{2})\b", error or "")
+    if match:
+        return match.group(0)
+    if error == "The model returned no text":
+        return error
+    return "provider error"
 
 
 def extract_json(text: str) -> str:
@@ -316,10 +349,10 @@ _INTENT_BY_ROLE = {
 class MockLLM:
     """Deterministic offline model.
 
-    It is not a chatbot: it exists so the *orchestration* (planning, multi-round
-    collaboration, critique, revision, budgets, evolution) can be executed and
-    tested for real without any API key.  Output is role-aware and derived from
-    the actual prompt so two agents genuinely disagree about stated assumptions.
+    It is not a chatbot: it exercises orchestration (planning, multi-round
+    collaboration, critique, revision, budgets, evolution) without an API key.
+    Its role-aware, prompt-derived outputs are simulated test data and do not
+    demonstrate genuine model reasoning or disagreement.
     """
 
     provider = "mock"
@@ -350,7 +383,9 @@ class MockLLM:
         role_key, role_name = self._detect_role(prompt)
         if "You are the CEO" in prompt and role_key == "business_strategist":
             role_key, role_name = "ceo", "CEO"
-        if task == "plan":
+        if task == "company_proposal":
+            text = self._company_proposal(prompt)
+        elif task == "plan":
             text = self._plan(prompt, seed)
         elif task == "review":
             text = self._review(prompt, role_key, role_name, seed)
@@ -375,6 +410,7 @@ class MockLLM:
             tokens_in=estimate_tokens(prompt),
             tokens_out=estimate_tokens(text),
             latency_ms=int((time.time() - started) * 1000),
+            estimated=True,
         )
 
     # ------------------------------------------------------------- generators
@@ -450,6 +486,25 @@ class MockLLM:
     def _pick(self, items: List[str], seed: int, count: int) -> List[str]:
         start = seed % max(1, len(items))
         return [items[(start + i) % len(items)] for i in range(min(count, len(items)))]
+
+    @staticmethod
+    def _company_proposal(prompt: str) -> str:
+        # Explicitly labelled mock data for local testing, not a real LLM analysis.
+        match = re.search(r"COMPANY DESCRIPTION:\s*(.+)", prompt)
+        description = match.group(1).strip() if match else "New company"
+        roles = [
+            ("Strategy Lead", "Strategy", "Define positioning and measurable goals"),
+            ("Research Lead", "Research", "Gather evidence and validate assumptions"),
+            ("Product Lead", "Product", "Translate the brief into deliverables"),
+            ("Delivery Lead", "Operations", "Coordinate owners, dependencies and deadlines"),
+            ("Quality Reviewer", "Quality", "Review outputs against the agreed criteria"),
+        ]
+        return json.dumps({"name": description[:48], "mission": description,
+                           "analysis": "Offline mock proposal; connect a real model for company-specific analysis.",
+                           "roles": [{"name": role, "role": role, "department": department, "mission": mission}
+                                     for role, department, mission in roles],
+                           "workflow": ["Analyse the brief", "Research and plan", "Produce work", "Review against goals", "CEO synthesis"],
+                           "goals": ["Each deliverable has an owner and a measurable acceptance criterion"]}, ensure_ascii=False)
 
     def _plan(self, prompt: str, seed: int) -> str:
         goal = ""
@@ -598,9 +653,21 @@ class MockLLM:
         voice = _ROLE_VOICE.get(role_key, _ROLE_VOICE["qa_reviewer"])
         findings = self._pick(voice["points"], seed, 3)
         verdict = "request_changes" if seed % 4 else "approve"
+        if re.search(r"Prior reviews on this task: [1-9]", prompt):
+            verdict = "approve"  # deterministic mock revision, not a real quality judgment
+        match = re.search(r"\[\[GOALS_JSON\]\](.*?)\[\[/GOALS_JSON\]\]", prompt, re.S)
+        try:
+            goals = json.loads(match.group(1)) if match else []
+        except (TypeError, ValueError):
+            goals = []
+        artifact = re.search(r"\[\[ARTIFACT\]\](.*?)\[\[/ARTIFACT\]\]", prompt, re.S)
+        excerpt = re.sub(r"\s+", " ", artifact.group(1)).strip()[:120] if artifact else ""
         payload = {
             "verdict": verdict,
             "score": 6 + seed % 4,
+            "criteria_scores": [{"id": goal.get("id"), "score": 8 if verdict == "approve" else 5,
+                                  "evidence": excerpt or "Simulated test review; missing a usable artifact excerpt."}
+                                 for goal in goals if isinstance(goal, dict)],
             "findings": findings,
             "required_changes": [
                 "Replace unsourced market claims with either a citation or an explicit hypothesis label.",
@@ -800,15 +867,21 @@ class OpenAICompatibleLLM:
                     choices = raw.get("choices") or []
                     if choices:
                         text = (choices[0].get("message") or {}).get("content") or ""
+                    if not text:
+                        error = "The model returned no text"
         except Exception as exc:  # network/parse failures are surfaced, not hidden
             error = f"{type(exc).__name__}: {exc}"
+        if self.api_key:
+            error = error.replace(self.api_key, "[REDACTED]")
+            text = text.replace(self.api_key, "[REDACTED]")
         usage = (raw.get("usage") or {}) if isinstance(raw, dict) else {}
         return LLMResponse(
             text=text,
             model=self.model,
             provider=self.provider,
-            tokens_in=int(usage.get("prompt_tokens") or estimate_tokens(json.dumps(messages))),
-            tokens_out=int(usage.get("completion_tokens") or estimate_tokens(text)),
+            tokens_in=int(usage["prompt_tokens"]) if usage.get("prompt_tokens") is not None else estimate_tokens(json.dumps(messages)),
+            tokens_out=int(usage["completion_tokens"]) if usage.get("completion_tokens") is not None else estimate_tokens(text),
+            estimated=usage.get("prompt_tokens") is None or usage.get("completion_tokens") is None,
             latency_ms=int((time.time() - started) * 1000),
             raw=raw if isinstance(raw, dict) else {},
             error=error,
@@ -847,38 +920,102 @@ class AnthropicLLM:
                     text = "".join(b.get("text", "") for b in blocks if isinstance(b, dict))
         except Exception as exc:
             error = f"{type(exc).__name__}: {exc}"
+        if self.api_key:
+            error = error.replace(self.api_key, "[REDACTED]")
+            text = text.replace(self.api_key, "[REDACTED]")
+        if not error and not text:
+            error = "The model returned no text"
         usage = raw.get("usage", {}) if isinstance(raw, dict) else {}
         return LLMResponse(text=text, model=self.model, provider=self.provider,
-                           tokens_in=int(usage.get("input_tokens") or estimate_tokens(str(messages))),
-                           tokens_out=int(usage.get("output_tokens") or estimate_tokens(text)),
+                           tokens_in=int(usage["input_tokens"]) if usage.get("input_tokens") is not None else estimate_tokens(str(messages)),
+                           tokens_out=int(usage["output_tokens"]) if usage.get("output_tokens") is not None else estimate_tokens(text),
+                           estimated=usage.get("input_tokens") is None or usage.get("output_tokens") is None,
                            latency_ms=int((time.time() - started) * 1000), raw=raw, error=error)
 
 
-def build_llm(settings: Settings, model_cfg: Optional[ModelConfig] = None):
-    """Resolve the LLM for an agent: agent override -> company default -> mock."""
-    provider = settings.llm_provider
-    model = settings.llm_model
-    base_url = settings.llm_base_url
-    api_key = settings.llm_api_key
+def model_credential_audience(provider: str, base_url: Optional[str]) -> str:
+    """Exact model provider/destination binding; does not do DNS resolution."""
+    provider = provider.strip().lower()
+    if not base_url:
+        if provider in {"ollama", "local"}:
+            base_url = "http://127.0.0.1:11434/v1"
+        elif provider in {"anthropic", "claude"}:
+            base_url = "https://api.anthropic.com/v1"
+        else:
+            base_url = "https://api.openai.com/v1"
+    return json.dumps([provider, base_url.rstrip("/")], separators=(",", ":"))
 
-    if model_cfg:
-        if model_cfg.provider and model_cfg.provider != "inherit":
-            provider = model_cfg.provider
-        if model_cfg.model and model_cfg.model != "inherit":
-            model = model_cfg.model
-        if model_cfg.base_url:
-            base_url = model_cfg.base_url
 
-    provider = (provider or "mock").lower()
+def resolve_model_config(settings: Settings, agent_cfg: Optional[ModelConfig] = None,
+                         company: Optional[Dict[str, Any]] = None) -> ModelConfig:
+    """Merge agent > company > environment without redirecting shared secrets.
+
+    URL and shared key inheritance require the effective provider/endpoint to
+    match. Explicit per-agent credentials are checked against their encrypted
+    destination binding by build_llm before they can leave this process.
+    """
+    agent = agent_cfg or ModelConfig()
+    shared = ModelConfig(**((company or {}).get("default_model") or {}))
+    env_provider = settings.llm_provider.lower()
+    shared_provider = (shared.provider if shared.provider != "inherit" else env_provider).lower()
+    shared_url = shared.base_url or (settings.llm_base_url or None if shared_provider == env_provider else None)
+    provider = (agent.provider if agent.provider != "inherit" else shared_provider).lower()
+    model = agent.model if agent.model != "inherit" else shared.model
+    if model == "inherit":
+        model = settings.llm_model
+    base_url = agent.base_url or (shared_url if provider == shared_provider else
+                                  (settings.llm_base_url or None if provider == env_provider else None))
+    same_destination = model_credential_audience(provider, base_url) == model_credential_audience(shared_provider, shared_url)
+    credential = agent.api_key_ref or (shared.api_key_ref if same_destination else None)
+    return ModelConfig(provider=provider, model=model, base_url=base_url,
+                       temperature=agent.temperature if agent.temperature is not None else shared.temperature,
+                       max_tokens=agent.max_tokens if agent.max_tokens is not None else shared.max_tokens,
+                       api_key_ref=credential)
+
+
+def validate_base_url(url: str) -> None:
+    from urllib.parse import urlsplit
+    try:
+        parsed = urlsplit(url)
+        valid = parsed.scheme in {"http", "https"} and parsed.hostname and not parsed.username and not parsed.password
+        # Credentials belong in the vault, never in a URL or logs.
+        if not valid or parsed.query or parsed.fragment:
+            raise ValueError
+    except ValueError as exc:
+        raise ValueError("Model base URL must be an http(s) URL without credentials, query or fragment") from exc
+
+
+def build_llm(settings: Settings, model_cfg: Optional[ModelConfig] = None, *, db=None):
+    """Build the requested model. Failed providers never silently become mock."""
+    cfg = model_cfg or ModelConfig(provider=settings.llm_provider, model=settings.llm_model,
+                                    base_url=settings.llm_base_url or None)
+    provider = (cfg.provider if cfg.provider != "inherit" else settings.llm_provider).lower()
+    model = cfg.model if cfg.model != "inherit" else settings.llm_model
+    base_url = cfg.base_url or ""
+    if base_url:
+        validate_base_url(base_url)
     if provider in {"mock", "offline", "deterministic"}:
         return MockLLM(model or "company-mock-1")
+    destination = model_credential_audience(provider, base_url)
+    env_destination = model_credential_audience(settings.llm_provider, settings.llm_base_url)
+    # An environment secret belongs only to its configured provider/URL; a
+    # per-agent or company override must not silently send it elsewhere.
+    api_key = settings.llm_api_key if destination == env_destination else ""
+    if cfg.api_key_ref:
+        from .db import get_db
+        from .vault import Vault
+        api_key = Vault(settings, db or get_db()).get(cfg.api_key_ref, audience=destination)
+        if api_key is None:
+            raise ValueError("Configured model credential is missing from the vault")
     if provider in {"anthropic", "claude"}:
         if not api_key:
-            logger.warning("Anthropic selected without API key - falling back to mock")
-            return MockLLM(model or "company-mock-1")
-        return AnthropicLLM(model, api_key, base_url)
-    # everything else speaks the OpenAI protocol
-    return OpenAICompatibleLLM(model, base_url, api_key, settings.llm_timeout, provider_label=provider)
+            raise ValueError("Anthropic requires an API key")
+        return AnthropicLLM(model, api_key, base_url, settings.llm_timeout)
+    if provider in {"ollama", "local"} and not base_url:
+        base_url = "http://127.0.0.1:11434/v1"
+    if not base_url and provider != "openai":
+        raise ValueError("Set a model base URL for this provider")
+    return OpenAICompatibleLLM(model, base_url, api_key or "", settings.llm_timeout, provider_label=provider)
 
 
 async def call_llm(
@@ -893,43 +1030,73 @@ async def call_llm(
     kind: str = "turn",
     retries: int = 1,
 ) -> LLMResponse:
-    """Call the model with one retry, and meter the usage."""
+    """Call the model and record each attempt on a best-effort basis.
+
+    An interrupted call has unknown usage and cost: zero token fields on that
+    record must not be interpreted as a free call. A remote server may continue
+    work after client cancellation. Saving usage can itself fail or the process
+    can crash; counts alone cannot prove complete billing or provenance.
+    """
+    def record(result: Optional[LLMResponse], status: str, elapsed_ms: int = 0) -> None:
+        try:
+            from .db import get_db
+
+            provider = result.provider if result else str(getattr(llm, "provider", "") or "")
+            model = result.model if result else str(getattr(llm, "model", "") or "")
+            tokens_in = result.tokens_in if result else 0
+            tokens_out = result.tokens_out if result else 0
+            get_db().save_usage(UsageRecord(
+                agent_id=agent_id, project_id=project_id, provider=provider, model=model, kind=kind,
+                tokens_in=tokens_in, tokens_out=tokens_out,
+                cost_usd=estimate_cost(provider, model, tokens_in, tokens_out) if status == "completed" else None,
+                latency_ms=result.latency_ms if result else elapsed_ms,
+                estimated=result.estimated if result else True, status=status,
+            ))
+        except Exception as exc:  # a failed meter must not hide a model response
+            logger.warning("Could not record model usage (%s); accounting is incomplete", type(exc).__name__)
+
     response: Optional[LLMResponse] = None
     for attempt in range(retries + 1):
-        response = await llm.chat(messages, temperature=temperature, max_tokens=max_tokens, json_mode=json_mode)
+        started = time.monotonic()
+        try:
+            response = await llm.chat(messages, temperature=temperature, max_tokens=max_tokens, json_mode=json_mode)
+        except asyncio.CancelledError:
+            record(None, "cancelled", int((time.monotonic() - started) * 1000))
+            raise
+        except Exception as exc:
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+            record(None, "error", elapsed_ms)
+            # An adapter exception can contain a URL, bearer token or response
+            # body. Do not pass its arbitrary text into logs, API or history.
+            logger.warning("Model adapter failed (%s)", type(exc).__name__)
+            return LLMResponse(text="", provider=str(getattr(llm, "provider", "") or ""),
+                               model=str(getattr(llm, "model", "") or ""),
+                               latency_ms=elapsed_ms, estimated=True, error="provider error")
+        record(response, "error" if response.error else "completed")
         if not response.error:
             break
-        logger.warning("LLM error (attempt %s/%s): %s", attempt + 1, retries + 1, response.error)
-        await asyncio.sleep(0.4 * (attempt + 1))
+        logger.warning("LLM error (attempt %s/%s): %s", attempt + 1, retries + 1, safe_model_error(response.error))
+        if attempt < retries:
+            await asyncio.sleep(0.4 * (attempt + 1))
     assert response is not None
-    try:
-        from .db import get_db
-
-        get_db().save_usage(UsageRecord(
-            agent_id=agent_id, project_id=project_id,
-            provider=response.provider, model=response.model, kind=kind,
-            tokens_in=response.tokens_in, tokens_out=response.tokens_out,
-            cost_usd=estimate_cost(response.provider, response.model,
-                                   response.tokens_in, response.tokens_out),
-            latency_ms=response.latency_ms,
-        ))
-    except Exception as exc:  # pragma: no cover
-        logger.debug("usage not recorded: %s", exc)
     return response
 
 
-_PRICING = {  # USD per 1M tokens (input, output); mock/self-hosted are free
-    "gpt-4o-mini": (0.15, 0.60),
-    "gpt-4o": (2.50, 10.0),
-    "claude-sonnet-4-20250514": (3.0, 15.0),
-    "claude-3-5-haiku-20241022": (0.80, 4.0),
+_PRICING = {  # USD per 1M tokens, indicative only; verify with the provider
+    ("openai", "gpt-4o-mini"): (0.15, 0.60),
+    ("openai", "gpt-4o"): (2.50, 10.0),
+    ("anthropic", "claude-sonnet-4-20250514"): (3.0, 15.0),
+    ("anthropic", "claude-3-5-haiku-20241022"): (0.80, 4.0),
 }
 
 
-def estimate_cost(provider: str, model: str, tokens_in: int, tokens_out: int) -> float:
-    if provider in {"mock", "ollama", "vllm", "local"}:
+def estimate_cost(provider: str, model: str, tokens_in: int, tokens_out: int) -> Optional[float]:
+    if provider == "mock":
         return 0.0
-    price = _PRICING.get(model)
+    # An OpenAI-compatible URL may be local, a proxy or a paid vendor, and
+    # even a known model can have different pricing through another vendor.
+    # Never label an unknown price as free.
+    price = _PRICING.get((provider, model))
     if not price:
-        return 0.0
+        return None
     return round((tokens_in / 1_000_000) * price[0] + (tokens_out / 1_000_000) * price[1], 6)

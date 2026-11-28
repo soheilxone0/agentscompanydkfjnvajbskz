@@ -31,7 +31,7 @@ from ..models import (
 from ..core.bus import EventBus, IntentTracker, get_tracker
 from ..core.config import Settings, get_settings
 from ..core.db import Database, get_db
-from ..core.llm import build_llm, call_llm, parse_json
+from ..core.llm import build_llm, call_llm, parse_json, resolve_model_config, safe_model_error
 from .directory import AgentDirectory
 
 logger = logging.getLogger(__name__)
@@ -67,7 +67,7 @@ class EvolutionEngine:
         self.tracker = tracker or get_tracker()
         self.knowledge = knowledge
         self.write_yaml = write_yaml
-        self.yaml_dir = yaml_dir or (Path(__file__).resolve().parents[2] / "agents")
+        self.yaml_dir = yaml_dir or self.settings.yaml_agents_dir
 
     # --------------------------------------------------------------- scoring
     def score_agent(self, agent: AgentProfile, project: Project, decisions: Sequence[Decision]) -> float:
@@ -124,13 +124,17 @@ Reflect honestly and return JSON:
  "prompt_patch": "one sentence to append to your own instructions (optional)",
  "score": {score}}}
 [[TASK:lessons]]"""
-        llm = build_llm(self.settings, agent.model)
+        config = resolve_model_config(self.settings, agent.model, self.db.get_company())
+        llm = build_llm(self.settings, config, db=self.db)
         response = await call_llm(
             llm,
             [{"role": "system", "content": agent.system_prompt}, {"role": "user", "content": prompt}],
             temperature=0.4, max_tokens=500, json_mode=True,
             agent_id=agent.agent_id, project_id=project.project_id, kind="reflection",
         )
+        if response.error:
+            logger.warning("Reflection model failed for %s: %s", agent.agent_id, safe_model_error(response.error))
+            return Reflection(agent_id=agent.agent_id, score=score)
         data = parse_json(response.text, {})
         lessons = [str(l).strip() for l in (data.get("lessons") or []) if str(l).strip()][:3]
         patch = str(data.get("prompt_patch") or "").strip()[:300]
@@ -149,6 +153,9 @@ Reflect honestly and return JSON:
     async def evolve_agent(self, agent: AgentProfile, project: Project, room_id: Optional[str],
                            decisions: Sequence[Decision], tasks: Sequence[Task]) -> Optional[EvolutionRecord]:
         if not self.settings.evolution_enabled:
+            return None
+        agent = self.directory.get(agent.agent_id)
+        if agent.status.value != "active":
             return None
         if agent.metrics.messages < self.settings.evolution_min_messages:
             logger.info("Skipping evolution for %s (insufficient contribution)", agent.agent_id)
@@ -245,7 +252,7 @@ Reflect honestly and return JSON:
                 if record:
                     evolved.append(agent_id)
             except Exception as exc:  # evolution must never break a project run
-                logger.warning("Evolution failed for %s: %s", agent_id, exc)
+                logger.warning("Evolution failed for %s (%s)", agent_id, type(exc).__name__)
         return evolved
 
     def _persist_yaml(self, agent: AgentProfile) -> None:
@@ -255,7 +262,7 @@ Reflect honestly and return JSON:
                 self.directory.to_yaml(agent), encoding="utf-8"
             )
         except Exception as exc:  # pragma: no cover
-            logger.debug("could not persist yaml for %s: %s", agent.agent_id, exc)
+            logger.debug("could not persist yaml for %s (%s)", agent.agent_id, type(exc).__name__)
 
     # -------------------------------------------------------------- rollback
     def rollback(self, evolution_id: str) -> AgentProfile:

@@ -13,8 +13,10 @@ Everything is defensive: if the company API is down the network keeps working.
 
 from __future__ import annotations
 
+import hmac
 import logging
 import os
+from functools import wraps
 from typing import Optional
 
 from openagents.models.event import Event
@@ -35,9 +37,11 @@ class NetworkMod(BaseMod):
 
     def __init__(self, mod_name: str = "./company_bridge"):
         super().__init__(mod_name)
-        self.company_api_url = os.getenv("COMPANY_API_URL", "http://localhost:8088").rstrip("/")
-        if self.config.get("company_api_url"):
-            self.company_api_url = str(self.config["company_api_url"]).rstrip("/")
+        # An explicit deployment environment overrides the generated local URL
+        # (notably when company and OpenAgents run in separate containers).
+        self.company_api_url = str(
+            os.getenv("COMPANY_API_URL") or self.config.get("company_api_url") or "http://localhost:8088"
+        ).rstrip("/")
         self._http_attached = False
 
     # ------------------------------------------------------------------ wiring
@@ -78,56 +82,45 @@ class NetworkMod(BaseMod):
             data = await self._proxy_get("/api/agents")
             return web.json_response(data or {"agents": [], "reachable": False})
 
+        async def post_channel(text: str, channel: str):
+            # A mod source is accepted by the internal network pipeline and is
+            # ignored by our inbound mirror, preventing an echo loop.
+            response = await self.network.process_event(Event(
+                event_name="thread.channel_message.post", source_id="mod:./company_bridge",
+                destination_id=f"channel:{channel}",
+                payload={"channel": channel, "content": {"text": text},
+                         "source_id": "company_bridge", "message_type": "channel_message"},
+            ))
+            return bool(getattr(response, "success", False)), str(getattr(response, "message", ""))
+
         async def announce(request):
             body = await request.json()
-            text = (body or {}).get("text", "")
-            channel = (body or {}).get("channel", "board-room")
+            text = str((body or {}).get("text") or "")[:8000]
+            channel = str((body or {}).get("channel") or "board-room")
             if not text:
                 return web.json_response({"ok": False, "error": "text is required"}, status=400)
-            # NOTE: OpenAgents skips the mod that *sourced* an event
-            # (sdk/event_processor.py: "Skip processing if this mod is the source"),
-            # so the announce must not be sourced by this mod - otherwise its own
-            # company.* handler would never run and nothing reaches the company API.
-            # OpenAgents skips the mod that *sourced* an event
-            # (sdk/event_processor.py: "Skip processing if this mod is the source")
-            # and mods bypass authentication only via network.process_event, so the
-            # announce is delivered internally first and then mirrored to the channel.
-            # 1) the company must always learn about it (direct, not bus-dependent)
             relayed = await self._relay_to_company(text, channel, "openagents")
-            # 2) and the network's messaging mod should carry it to channel members
-            delivered = False
             try:
-                response = await self.network.process_event(Event(
-                    event_name="company.announce",
-                    source_id="company-os",
-                    destination_id="channel:" + channel,
-                    payload={"text": text, "channel": channel},
-                ))
-                delivered = bool(getattr(response, "success", False))
-                logger.info("company.announce dispatched: %s", getattr(response, "message", response))
-            except Exception as exc:  # pragma: no cover - diagnostics
-                logger.warning("company.announce dispatch failed: %s", exc)
-            # Also publish it as a thread message on the OpenAgents bus, so agents that
-            # listen to channel traffic (Studio, external adapters) actually see it.
-            posted = False
+                posted, detail = await post_channel(text, channel)
+            except Exception as exc:
+                posted, detail = False, type(exc).__name__
+            # Acceptance by the network does not establish that an agent read it.
+            ok = posted and relayed
+            return web.json_response({"ok": ok, "channel": channel, "mirrored": posted,
+                                      "relayed_to_company": relayed, "detail": detail}, status=200 if ok else 502)
+
+        async def relay(request):
+            """Mirror a company room message to OpenAgents without echoing it back."""
+            body = await request.json()
+            text = str((body or {}).get("text") or "")[:8000]
+            channel = str((body or {}).get("channel") or "board-room")
+            if not text:
+                return web.json_response({"ok": False, "error": "text is required"}, status=400)
             try:
-                await self.network.process_event(Event(
-                    event_name="thread.channel_message.post",
-                    source_id="company_bridge",
-                    destination_id=f"channel:{channel}",
-                    payload={
-                        "channel": channel,
-                        "content": text,
-                        "text": text,
-                        "sender_id": "company_bridge",
-                        "message_type": "chat",
-                    },
-                ))
-                posted = True
-            except Exception as exc:  # pragma: no cover - transport dependent
-                logger.debug("channel mirror failed: %s", exc)
-            return web.json_response({"ok": True, "channel": channel, "mirrored": posted,
-                                      "relayed_to_company": relayed, "delivered": delivered})
+                ok, detail = await post_channel(text, channel)
+                return web.json_response({"ok": ok, "channel": channel, "detail": detail}, status=200 if ok else 502)
+            except Exception as exc:
+                return web.json_response({"ok": False, "error": type(exc).__name__}, status=502)
 
         async def agent_message(request):
             """Call any company agent (CEO = office director) by HTTP."""
@@ -146,11 +139,24 @@ class NetworkMod(BaseMod):
             data = await self._proxy_post(path, payload)
             return web.json_response(data or {"ok": False, "error": "company api unreachable"})
 
+        def protected(handler):
+            @wraps(handler)
+            async def check_token(request):
+                expected = os.getenv("OPENAGENTS_BRIDGE_TOKEN", "").strip()
+                supplied = request.headers.get("X-Company-Bridge-Token", "")
+                if not expected:
+                    return web.json_response({"ok": False, "error": "OPENAGENTS_BRIDGE_TOKEN is not configured"}, status=503)
+                if not supplied or not hmac.compare_digest(supplied.encode(), expected.encode()):
+                    return web.json_response({"ok": False, "error": "Invalid bridge token"}, status=403)
+                return await handler(request)
+            return check_token
+
         return [
-            ("GET", "/company/state", state),
-            ("GET", "/company/agents", agents),
-            ("POST", "/company/announce", announce),
-            ("POST", "/company/agent_message", agent_message),
+            ("GET", "/company/state", protected(state)),
+            ("GET", "/company/agents", protected(agents)),
+            ("POST", "/company/announce", protected(announce)),
+            ("POST", "/company/relay", protected(relay)),
+            ("POST", "/company/agent_message", protected(agent_message)),
         ]
 
     def _attach_http_routes(self) -> None:
@@ -227,7 +233,7 @@ class NetworkMod(BaseMod):
         try:
             import aiohttp
 
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
+            async with aiohttp.ClientSession(headers={"X-Company-Agent-Token": os.getenv("OPENAGENTS_AGENT_TOKEN", "")}, timeout=aiohttp.ClientTimeout(total=15)) as session:
                 async with session.post(
                     f"{self.company_api_url}/api/openagents/events",
                     json={
@@ -275,7 +281,7 @@ class NetworkMod(BaseMod):
                 return None
             import aiohttp
 
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=4)) as session:
+            async with aiohttp.ClientSession(headers={"X-Company-Agent-Token": os.getenv("OPENAGENTS_AGENT_TOKEN", "")}, timeout=aiohttp.ClientTimeout(total=4)) as session:
                 await session.post(
                     f"{self.company_api_url}/api/openagents/events",
                     json={"event_name": event.event_name, "source_id": event.source_id, "text": text,
@@ -313,7 +319,7 @@ class NetworkMod(BaseMod):
         try:
             import aiohttp
 
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=120)) as session:
+            async with aiohttp.ClientSession(headers={"X-Founder-Token": os.getenv("COMPANY_FOUNDER_TOKEN", "")}, timeout=aiohttp.ClientTimeout(total=120)) as session:
                 async with session.post(f"{self.company_api_url}{path}", json=payload) as resp:
                     if resp.status == 200:
                         return await resp.json()
@@ -326,7 +332,7 @@ class NetworkMod(BaseMod):
         try:
             import aiohttp
 
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5)) as session:
+            async with aiohttp.ClientSession(headers={"X-Founder-Token": os.getenv("COMPANY_FOUNDER_TOKEN", "")}, timeout=aiohttp.ClientTimeout(total=5)) as session:
                 async with session.get(f"{self.company_api_url}{path}") as resp:
                     if resp.status == 200:
                         return await resp.json()

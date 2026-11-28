@@ -1,131 +1,45 @@
 # Architecture
 
-## 1. Big picture
+## Components
 
-```
-                       ┌───────────────────────────────────────────┐
-   Founder (browser)   │  ai_company/ui  (vanilla JS console)      │
-        │              └───────────────────────────────────────────┘
-        │ REST + SSE                     ▲
-        ▼                                │
-   ┌─────────────────────────────────────┴──────────────────────────────┐
-   │ ai_company/api/app.py  (FastAPI: dashboard, agents, projects,      │
-   │ workspace, knowledge, decisions, approvals, evolution, stream)     │
-   └───────────────┬────────────────────────────────────────────────────┘
-                   ▼
-   ┌────────────────────────────────────────────────────────────────────┐
-   │ runtime/company_service.py   orchestration façade                  │
-   │  • founder request → project        • approval gate                │
-   │  • background runs (asyncio task)   • dashboard/report aggregation  │
-   │  • ad-hoc consultations             • backup/restore               │
-   └───────────┬───────────────────────────────┬────────────────────────┘
-               ▼                               ▼
-   ┌───────────────────────────────┐   ┌────────────────────────────────┐
-   │ core/collaboration.py         │   │ org/evolution.py               │
-   │  the multi-agent engine       │◄──┤  post-project self-improvement │
-   │  plan → rounds → critique →   │   └────────────────────────────────┘
-   │  answer → vote → QA → close   │
-   └───┬──────────┬────────────────┘
-       │          │
-       ▼          ▼
- ┌──────────┐ ┌──────────────┐   ┌──────────────────────────────────────┐
- │ core/llm │ │ core/knowledge│  │ core/db (sqlite: single file, WAL)   │
- │ provider │ │ RAG + scopes  │  │ agents, projects, tasks, decisions,  │
- │ layer    │ │ citations     │  │ messages, artifacts, events, usage,  │
- └────┬─────┘ └──────────────┘  │ knowledge, evolutions, approvals     │
-      │                          └──────────────────────────────────────┘
-      ├── mock (offline, deterministic, CI)
-      ├── OpenAI-compatible (Ollama / vLLM / LM Studio / OpenAI / Groq…)
-      └── Anthropic
-
- ┌──────────────────────────────────────────────────────────────────────┐
- │ OpenAgents (upstream, Apache-2.0)                                    │
- │  network.yaml + agents/*.yaml + mods/company_bridge                  │
- │  Studio UI · event bus · gRPC/HTTP transports · messaging/project mods│
- └──────────────────────────────────────────────────────────────────────┘
+```text
+Founder browser ── TLS/restricted ingress ──> Company FastAPI + Persian console
+   (separate login)                              │
+                                                 ├─ CompanyService + local engine
+                                                 ├─ SQLite: agents, projects, messages,
+                                                 │    tasks, artifacts, approvals, usage,
+                                                 │    knowledge, evaluations, run claims
+                                                 ├─ local/remote model + embedding endpoints
+                                                 └─ opt-in OpenAgents integration
+                                                      │
+                      official Workspace frontend ──> official Workspace backend + PostgreSQL
+                          (separate auth)             ONM API, private threads, files, SDK
 ```
 
-## 2. The collaboration engine
+`ai_company/core/` contains persistence, scoped retrieval, model routing, budgets, evaluation and the local round-based engine. `org/` contains the seed directory, profiles and local-engine reflection. `runtime/company_service.py` owns project lifecycle. `api/` serves REST/SSE and the separate `ui/` founder console. Runtime data belongs in `data/`, not Git. Agent YAML profiles are maintained in `agents/` or a configured writable directory; review content before sharing them.
 
-A project run is a sequence of **rounds** with hard budgets.
+## Execution choices
 
-```
-plan(CEO)                     → team, tasks, decision topics, success criteria
-room created                  → founder request posted as the first message
-round 1  kick-off (CEO)       → "the one assumption this dies without"
-round 1  positions            → each specialist replies to a named teammate
-round N  critique exchange    → QA/finance/architect/legal reviews a specific claim
-round N  direct answer        → the criticised agent answers and revises
-round N  stance vote          → support/object + rationale per decision
-round N  CEO resolution       → decision recorded, dissent preserved
-round N  deliverable + gate   → artifact written, QA verdict (approve/request_changes)
-finish   CEO synthesis        → founder summary + final report
-         evolution            → per-agent reflection, lessons, skills, patch, version bump
-```
+**Local mode (default):** The company engine calls the CEO to plan a project, selects or uses a team, assigns tasks, records rounds, peer replies/stances, artifacts, QA and a summary in SQLite. A deterministic mock is the default provider. Local mode does not require OpenAgents and by itself does not meet the brief's required Workspace-based acceptance. If the mirror is enabled, its output is projected to OpenAgents afterwards; a mirror does not turn local calls into Workspace agents.
 
-Design decisions that matter:
+**Workspace-agent preview (explicit opt-in):** The same company planner calls the CEO model; the system can supplement required QA/finance roles, fill an undersized team or missing tasks, and records those policy additions separately from the CEO's proposal and founder selections. `runtime/workspace_agents.py` starts asynchronous per-agent workers in one company process. Each joins and polls the actual official Workspace with its SDK. The runtime creates a private per-run channel, posts signed idempotent targeted ONM events, and workers respond with their configured models; targeted peer replies can trigger other workers. The coordinator requests a deliverable, QA, optional revision/re-review, and a CEO summary. The upstream backend patch validates the same-thread reply citation. Real messages are also recorded locally and artifacts exported to Workspace. This is a preview, not proof that models will collaborate meaningfully; the actual run must be inspected.
 
-- **Direct links, not a hub.** Every agent message stores `reply_to` pointing at the message it
-  answers. The engine asserts (in tests) that an agent replies to *another agent*, not only to the CEO.
-- **Stances are data.** Decisions carry `{agent: {stance, rationale, confidence}}`; a divergence
-  sets `conflict = true` and is shown in the UI. Nothing is smoothed over.
-- **The quality gate is adversarial.** QA sees the actual artifact text and must return
-  `approve` or `request_changes` with a concrete list; `request_changes` reopens the task and the
-  owner gets a revision turn.
-- **Budgets are code, not prompts.** `BudgetState.check()` runs *before* every model call:
-  `max_turns`, `max_rounds`, `max_seconds`, `max_tokens`. The stop reason is stored on the project.
-- **Event-sourced.** All state transitions publish an event (`project.created`, `agent.turn`,
-  `collaboration.critique`, `decision.resolved`, `quality.review`, `agent.evolved` …) which is
-  persisted, streamed to the UI over SSE and replayable via `/api/events`.
+The process holds a shared machine token, so workers are not independent security principals. Per-run HMAC and event-id binding stop arbitrary untrusted messages from waking workers, but do not make the Workspace token least-privilege. Founder messages enter from the authenticated company console; machine-supplied Workspace names are not human identity. Only signed same-run events enter worker history. No external untrusted messages are treated as trusted agent work. A single durable SQLite claim prevents concurrent ownership of the same preview run, but in-memory secrets/cursors and workers are lost on restart.
 
-## 3. Data model (sqlite)
+**Legacy SDK network:** The generated `network.yaml`, agent definitions and `company_bridge` mod run inside the older official SDK network. This is not the current PostgreSQL Workspace. Its unauthenticated transport and privileged control mod must be isolated. The legacy shared-room project mirror is disabled because it cannot preserve project isolation.
 
-| Table | Contents |
-|---|---|
-| `agents` | profile, persona, instruction, model, skills, lessons, metrics, version |
-| `projects` | goal, constraints, team, budget, usage, stop reason, summary, final report |
-| `tasks` | title, description, assignee, status, review notes |
-| `decisions` | topic, stances, conflict flag, resolution, founder approval flag |
-| `messages` | the collaboration transcript (`reply_to`, `intent`, `round`, metadata) |
-| `artifacts` | versioned deliverables (+ Markdown copies under `data/artifacts/`) |
-| `events` | audit log of everything (`type`, `project_id`, `agent_id`, payload) |
-| `usage` | per-call tokens, latency, cost, provider, agent (budget + dashboards) |
-| `knowledge_docs` / `knowledge_chunks` | documents and embedded chunks (scopes, ACL) |
-| `evolutions` | immutable record of every self-modification (rollback-able) |
-| `approvals` | founder gate for publish / spend / delete / legal |
+## Data and control flow
 
-Backup = copy `data/company.db` (the API exposes `POST /api/admin/backup`).
+- Company/agent profiles and founder requests persist locally. Agent knowledge retrieval uses scopes, allowlists and persisted project membership. Snippets may then be sent to the configured model and shared with other thread members if an agent repeats them.
+- Founder-authorized read-only HTTP integrations can provide bounded context to assigned agents. They are privileged outbound GETs, not a sandbox; remote content is untrusted.
+- Model configuration combines agent, company and environment settings. Vault model keys are bound to provider and endpoint. Remote model/embedding endpoints receive the respective prompts or texts.
+- Local decisions may carry dissent and a founder approval requirement. The experimental mode records messages, artifacts and model QA but does not implement the complete local decision/evolution flow. No general external write/spend/publish tools are provided.
+- Project turns, rounds, elapsed time and token use are checked as work proceeds. The Workspace preview has an outer timeout; an in-flight remote inference may still run or incur cost. There is no dollar cap or comprehensive per-agent quota.
+- QA ratings and matching quotes are heuristics. The system records the QA model's verdict separately from the effective gate verdict and explains validation failures; those reasons are not another model review. In both execution modes QA receives at most 6,000 deliverable characters; a longer artifact cannot pass the gate on a partial review. Revision and summary inputs can contain labelled excerpts. Workspace revisions record whether the text changed exactly, not whether the change was meaningful.
+- Where a provider explicitly reports an output-limit stop, a potentially truncated deliverable/review is rejected by the gate and a known truncated CEO summary prevents completion. Workspace also detects its 8,000-character message cap; local mode detects truncation of the recorded 16,000-character QA raw response. An absent or misreported provider stop reason remains unknown. Even a passing quote can be irrelevant, and models can fabricate reasoning. The founder remains responsible for review and final decisions.
 
-## 4. LLM layer
+## Security and failure assumptions
 
-One interface, three backends (`core/llm.py`):
+Authentication defaults to a single founder secret and covers company data APIs. Health/config and UI assets are public; CORS is empty by default. A restricted shared event-sink token does not bind sender identity or prevent floods. Workspace machine tokens have broad privileges and require a dedicated trusted Workspace. Channel checks have TOCTOU windows; SQLite, filesystem and remote Workspace operations are not a distributed transaction. Isolation, approvals and prompt instructions are not substitutes for OS/network isolation or independent human review. Run one company process; multi-process scaling and crash recovery are not implemented.
 
-- `mock` — deterministic, role-aware, offline. Used by CI and by default, so the whole pipeline is
-  testable and demoable at zero cost. It reads the rendered prompt (role, quoted teammate claim,
-  task tag) and returns schema-compliant JSON — it *cannot* invent evidence, and it intentionally
-  produces genuine disagreement so the critique loop is exercised.
-- `openai-compatible` — any `/chat/completions` endpoint (Ollama, vLLM, LM Studio, OpenAI,
-  OpenRouter, Groq, Together, DeepSeek…). Chosen per agent via `model` in the agent definition.
-- `anthropic` — Messages API.
-
-Every call is metered into `usage` (tokens in/out, latency, cost when a price is known), which feeds
-the dashboard and the per-project budget.
-
-## 5. Security model
-
-- **Founder gate.** `COMPANY_REQUIRE_FOUNDER_TOKEN=true` makes sensitive mutations
-  (agents, projects, approvals, knowledge writes, backups) require `X-Founder-Token`.
-- **Agent guard.** `core/security.AgentGuard` refuses publish/spend/delete/legal actions unless a
-  founder approval is recorded, at both the service and API layers (prompt injection cannot escalate).
-- **Path safety.** Uploads and UI file serving are resolved through `ensure_safe_path`.
-- **Secret hygiene.** `redact()` strips API-key patterns from logs and API output.
-- **Project isolation.** Knowledge scopes (`shared` + department scopes) and optional per-document
-  `allowed_agents` restrict retrieval to what an agent is entitled to see.
-- **Soft deletion.** Agents are retired, not deleted, so history stays intact.
-
-## 6. Why sqlite + in-process bus
-
-The company is a single-tenant, self-hosted appliance: one file to back up, no broker to operate,
-no external vector database. Everything that could need to scale is behind an interface
-(`Database`, `EventBus`, `llm`, embedder), so replacing sqlite with Postgres or the bus with
-Redis/NATS is a contained change.
+Details: [OpenAgents integration](openagents-integration.md), [operations](operations.md), [knowledge](knowledge.md), [acceptance evidence](acceptance-report.md).

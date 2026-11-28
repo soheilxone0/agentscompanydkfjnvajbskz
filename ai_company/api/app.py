@@ -8,10 +8,11 @@ Approvals, Evolution, plus an SSE live feed and the OpenAgents bridge status.
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import logging
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import Body, FastAPI, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -24,11 +25,16 @@ from ..core.config import get_settings
 from ..core.security import AccessDenied, ensure_safe_path, redact
 from ..models import AgentStatus, FounderRequest, ModelConfig
 from ..org.directory import DirectoryError
-from ..runtime.company_service import get_service
+from ..runtime.company_service import ProjectConfigurationError, ProjectExecutionError, ProjectRunningError, get_service
 from ..runtime.openagents_bridge import OpenAgentsBridge
+from ..runtime.workspace_bridge import WorkspaceBridge, WorkspaceBridgeError
 
 logger = logging.getLogger(__name__)
 UI_DIR = Path(__file__).resolve().parent.parent / "ui"
+
+
+class UploadLimitError(ValueError):
+    """A known, safe upload-size error."""
 
 
 class ProjectCreate(BaseModel):
@@ -36,6 +42,8 @@ class ProjectCreate(BaseModel):
     name: Optional[str] = None
     constraints: List[str] = Field(default_factory=list)
     team: List[str] = Field(default_factory=list)
+    goals: List[Dict[str, Any] | str] = Field(default_factory=list)
+    execution_mode: Literal["local", "workspace_agents_preview"] = "local"
     run: bool = True
 
 
@@ -54,6 +62,8 @@ class AgentPatch(BaseModel):
     reports_to: Optional[str] = None
     status: Optional[str] = None
     model: Optional[Dict[str, Any]] = None
+    creativity: Optional[float] = Field(default=None, ge=0, le=1)
+    goals: Optional[List[Dict[str, Any]]] = None
 
 
 class AgentCreate(BaseModel):
@@ -71,6 +81,8 @@ class AgentCreate(BaseModel):
     emoji: str = "🤖"
     color: str = "#6C8CFF"
     model: Optional[Dict[str, Any]] = None
+    creativity: float = Field(default=0.5, ge=0, le=1)
+    goals: List[Dict[str, Any]] = Field(default_factory=list)
 
 
 class MessageIn(BaseModel):
@@ -107,14 +119,16 @@ def create_app() -> FastAPI:
     settings = get_settings()
     app = FastAPI(
         title="AI Company OS",
-        description="Autonomous AI company with a CEO, 12 specialists, self-improving agents, "
-                    "real agent-to-agent collaboration and RAG knowledge, built on OpenAgents.",
+        description="AI company control plane with a CEO, 12 specialists and scoped knowledge. "
+                    "OpenAgents Workspace agents are experimental; model behavior requires independent review.",
         version="1.0.0",
     )
     origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=origins or ["*"],
+        # Same-origin UI needs no CORS allow-list. Cross-origin access must be
+        # configured explicitly; do not default sensitive data to wildcard CORS.
+        allow_origins=origins,
         allow_credentials=False,
         allow_methods=["*"],
         allow_headers=["*"],
@@ -122,6 +136,96 @@ def create_app() -> FastAPI:
 
     service = get_service()
     bridge = OpenAgentsBridge(settings=settings, service=service)
+    workspace = WorkspaceBridge(settings=settings, db=service.db)
+    app.state.workspace_mirror = {"last_error": "", "last_project_id": None, "last_result": None,
+                                  "project_errors": {}}
+
+    @app.on_event("startup")
+    async def validate_security_configuration():
+        if settings.require_founder_token and not settings.founder_token:
+            raise RuntimeError("Set COMPANY_FOUNDER_TOKEN to a long random secret before starting the company server")
+        if not settings.require_founder_token:
+            logger.warning("Founder authentication is disabled; use only on an isolated, trusted test host")
+        elif len(settings.founder_token) < 24 or settings.founder_token in {"local-founder", "change-me"}:
+            logger.warning("Founder token appears weak; replace it with a long random secret before deployment")
+        if settings.openagents_mirror_messages:
+            logger.warning("Legacy shared-room project mirroring is disabled: it cannot isolate projects")
+
+    @app.on_event("startup")
+    async def start_workspace_mirror():
+        # Explicit opt-in: this projects all company project conversations to
+        # a trusted Workspace, not just the currently open UI project.
+        if not settings.workspace_enabled:
+            return
+        error = workspace.configuration_error()
+        if error:
+            app.state.workspace_mirror["last_error"] = error
+            logger.warning("Workspace bridge not started: %s", error)
+            return
+
+        async def synchronize():
+            position = 0
+            while True:
+                try:
+                    # Experimental agent runs already use their own real
+                    # Workspace thread. Never mirror them into a second one.
+                    from ..runtime.workspace_agents import MODE
+                    projects = [p for p in service.list_projects() if p.room_id
+                                and p.metadata.get("execution_mode") != MODE]
+                    # Cap each cycle and rotate, so a large backlog cannot
+                    # starve later projects. Durable per-message markers allow
+                    # safe retry after process or network failure.
+                    batch = (projects[position:] + projects[:position])[:8] if projects else []
+                    position = (position + len(batch)) % len(projects) if projects else 0
+                    for project in batch:
+                        try:
+                            result = await workspace.sync_project(project)
+                            errors = app.state.workspace_mirror["project_errors"]
+                            errors.pop(project.project_id, None)
+                            app.state.workspace_mirror.update(last_error=next(iter(errors.values()), ""),
+                                                              last_project_id=project.project_id, last_result=result)
+                        except WorkspaceBridgeError as exc:
+                            app.state.workspace_mirror["project_errors"][project.project_id] = str(exc)
+                            app.state.workspace_mirror.update(last_error=str(exc), last_project_id=project.project_id)
+                            logger.warning("Workspace project sync failed for %s: %s", project.project_id, exc)
+                    await asyncio.sleep(settings.workspace_poll_seconds)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    app.state.workspace_mirror["last_error"] = "Unexpected bridge error; see server log"
+                    # Workspace replies and adapter exceptions are untrusted and
+                    # can contain credentials; never log arbitrary exception text.
+                    logger.error("Workspace bridge cycle failed (%s)", type(exc).__name__)
+                    await asyncio.sleep(settings.workspace_poll_seconds)
+
+        app.state.workspace_task = asyncio.create_task(synchronize())
+
+    @app.on_event("shutdown")
+    async def stop_workspace_mirror():
+        task = getattr(app.state, "workspace_task", None)
+        if task:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+    @app.middleware("http")
+    async def protect_company_data(request, call_next):
+        # When auth is enabled it covers reads and streaming too, not only writes.
+        public = {"/api/health", "/api/config", "/api/auth/session"}
+        event_sinks = {"/api/openagents/events", "/api/openagents/agent-work", "/api/openagents/report"}
+        supplied = request.headers.get("X-Company-Agent-Token", "")
+        agent_authorized = bool(
+            request.method == "POST" and request.url.path in event_sinks and settings.openagents_agent_token
+            and supplied and hmac.compare_digest(supplied.encode(), settings.openagents_agent_token.encode())
+        )
+        if (settings.require_founder_token and request.method != "OPTIONS"
+                and request.url.path.startswith("/api/") and request.url.path not in public
+                and not agent_authorized
+                and not service.auth.is_founder_or_session(request.headers.get("X-Founder-Token"))):
+            return JSONResponse(status_code=403, content={"detail": "Founder authentication required"})
+        return await call_next(request)
 
     # ------------------------------------------------------------------ basics
     @app.get("/api/health", tags=["system"])
@@ -138,17 +242,23 @@ def create_app() -> FastAPI:
 
     @app.get("/api/config", tags=["system"])
     async def config() -> Dict[str, Any]:
+        from ..core.llm import resolve_model_config
+        effective = resolve_model_config(settings, None, service.db.get_company())
         return {
-            "provider": settings.llm_provider,
-            "model": settings.llm_model,
-            "base_url": settings.llm_base_url or None,
+            "provider": effective.provider,
+            "model": effective.model,
+            "base_url": effective.base_url,
+            "simulated": effective.provider in {"mock", "offline", "deterministic"},
             "embedding": settings.embedding_provider,
             "evolution": settings.evolution_enabled,
             "budgets": {
                 "max_rounds": settings.max_rounds, "max_turns": settings.max_turns,
                 "max_seconds": settings.max_seconds, "max_tokens": settings.max_tokens_budget,
             },
-            "openagents": {"enabled": settings.openagents_enabled, "base_url": settings.openagents_base_url},
+            "openagents": {"enabled": settings.openagents_enabled, "base_url": settings.openagents_base_url,
+                           "mirror_messages": False,
+                           "legacy_mirror_requested": settings.openagents_mirror_messages,
+                           "workspace_agents_enabled": settings.workspace_agents_enabled},
             "requires_founder_token": settings.require_founder_token,
         }
 
@@ -188,7 +298,16 @@ def create_app() -> FastAPI:
         if patch.mission:
             profile.mission = patch.mission
         if patch.default_model is not None:
-            profile.default_model = ModelConfig(**patch.default_model)
+            cfg = ModelConfig(**patch.default_model)
+            if cfg.api_key_ref and cfg.api_key_ref != "company":
+                raise HTTPException(status_code=400, detail="Company model may only use the shared credential")
+            if cfg.base_url:
+                from ..core.llm import validate_base_url
+                try:
+                    validate_base_url(cfg.base_url)
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+            profile.default_model = cfg
         if patch.policies is not None:
             profile.policies = patch.policies
         service.db.save_company(profile)
@@ -230,7 +349,7 @@ def create_app() -> FastAPI:
         data = {k: v for k, v in patch.model_dump().items() if v is not None}
         try:
             agent = service.directory.update(agent_id, data)
-        except DirectoryError as exc:
+        except (ValueError, DirectoryError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"agent": agent.model_dump()}
 
@@ -243,21 +362,57 @@ def create_app() -> FastAPI:
         evolution history stays intact.
         """
         service.auth.require_founder_or_session(x_founder_token)
-        patch: Dict[str, Any] = {}
-        if "model" in payload or {"provider", "model", "base_url"} & set(payload):
-            merge_keys = {"provider", "model", "base_url", "temperature", "max_tokens"}
-            patch["model"] = {k: payload[k] for k in merge_keys if k in payload}
-        if payload.get("instruction"):
-            patch["instruction"] = str(payload["instruction"])
-        if payload.get("persona"):
-            patch["persona"] = str(payload["persona"])
-        if not patch:
-            raise HTTPException(status_code=400, detail="nothing to update")
+        from ..core.llm import model_credential_audience, resolve_model_config, validate_base_url
+        from ..core.vault import Vault
         try:
+            existing = service.directory.get(agent_id)
+            cfg = existing.model.model_dump()
+            patch: Dict[str, Any] = {}
+            model_fields = {"provider", "model", "base_url", "temperature", "max_tokens"}
+            for key in model_fields & set(payload):
+                value = payload[key]
+                cfg[key] = (None if value == "" and key in {"base_url", "temperature", "max_tokens"} else value)
+            if cfg.get("base_url"):
+                validate_base_url(cfg["base_url"])
+            if "creativity" in payload:
+                patch["creativity"] = float(payload["creativity"])
+                if "temperature" not in payload:
+                    cfg["temperature"] = None
+            if "instruction" in payload:
+                patch["instruction"] = str(payload["instruction"])
+            if "persona" in payload:
+                patch["persona"] = str(payload["persona"])
+            if "goals" in payload:
+                from ..core.evaluation import normalize_goals
+                patch["goals"] = normalize_goals(payload["goals"])
+            vault = Vault(settings, service.db)
+            credential_id = f"agent:{agent_id}"
+            clear_key = bool(payload.get("clear_api_key"))
+            secret = str(payload.get("api_key") or "")
+            if clear_key:
+                cfg["api_key_ref"] = None
+            elif secret:
+                if not settings.require_founder_token:
+                    raise HTTPException(status_code=403, detail="Enable founder authentication before saving API keys")
+                cfg["api_key_ref"] = credential_id
+            if model_fields & set(payload) or {"api_key", "clear_api_key", "creativity"} & set(payload):
+                patch["model"] = ModelConfig(**cfg).model_dump()
+            if not patch:
+                raise HTTPException(status_code=400, detail="nothing to update")
+            from ..models import AgentProfile
+            AgentProfile.model_validate({**existing.model_dump(), **patch})
+            if clear_key:
+                vault.delete(credential_id)
+            elif secret:
+                effective = resolve_model_config(settings, ModelConfig(**cfg), service.db.get_company())
+                vault.put(credential_id, secret,
+                          audience=model_credential_audience(effective.provider, effective.base_url))
             agent = service.directory.update(agent_id, patch)
-        except Exception as exc:
+        except HTTPException:
+            raise
+        except (ValueError, DirectoryError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return {"agent": agent.model_dump()}
+        return {"agent": agent.model_dump(), "has_agent_key": vault.has(credential_id)}
 
     @app.post("/api/agents/{agent_id}/pause", tags=["agents"])
     async def pause_agent(agent_id: str, x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
@@ -335,13 +490,28 @@ def create_app() -> FastAPI:
     async def create_project(payload: ProjectCreate,
                              x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
         service.auth.require_founder_or_session(x_founder_token)
-        project = service.create_project(goal=payload.goal, name=payload.name,
-                                         constraints=payload.constraints, team=payload.team)
+        from ..runtime.workspace_agents import MODE, configuration_error
+        if payload.execution_mode == MODE:
+            error = configuration_error(settings, service.db)
+            if error:
+                raise HTTPException(status_code=409, detail=error)
+        try:
+            project = service.create_project(goal=payload.goal, name=payload.name,
+                constraints=payload.constraints, team=payload.team, goals=payload.goals,
+                execution_mode=payload.execution_mode)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         await get_bus().publish("project.created", project_id=project.project_id,
                                 message=f"Founder request received: {payload.goal[:160]}")
         handle = None
         if payload.run:
-            handle = service.start_project(project.project_id, payload.goal)
+            try:
+                handle = service.start_project(project.project_id, payload.goal)
+            except (ProjectConfigurationError, ProjectRunningError) as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            except Exception as exc:
+                logger.error("Project start failed unexpectedly (%s)", type(exc).__name__)
+                raise HTTPException(status_code=502, detail="Unexpected project start error") from None
         return {"project": project.model_dump(), "run": handle.model_dump() if handle else None}
 
     @app.get("/api/projects/{project_id}", tags=["projects"])
@@ -360,9 +530,25 @@ def create_app() -> FastAPI:
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         if background:
-            handle = service.start_project(project_id)
+            try:
+                handle = service.start_project(project_id)
+            except (ProjectRunningError, ProjectConfigurationError) as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            except Exception as exc:
+                logger.error("Project start failed unexpectedly (%s)", type(exc).__name__)
+                raise HTTPException(status_code=502, detail="Unexpected project start error") from None
             return {"run": handle.model_dump()}
-        updated = await service.run_project_blocking(project_id)
+        try:
+            updated = await service.run_project_blocking(project_id)
+        except (ProjectRunningError, ProjectConfigurationError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ProjectExecutionError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        except Exception as exc:
+            # Failures while claiming or releasing a run can occur outside the
+            # service execution wrapper. Never return arbitrary exception text.
+            logger.error("Project execution failed unexpectedly (%s)", type(exc).__name__)
+            raise HTTPException(status_code=502, detail="Unexpected project execution error") from None
         return {"project": updated.model_dump()}
 
     @app.post("/api/projects/{project_id}/cancel", tags=["projects"])
@@ -390,6 +576,8 @@ def create_app() -> FastAPI:
             message = await service.founder_message(project_id, payload.text, payload.mentions)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         return {"message": message.model_dump()}
 
     @app.post("/api/projects/{project_id}/ask", tags=["projects", "workspace"])
@@ -453,10 +641,17 @@ def create_app() -> FastAPI:
     async def knowledge_text(payload: KnowledgeText,
                              x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
         service.auth.require_founder_or_session(x_founder_token)
-        doc = service.knowledge.add_document(
-            title=payload.title, text=payload.text, scope=payload.scope,
-            tags=payload.tags, allowed_agents=payload.allowed_agents,
-        )
+        from ..core.knowledge import KnowledgeError
+        try:
+            doc = await asyncio.to_thread(service.knowledge.add_document,
+                title=payload.title, text=payload.text, scope=payload.scope,
+                tags=payload.tags, allowed_agents=([payload.scope.split(":", 1)[1]]
+                                                   if payload.scope.startswith("agent:") else payload.allowed_agents))
+        except KnowledgeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            logger.warning("Knowledge document processing failed (%s)", type(exc).__name__)
+            raise HTTPException(status_code=502, detail="Could not process knowledge document") from None
         await get_bus().publish("knowledge.ingested", message=f"{doc.title} ({doc.chunks} chunks)")
         return {"document": doc.model_dump()}
 
@@ -465,31 +660,62 @@ def create_app() -> FastAPI:
                                title: Optional[str] = Form(default=None),
                                x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
         service.auth.require_founder_or_session(x_founder_token)
-        safe_name = Path(file.filename or "upload.txt").name
-        target = ensure_safe_path(service.knowledge.settings.uploads_dir, safe_name)
+        import uuid
+        from ..core.knowledge import KnowledgeError
+        safe_name = Path((file.filename or "upload.txt").replace("\\", "/")).name[:180] or "upload.txt"
+        if "\x00" in safe_name:
+            raise HTTPException(status_code=400, detail="Invalid file name")
+        target = ensure_safe_path(service.knowledge.settings.uploads_dir, uuid.uuid4().hex + "_" + safe_name)
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(await file.read())
+        def save_upload():
+            size = 0
+            with target.open("wb") as dest:
+                while True:
+                    part = file.file.read(1024 * 1024)
+                    if not part:
+                        break
+                    size += len(part)
+                    if size > settings.max_upload_bytes:
+                        raise UploadLimitError("Upload exceeds the configured size limit")
+                    dest.write(part)
         try:
-            doc = service.knowledge.add_file(target, scope=scope, title=title)
-        except Exception as exc:
+            await asyncio.to_thread(save_upload)
+            doc = await asyncio.to_thread(service.knowledge.add_file, target, scope=scope,
+                                          title=title or Path(safe_name).stem,
+                                          allowed_agents=[scope.split(":", 1)[1]] if scope.startswith("agent:") else None)
+        except UploadLimitError as exc:
+            target.unlink(missing_ok=True)
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
+        except KnowledgeError as exc:
+            target.unlink(missing_ok=True)
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            target.unlink(missing_ok=True)
+            logger.warning("Knowledge file processing failed (%s)", type(exc).__name__)
+            raise HTTPException(status_code=400, detail="Could not process uploaded file") from exc
         await get_bus().publish("knowledge.ingested", message=f"{doc.title} ({doc.chunks} chunks)")
         return {"document": doc.model_dump()}
 
     @app.get("/api/knowledge/search", tags=["knowledge"])
     async def knowledge_search(q: str, scope: Optional[str] = None,
-                               agent_id: Optional[str] = None, top_k: int = 5) -> Dict[str, Any]:
+                               agent_id: Optional[str] = None, project_id: Optional[str] = None,
+                               top_k: int = 5) -> Dict[str, Any]:
         scopes = [scope] if scope else None
-        hits = service.knowledge.search(q, scopes=scopes, agent_id=agent_id, top_k=top_k)
+        hits = await asyncio.to_thread(service.knowledge.search, q, scopes=scopes, agent_id=agent_id,
+                                       project_id=project_id, top_k=max(1, min(top_k, 50)))
         return {"query": q, "hits": [h.model_dump() for h in hits]}
 
     @app.delete("/api/knowledge/{doc_id}", tags=["knowledge"])
     async def knowledge_delete(doc_id: str, x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
         service.auth.require_founder_or_session(x_founder_token)
+        from ..core.knowledge import KnowledgeError
         try:
             service.knowledge.delete(doc_id)
-        except Exception as exc:
+        except KnowledgeError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:
+            logger.warning("Knowledge deletion failed (%s)", type(exc).__name__)
+            raise HTTPException(status_code=502, detail="Could not delete knowledge document") from None
         return {"deleted": doc_id}
 
     @app.post("/api/knowledge/import", tags=["knowledge"])
@@ -502,27 +728,48 @@ def create_app() -> FastAPI:
           {"knowledge_bases": [{"name", "documents": [...]}]}     (WeKnora export)
         """
         service.auth.require_founder_or_session(x_founder_token)
+        from ..core.knowledge import KnowledgeError
         docs: List[Dict[str, Any]] = []
         if isinstance(payload.get("documents"), list):
             docs.extend(payload["documents"])
         for kb in payload.get("knowledge_bases") or []:
-            scope = (kb.get("name") or "shared").strip().lower().replace(" ", "_")
-            for doc in kb.get("documents") or []:
-                docs.append({**doc, "scope": doc.get("scope") or scope})
-        ingested = []
-        for doc in docs[:500]:
-            title = str(doc.get("title") or doc.get("name") or "Imported document")[:200]
-            text = str(doc.get("content") or doc.get("text") or doc.get("body") or "")
-            if not text.strip():
+            if not isinstance(kb, dict):
+                docs.append(kb)
                 continue
-            record = service.knowledge.add_document(
-                title=title, text=text, scope=str(doc.get("scope") or "shared"),
-                tags=[str(t) for t in (doc.get("tags") or [])],
-                allowed_agents=[str(a) for a in (doc.get("allowed_agents") or [])] or None,
-            )
-            ingested.append(record.doc_id)
-        return {"imported": len(ingested), "doc_ids": ingested,
-                "stats": service.knowledge.stats()}
+            scope = str(kb.get("name") or "shared").strip().lower().replace(" ", "_")
+            for doc in kb.get("documents") or []:
+                docs.append({**doc, "scope": doc.get("scope") or scope} if isinstance(doc, dict) else doc)
+        def ingest_all():
+            ingested = []
+            failures = []
+            for index, doc in enumerate(docs):
+                if not isinstance(doc, dict):
+                    failures.append({"index": index, "error": "Document must be an object"})
+                    continue
+                title = str(doc.get("title") or doc.get("name") or "Imported document")[:200]
+                text = str(doc.get("content") or doc.get("text") or doc.get("body") or "")
+                if not text.strip():
+                    failures.append({"index": index, "error": "Document has no text"})
+                    continue
+                scope = str(doc.get("scope") or "shared")
+                allowed = [str(a) for a in (doc.get("allowed_agents") or [])]
+                if scope.startswith("agent:"):
+                    allowed = [scope.split(":", 1)[1]]
+                try:
+                    record = service.knowledge.add_document(
+                        title=title, text=text, scope=scope,
+                        tags=[str(t) for t in (doc.get("tags") or [])],
+                        allowed_agents=allowed or None,
+                    )
+                    ingested.append(record.doc_id)
+                except KnowledgeError as exc:
+                    failures.append({"index": index, "error": str(exc)})
+                except Exception as exc:
+                    logger.warning("Knowledge import document failed (%s)", type(exc).__name__)
+                    failures.append({"index": index, "error": "Could not process document"})
+            return {"imported": len(ingested), "doc_ids": ingested, "failed": failures,
+                    "stats": service.knowledge.stats()}
+        return await asyncio.to_thread(ingest_all)
 
     @app.post("/api/knowledge/seed", tags=["knowledge"])
     async def knowledge_seed(x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
@@ -577,6 +824,38 @@ def create_app() -> FastAPI:
     async def openagents_status() -> Dict[str, Any]:
         return await bridge.status()
 
+    @app.get("/api/openagents/workspace/status", tags=["openagents"])
+    async def workspace_status() -> Dict[str, Any]:
+        from ..runtime.workspace_agents import configuration_error
+        task = getattr(app.state, "workspace_task", None)
+        agent_error = configuration_error(settings, service.db)
+        return {**(await workspace.status()), "mirror": app.state.workspace_mirror,
+                "poller_running": bool(task and not task.done()),
+                "mode": "project-mirror+experimental-agents" if settings.workspace_agents_enabled else "project-mirror",
+                "autonomous_workspace_agents": not bool(agent_error),
+                "agents_enabled": settings.workspace_agents_enabled, "agents_error": agent_error,
+                "running_agent_projects": list(service._workspace_runtimes)}
+
+    @app.post("/api/projects/{project_id}/workspace/sync", tags=["openagents"])
+    async def workspace_sync_project(project_id: str, x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+        service.auth.require_founder_or_session(x_founder_token)
+        try:
+            project = service.get_project(project_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Project not found") from exc
+        from ..runtime.workspace_agents import MODE
+        if project.metadata.get("execution_mode") == MODE:
+            raise HTTPException(status_code=409, detail="Workspace agent runs already use their own project thread")
+        try:
+            result = await workspace.sync_project(project)
+        except WorkspaceBridgeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        errors = app.state.workspace_mirror["project_errors"]
+        errors.pop(project_id, None)
+        app.state.workspace_mirror.update(last_error=next(iter(errors.values()), ""),
+                                          last_project_id=project_id, last_result=result)
+        return {"mode": "project-mirror", **result}
+
     @app.post("/api/openagents/sync", tags=["openagents"])
     async def openagents_sync(x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
         service.auth.require_founder_or_session(x_founder_token)
@@ -612,24 +891,20 @@ def create_app() -> FastAPI:
         await get_bus().publish("openagents.work", room_id=room.room_id, agent_id=sender,
                                 message=f"[{event}] {text[:160]}",
                                 payload={"channel": channel, "message_id": message.message_id})
-        # let the CEO (office director) respond to the room, like a real colleague would
-        response = None
-        agent = service.directory.try_get(sender)
-        if agent and agent.agent_id != "ceo" and agent.status.value == "active":
-            try:
-                response = await service.consult_in_room(agent.agent_id, room, text)
-            except Exception as exc:  # never fail the bridge
-                logger.warning("agent-work consult failed: %s", exc)
-        return {"ok": True, "message": message.model_dump(),
-                "reply": response.model_dump() if response else None}
+        # External reports are untrusted. Recording one must not implicitly
+        # trigger an unmetered company model call or a feedback loop.
+        return {"ok": True, "message": message.model_dump(), "reply": None}
 
     @app.post("/api/openagents/report", tags=["openagents"])
     async def openagents_report(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
         summary = str(payload.get("summary") or "")[:4000]
         if not summary:
             raise HTTPException(status_code=400, detail="summary is required")
-        await get_bus().publish(f"openagents.{payload.get('kind') or 'finding'}",
-                                agent_id=payload.get("agent_id") or "openagents",
+        kind = str(payload.get("kind") or "finding")
+        if kind not in {"finding", "blocker", "decision"}:
+            kind = "finding"
+        await get_bus().publish(f"openagents.{kind}",
+                                agent_id=str(payload.get("agent_id") or "openagents")[:100],
                                 message=summary[:300])
         return {"ok": True}
 
@@ -658,6 +933,13 @@ def create_app() -> FastAPI:
     @app.exception_handler(AccessDenied)
     async def access_denied_handler(request, exc):  # pragma: no cover - framework hook
         return JSONResponse(status_code=403, content={"detail": str(exc)})
+
+    @app.exception_handler(ProjectExecutionError)
+    async def execution_error_handler(request, exc):
+        return JSONResponse(status_code=502, content={"detail": str(exc)})
+
+    from .controls import control_router
+    app.router.routes.extend(control_router(service, settings).routes)
 
     # --------------------------------------------------------------------- UI
     if UI_DIR.exists():

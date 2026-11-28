@@ -83,11 +83,14 @@ class Skill(BaseModel):
 
 
 class ModelConfig(BaseModel):
+    """Per-agent model settings. ``api_key_ref`` points into the credential vault."""
+
     provider: str = "inherit"
     model: str = "inherit"
     base_url: Optional[str] = None
-    temperature: Optional[float] = None
-    max_tokens: Optional[int] = None
+    temperature: Optional[float] = Field(default=None, ge=0, le=2)
+    max_tokens: Optional[int] = Field(default=None, ge=1, le=131072)
+    api_key_ref: Optional[str] = None       # credential id, never the secret itself
 
 
 class AgentMetrics(BaseModel):
@@ -99,6 +102,7 @@ class AgentMetrics(BaseModel):
     approvals: int = 0
     knowledge_hits: int = 0
     score: float = 0.0
+    goal_score: float = 0.0
 
 
 class AgentProfile(BaseModel):
@@ -123,6 +127,8 @@ class AgentProfile(BaseModel):
     reports_to: Optional[str] = None
     status: AgentStatus = AgentStatus.ACTIVE
     model: ModelConfig = Field(default_factory=ModelConfig)
+    creativity: float = Field(default=0.5, ge=0.0, le=1.0)
+    goals: List[Dict[str, Any]] = Field(default_factory=list)
     version: int = 1
     learned_notes: List[str] = Field(default_factory=list)
     skills: List[Skill] = Field(default_factory=list)
@@ -141,10 +147,39 @@ class AgentProfile(BaseModel):
                 f"Mission: {self.mission}",
                 f"Persona: {self.persona}",
                 self.instruction.strip(),
+                _creativity_line(self.creativity),
+                _goals_line(self.goals),
                 ("Lessons you learned while working in this company:\n" + notes) if notes else "",
             ]
             if part
         )
+
+
+def _creativity_line(creativity: float) -> str:
+    c = max(0.0, min(1.0, float(creativity or 0.0)))
+    if c < 0.25:
+        return ("Working style: conservative. Use established, low-risk options; do not invent "
+                "frameworks the team has not agreed on.")
+    if c < 0.55:
+        return "Working style: balanced. Propose one credible alternative to the obvious answer."
+    if c < 0.8:
+        return ("Working style: inventive. Offer non-obvious options and say what would have to be "
+                "true for them to work.")
+    return ("Working style: highly exploratory. Challenge the framing itself, propose at least one "
+            "unconventional option, and mark it clearly as a bet.")
+
+
+def _goals_line(goals: List[Dict[str, Any]]) -> str:
+    if not goals:
+        return ""
+    lines = []
+    for goal in goals:
+        name = goal.get("name") or goal.get("metric") or "goal"
+        target = goal.get("target", "")
+        weight = goal.get("weight", 1)
+        lines.append(f"- {name}" + (f" (target: {target})" if target != "" else "") + f" [weight {weight}]")
+    return ("Your work is graded against these goals - answer so they can be measured:\n"
+            + "\n".join(lines))
 
 
 class CompanyProfile(BaseModel):
@@ -182,6 +217,8 @@ class Project(BaseModel):
     stop_reason: str = ""
     evolved_agents: List[str] = Field(default_factory=list)
     metadata: Dict[str, Any] = Field(default_factory=dict)
+    workflow: List[Dict[str, Any]] = Field(default_factory=list)   # CEO-built, ordered steps
+    goals: List[Dict[str, Any]] = Field(default_factory=list)      # success criteria
     created_at: int = Field(default_factory=now_ts)
     updated_at: int = Field(default_factory=now_ts)
 
@@ -294,8 +331,12 @@ class UsageRecord(BaseModel):
     kind: str = ""
     tokens_in: int = 0
     tokens_out: int = 0
-    cost_usd: float = 0.0
+    cost_usd: Optional[float] = None  # null means unknown, not free
     latency_ms: int = 0
+    estimated: bool = False
+    # An interrupted/failed call may have unknown billable usage even when its
+    # recorded token fields are zero; old rows without this field are unknown.
+    status: str = "completed"  # completed | error | cancelled
     created_at: int = Field(default_factory=now_ts)
 
 
@@ -321,3 +362,35 @@ class FounderRequest(BaseModel):
     constraints: List[str] = Field(default_factory=list)
     team: List[str] = Field(default_factory=list)
     run: bool = True
+
+
+class Evaluation(BaseModel):
+    """A model review of an artifact against explicit, weighted criteria."""
+
+    evaluation_id: str = Field(default_factory=lambda: new_id("eval"))
+    project_id: str
+    agent_id: str
+    artifact_id: str
+    reviewer: str
+    scores: List[Dict[str, Any]] = Field(default_factory=list)
+    overall: Optional[float] = None
+    verdict: str = "request_changes"  # effective system gate, not necessarily the model's raw verdict
+    model_verdict: str = ""  # normalized QA model decision; empty on historical records
+    gate_reasons: List[str] = Field(default_factory=list)  # validation, not an independent review
+    feedback: str = ""
+    provider: str = ""
+    simulated: bool = False
+    created_at: int = Field(default_factory=now_ts)
+
+
+class AppConnection(BaseModel):
+    """A founder-configured, read-only HTTP data source for selected agents."""
+
+    app_id: str = Field(default_factory=lambda: new_id("app"))
+    name: str
+    url: str
+    description: str = ""
+    allowed_agents: List[str] = Field(default_factory=list)
+    enabled: bool = True
+    credential_ref: Optional[str] = None
+    created_at: int = Field(default_factory=now_ts)

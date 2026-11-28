@@ -1,117 +1,66 @@
-# API reference
+# Company API
 
-Base URL `http://localhost:8088`. JSON in/out. Sensitive mutations accept `X-Founder-Token`.
-Interactive docs: `/docs` (OpenAPI).
+Base URL `http://localhost:8088`; interactive OpenAPI documentation at `/docs`. With default authentication enabled, all `/api/*` company data reads, streams and mutations require `X-Founder-Token`, except public `/api/health`, `/api/config` and `/api/auth/session`. The session POST still requires the founder token and issues an expiring HMAC-signed founder session accepted in the same header. A separately configured restricted token can only POST to legacy untrusted event sinks. This is not a multi-user RBAC API.
 
-## Auth
+## System and organization
 
-| Method | Path | Notes |
+| Method | Path | Purpose |
 |---|---|---|
-| POST | `/api/auth/session` | `{hours}` + founder token → signed, expiring session token |
-| GET | `/api/auth/session` | validates a token: `{valid, session}` |
+| GET | `/api/health`, `/api/config`, `/api/dashboard`, `/api/company`, `/api/organization` | Status and organization |
+| PATCH | `/api/company` | Company name, mission, default model, policy |
+| POST | `/api/company/propose` | Ask CEO model for a draft organization/workflow; does not hire |
+| POST | `/api/company/apply-proposal` | Founder explicitly applies selected roles |
+| GET/POST | `/api/agents` | List/create profiles |
+| GET/PATCH/DELETE | `/api/agents/{id}` | Inspect/update/retire an agent |
+| PATCH | `/api/agents/{id}/settings` | Model, credential, creativity, instruction, goals |
+| POST | `/api/agents/{id}/pause`, `/resume`, `/rollback/{evolution_id}` | Lifecycle |
+| GET | `/api/agents/{id}/yaml`, `/evolution` | Profile export and history |
 
-Any founder-gated endpoint accepts either the static token (`COMPANY_FOUNDER_TOKEN`) or a session
-token issued here; sessions are HMAC-signed and stateless.
+## Projects
 
-## System
-
-| Method | Path | Notes |
+| Method | Path | Purpose |
 |---|---|---|
-| GET | `/api/health` | status, provider, counts |
-| GET | `/api/config` | provider, budgets, evolution flag, OpenAgents config |
-| GET | `/api/dashboard` | counts, usage, projects, agents, tasks, decisions, approvals, events, intents |
-| GET | `/api/company` | org summary (founder, departments, reporting lines) |
-| PATCH | `/api/company` | name, mission, default_model, policies |
-| GET | `/api/stream` | **SSE** live events (`?project_id=` to filter) |
+| POST | `/api/projects` | `{goal, name?, constraints?, goals?, team?, execution_mode?, run?}`; mode `local` or `workspace_agents_preview` |
+| GET | `/api/projects`, `/api/projects/{id}`, `/api/projects/{id}/report` | List/report, including QA and usage |
+| POST | `/api/projects/{id}/run?background=true`, `/cancel` | Start or cancel; preview runs require a new draft |
+| GET/POST | `/api/projects/{id}/messages` | Transcript / authenticated founder message |
+| POST | `/api/projects/{id}/ask` | Ask a team member; preview routing is subject to live-run limits |
+| GET | `/api/projects/{id}/artifacts/{artifact_id}` | Artifact |
+| GET | `/api/decisions`, `/api/approvals`, `/api/evaluations`, `/api/events`, `/api/evolution` | Decision, approval, review and audit records |
+| POST | `/api/approvals/{id}/decision` | Founder approves/rejects a request |
+| GET | `/api/stream?project_id=` | In-process SSE with header authentication |
 
-## Agents
+## Models, knowledge and integrations
 
-| Method | Path |
-|---|---|
-| GET | `/api/agents?include_retired=false` |
-| POST | `/api/agents` |
-| GET | `/api/agents/{id}` (profile + intents + evolution + recent messages + knowledge) |
-| PATCH | `/api/agents/{id}` |
-| PATCH | `/api/agents/{id}/settings` | swap model/temperature/max tokens/system prompt for one agent |
-| POST | `/api/agents/{id}/pause` · `/resume` |
-| DELETE | `/api/agents/{id}?hard=false` |
-| GET | `/api/agents/{id}/yaml` |
-| GET | `/api/agents/{id}/evolution` |
-| POST | `/api/agents/{id}/rollback/{evolution_id}` |
-| POST | `/api/agents/reset-roster` |
-
-## Projects and workspace
-
-| Method | Path | Notes |
+| Method | Path | Purpose |
 |---|---|---|
-| GET | `/api/projects` | list |
-| POST | `/api/projects` | `{goal, name?, constraints?, team?, run=true}` → creates + starts |
-| GET | `/api/projects/{id}` | full report (tasks, decisions, artifacts, events, usage, conflicts) |
-| POST | `/api/projects/{id}/run?background=true` | (re)start a run |
-| POST | `/api/projects/{id}/cancel` | cancel a running project |
-| GET | `/api/projects/{id}/messages?limit=300` | transcript |
-| POST | `/api/projects/{id}/messages` | founder message `{text, mentions?}` |
-| POST | `/api/projects/{id}/ask` | `{agent_id, question}` → that agent answers in the room |
-| GET | `/api/projects/{id}/report` | report JSON |
-| GET | `/api/projects/{id}/artifacts/{artifact_id}` | artifact content |
+| GET/PUT | `/api/model/shared` | Shared model and encrypted key |
+| POST | `/api/model/test` | Real connection check; `simulated` marks mock |
+| GET | `/api/usage/agents` | Per-agent tokens and known-cost subtotal |
+| GET/POST | `/api/knowledge`, `/api/knowledge/text`, `/upload`, `/search`, `/import`, `/seed` | Ingest and retrieve; see [knowledge](knowledge.md) |
+| DELETE | `/api/knowledge/{id}` | Delete a knowledge record |
+| GET/POST | `/api/integrations` | Founder-configured, read-only HTTP sources; SSRF-capable |
+| POST/DELETE | `/api/integrations/{id}/test`, `/api/integrations/{id}` | Check/remove integration |
+| GET | `/api/openagents/workspace/status`, `/api/openagents/status`, `/api/openagents/bundle` | Workspace, legacy SDK network and bundle |
+| POST | `/api/projects/{id}/workspace/sync` | Mirror a local project, not a preview-agent run |
+| POST | `/api/admin/backup` | WAL-safe SQLite snapshot; not a full system backup |
 
-## Knowledge
-
-| Method | Path |
-|---|---|
-| GET | `/api/knowledge?scope=` |
-| POST | `/api/knowledge/text` `{title, text, scope, tags?, allowed_agents?}` |
-| POST | `/api/knowledge/upload` (multipart: `file`, `scope`, `title?`) |
-| GET | `/api/knowledge/search?q=&scope=&agent_id=&top_k=` |
-| DELETE | `/api/knowledge/{doc_id}` |
-| POST | `/api/knowledge/seed` |
-| POST | `/api/knowledge/import` | import a WeKnora / RAGFlow / plain JSON export (`{documents:[...]}` or `{knowledge_bases:[...]}`) |
-
-## Decisions, approvals, evolution, events
-
-| Method | Path |
-|---|---|
-| GET | `/api/decisions?project_id=` |
-| GET | `/api/approvals?status=pending` |
-| POST | `/api/approvals/{id}/decision` `{approve, note}` |
-| GET | `/api/evolution?agent_id=` |
-| GET | `/api/events?project_id=&limit=` | includes `agent.handoff` (peer requests) |
-
-## OpenAgents bridge
-
-| Method | Path | Notes |
-|---|---|---|
-| GET | `/api/openagents/status` | reachability + network info |
-| POST | `/api/openagents/sync` | push company state to the network |
-| GET | `/api/openagents/bundle` | generated `network.yaml`, agent files, mod files |
-| POST | `/api/openagents/events` | receive a mirrored channel message |
-| POST | `/api/openagents/report` | receive a finding from an OpenAgents agent |
-| POST | `/api/openagents/agent-work` | an agent reports work → recorded + room reply |
-| POST | `/api/consult` | ad-hoc question to any agent (no project) |
-
-## Admin
-
-| Method | Path | Notes |
-|---|---|---|
-| POST | `/api/admin/backup` | copy the sqlite database |
-
-## Examples
+## Example
 
 ```bash
-# create and run a project, then read the transcript
-curl -s -X POST localhost:8088/api/projects -H 'content-type: application/json' \
-  -d '{"goal":"Design a new online business"}' | jq -r '.project.project_id' > /tmp/pid
-sleep 20
-curl -s localhost:8088/api/projects/$(cat /tmp/pid)/messages | jq -r '.messages[] | "\(.sender_id)\t\(.intent)\t\(.text[0:90])"'
-
-# live feed in a terminal
-curl -N localhost:8088/api/stream
-
-# ask finance a direct question inside the project
-curl -s -X POST localhost:8088/api/projects/$(cat /tmp/pid)/ask -H 'content-type: application/json' \
-  -d '{"agent_id":"financial_analyst","question":"Quote the break-even in units."}' | jq -r '.message.text'
+curl -fsS -X POST http://localhost:8088/api/projects \
+  -H "X-Founder-Token: $COMPANY_FOUNDER_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"goal":"Design a small online service","execution_mode":"workspace_agents_preview","run":true}'
+# Copy the returned project_id locally; then:
+curl -fsS http://localhost:8088/api/projects/PROJECT_ID/messages \
+  -H "X-Founder-Token: $COMPANY_FOUNDER_TOKEN"
+curl -N http://localhost:8088/api/stream -H "X-Founder-Token: $COMPANY_FOUNDER_TOKEN"
 ```
 
-## Error format
+Workspace preview requires the separate patched Workspace and configuration in [openagents-integration.md](openagents-integration.md). New evaluations expose normalized `model_verdict`, effective gate `verdict`, and `gate_reasons` (validation reasons, not a second QA review); older records may lack these fields. In either mode QA is supplied at most 6,000 deliverable characters; if the artifact is longer, the gate requests changes rather than approving an unseen remainder. Revision and summary prompts can use labelled excerpts.
 
-`4xx`/`5xx` return `{"detail": "…"}`. `403` means the founder token is required or wrong.
+Model messages may include `metadata.output_truncated` (`true`, `false`, or `null` for unknown), based on recognized provider stop reasons. In Workspace mode this also detects the 8,000-character message cap, and `output_truncation_sources` identifies known limits. Local messages expose `raw_response_record_truncated` when their recorded raw response exceeds 16,000 characters; a cut-off QA record cannot pass the gate. A known truncated deliverable or review fails the gate; a known truncated CEO summary prevents completion. Providers may omit or misreport stop reasons.
+
+Workspace projects record `revision_exact_text_changed` when there is a second version: a textual difference does not establish a meaningful revision, and identical versions are explicitly flagged.
+
+Project usage aggregates all **recorded** attempts; `records` is limited to the latest 200 and `records_truncated` marks pagination. `unknown_cost_calls` and `incomplete_calls` are warnings, not zero-cost claims: interruptions and old records can have unknown billable usage, and unrecorded calls cannot be ruled out. See [models](models.md). API errors use `{"detail":"…"}`. A quality gate passing or a `completed` status is not proof that the full real-agent acceptance scenario occurred.

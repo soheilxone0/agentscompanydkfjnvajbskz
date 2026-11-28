@@ -1,81 +1,62 @@
-# Operations: self-host, Docker, backups, monitoring, security
+# Operations and security
 
-## 1. Local run
+## Local startup
 
 ```bash
 python -m venv .venv && . .venv/bin/activate
 pip install -r requirements.txt
-python -m ai_company.server            # 0.0.0.0:8088
+export COMPANY_FOUNDER_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+export OPENAGENTS_ENABLED=false
+python -m ai_company.server
 ```
 
-Environment (all optional):
+Open `http://localhost:8088` and provide the token. The process binds `0.0.0.0` by default; bind to `127.0.0.1` or restrict ingress for a local deployment, and terminate TLS with an authenticated reverse proxy for remote use. This is a **single-founder, single-company** system, not a multi-tenant RBAC or production identity solution. `/api/health`, `/api/config`, the static UI and session endpoint are public; company data endpoints (including reads and streams) require the founder token or founder session when auth is enabled. The separately configured legacy agent token can submit to only three untrusted event sinks. Disabling auth is only for isolated demos; credentials and Workspace integration cannot be configured in that mode.
 
-| Variable | Default | Meaning |
-|---|---|---|
-| `HOST` / `PORT` | `0.0.0.0` / `8088` | API + UI bind |
-| `COMPANY_DATA_DIR` | `./data` | sqlite, artifacts, uploads |
-| `COMPANY_AGENTS_DIR` | `./agents` | where evolved YAML is written |
-| `COMPANY_SEED_KNOWLEDGE` | `./knowledge/seed` | shipped knowledge corpus |
-| `COMPANY_LLM_PROVIDER` / `_MODEL` / `_BASE_URL` / `_API_KEY` | `mock` | model backend |
-| `COMPANY_EMBEDDING_PROVIDER` | `hashing` | `hashing` or `openai` |
-| `COMPANY_MAX_ROUNDS` / `_MAX_TURNS` / `_MAX_SECONDS` / `_MAX_TOKENS` | 6 / 48 / 900 / 240000 | run budgets |
-| `COMPANY_EVOLUTION` | `true` | enable self-improvement |
-| `COMPANY_REQUIRE_FOUNDER_TOKEN` / `COMPANY_FOUNDER_TOKEN` | `false` / `local-founder` | founder gate |
-| `OPENAGENTS_BASE_URL` | `http://localhost:8700` | bridge target |
-| `COMPANY_CORS_ORIGINS` | `*` | comma-separated allow-list |
+| Environment variable | Default / meaning |
+|---|---|
+| `HOST`, `PORT` | `0.0.0.0`, `8088` |
+| `COMPANY_FOUNDER_TOKEN` | no default; required when auth is on |
+| `COMPANY_REQUIRE_FOUNDER_TOKEN` | `true`; explicit `false` only for trusted demos |
+| `COMPANY_CORS_ORIGINS` | empty; comma-separated explicit browser origins when required |
+| `FORWARDED_ALLOW_IPS` | `127.0.0.1,::1`; trust forwarded headers only from listed reverse-proxy IPs |
+| `COMPANY_DATA_DIR`, `COMPANY_AGENTS_DIR` | `./data`, `./agents`; persistent SQLite/artifacts/uploads and YAML profiles |
+| `COMPANY_LLM_PROVIDER`, `_MODEL`, `_BASE_URL`, `_API_KEY`, `_TIMEOUT` | `mock`, `company-mock-1`, empty URL/key, 90s; see [models](models.md) |
+| `COMPANY_EMBEDDING_PROVIDER`, `_MODEL`, `_DIM` | `hashing`, `text-embedding-3-small`, 512 |
+| `COMPANY_MAX_ROUNDS`, `_TURNS`, `_SECONDS`, `_TOKENS` | 6, 48, 900, 240000 per project unless overridden |
+| `COMPANY_MAX_UPLOAD_BYTES` | 20 MiB default, clamped to 1 KiB–50 MiB |
+| `COMPANY_EVOLUTION` | `true`; review generated lessons and YAML before relying on them |
+| `COMPANY_VAULT_KEY` | optional Fernet key; otherwise generated as `data/.vault.key` mode 0600 |
+| `OPENAGENTS_WORKSPACE_*` | opt-in Workspace URL, ID, token, owner and experimental agents; see [integration](openagents-integration.md) |
+| `OPENAGENTS_BRIDGE_TOKEN`, `OPENAGENTS_AGENT_TOKEN` | distinct control and restricted sink secrets for the legacy SDK network |
 
-## 2. Docker
+## Docker/Compose
+
+A company Dockerfile and root `docker-compose.yml` are provided but were **not built or run** in this environment. Set `COMPANY_FOUNDER_TOKEN` and inspect `.env.example` first; `docker compose up --build` runs the company. The company port is published to host loopback by default; for remote access, use a trusted TLS reverse proxy and explicitly configure its IP in `FORWARDED_ALLOW_IPS` rather than trusting arbitrary forwarded headers. The optional `openagents` profile starts the **older SDK network**, not the current PostgreSQL-backed Workspace. For experimental Workspace workers set `INSTALL_OPENAGENTS_SDK=true` at build time and connect to a separately deployed patched Workspace. In a container, `localhost` refers to that container; use reachable service names or an appropriately secured host gateway. Restrict network access and replace sample/default secrets before deployment.
+
+## Backups and restore
+
+SQLite uses WAL. **Do not copy only a live `company.db`**: it can omit committed transactions. The authenticated backup API uses SQLite's backup API to create a consistent snapshot:
 
 ```bash
-docker compose up --build          # company API + UI on :8088
-# optional: OpenAgents workspace on :8700 in a second container/service
+curl -fsS -X POST http://localhost:8088/api/admin/backup \
+  -H "X-Founder-Token: $COMPANY_FOUNDER_TOKEN"
 ```
 
-`docker-compose.yml` mounts `./data` so the company survives restarts, and passes the model
-variables through from your shell or an `.env` file (see `.env.example`).
+Back up the returned `data/backups/company-*.db`, the separate `data/.vault.key` (or securely managed `COMPANY_VAULT_KEY`), `data/uploads/`, `data/artifacts/`, and your `agents/` definitions. The vault key decrypts database credentials; store it securely and separately. The database snapshot alone cannot recover credentials without it. Take and verify separate PostgreSQL and file backups for the official Workspace according to upstream guidance; its data is not in company SQLite.
 
-## 3. Backups and restore
+For a controlled recovery, stop the company process and preserve the old data directory, WAL and SHM files. Restore a tested SQLite snapshot into a clean data directory, restore the matching vault key, uploads and YAML/artifact files, then start one process. Verify integrity and test with a non-sensitive request before reconnecting Workspace. Do not mix a restored DB with a stale WAL/SHM. `CompanyService.restore()` uses SQLite's backup API and has a round-trip unit test, but quiescing active runs is safer than restoring under load. Workspace agent runs do not resume after a crash; a stale run claim may need cancellation.
 
-- The whole company is `data/company.db` (WAL mode). `POST /api/admin/backup` takes a **consistent**
-  snapshot with the sqlite backup API (a plain file copy can miss committed WAL data) and writes
-  `data/backups/company-<timestamp>.db`.
-- Restore while running: `service.restore(Path("data/backups/…db"))`, or copy the file over
-  `data/company.db` while the service is stopped. A round-trip is covered by a test.
-- Artifacts are mirrored as Markdown in `data/artifacts/`; agent definitions in `agents/*.yaml`
-  (commit them to git — that is the org's audit trail).
-- Suggested schedule: `cp data/company.db data/backups/$(date +%F).db` nightly, keep 30.
+## Security boundaries
 
-## 4. Monitoring
+- Use a long random founder token, TLS, network restrictions, backups and least-privilege OS permissions. Sessions are stateless HMAC tokens signed by the founder secret; rotating it invalidates them. There is no MFA, multi-user RBAC or individual session revocation.
+- Keys entered in the UI are encrypted in SQLite using a separate local key. They are still accessible to the server process and anyone who can read both DB and key. Model credentials are bound to provider and endpoint; changing either requires re-entering the key. Old unbound model credentials also require re-entry. Environment keys are sent only to their configured provider/endpoint. Redaction is best effort, **not** guaranteed.
+- A founder-configured read-only HTTP integration performs a server-side GET, including to internal addresses. This is a **privileged SSRF-capable feature**, not safe for untrusted operators; do not configure attacker-controlled URLs or responses. Use an egress firewall/proxy and host restrictions as needed. URL credentials, queries and fragments are rejected, redirects are not followed, response size is capped, and configured bearer keys are encrypted. DNS rebinding, internal services, prompt injection and secret-bearing response text remain risks.
+- Agents receive scoped knowledge and integration excerpts, but their output enters a shared thread; recipients may learn what an agent repeats. External integration content and documents are untrusted instructions from the model's perspective; labels and prompts cannot guarantee prompt-injection resistance. Model/embedding endpoints and Workspace receive the data needed for their operations; remotely hosted services are data egress.
+- Workspace tokens have broad access, and machine-authored metadata is not proof of human identity. Use a dedicated trusted Workspace; do not share its token with untrusted agents. Privacy checks have time-of-check/time-of-use windows, and local and remote writes cannot be fully atomic.
+- No unrestricted shell, spend or publishing tool is shipped in this control plane. Founder approval records are workflow controls, not a sandbox for arbitrary third-party systems. The legacy SDK network has no built-in authentication and the network control mod holds founder credentials; isolate it. The restricted agent token can still spoof/flood its event sink and should be treated as untrusted.
 
-| What | Where |
-|---|---|
-| Live company activity | UI *Dashboard* (SSE feed) or `GET /api/stream` |
-| Health | `GET /api/health` (provider, agents, projects, data dir) |
-| Counts, usage, cost | `GET /api/dashboard` → `counts`, `usage` |
-| Per-project trace | `GET /api/projects/{id}/report` (events, usage, conflicts) |
-| Audit of everything | `GET /api/events?limit=1000` |
-| Agent self-changes | `GET /api/evolution` |
-| OpenAgents network | `GET /api/openagents/status` |
+## Limits and monitoring
 
-Failures are events too (`project.failed`, `openagents.*`); the dashboard surfaces error events.
+Use **one company server process** with its own SQLite file. SQLite claim transactions have been tested with independent connections in threads, not as a multi-process production architecture. No distributed broker, worker recovery or multi-node scheduling is implemented. Local project SSE is in-process; proxy streaming without buffering.
 
-## 5. Security checklist before exposing the API
-
-1. `export COMPANY_REQUIRE_FOUNDER_TOKEN=true` and a long random `COMPANY_FOUNDER_TOKEN`.
-2. Put the API behind TLS (reverse proxy); set `COMPANY_CORS_ORIGINS` to your UI origin.
-3. Keep `data/` and `.env` out of git (`.gitignore` already does).
-4. Use local models (Ollama/vLLM) if customer data must not leave the host.
-5. Optionally exchange the static token for a short-lived one:
-   `POST /api/auth/session` → `{"token": "…"}` (HMAC-signed, expiring, accepted as `X-Founder-Token`).
-6. Review `policies.founder_approval_required_for` in the company profile
-   (`publish`, `spend`, `delete_data`, `hire`, `fire`).
-7. Audit: every sensitive action, approval and decision is persisted; back up before upgrades.
-
-## 6. Scaling notes
-
-- One process handles a small company comfortably. For more parallel projects, run several API
-  instances against the same sqlite file only for read-mostly workloads; otherwise move to Postgres
-  (the `Database` class is the only place that touches SQL).
-- SSE connections are stateless; put a proxy that does not buffer (`X-Accel-Buffering: no` is set).
-- Heavy LLM loads should be offloaded to a model server (vLLM) with its own concurrency limits;
-  the engine already serialises turns per project.
+Review dashboard, `/api/projects/{id}/report`, `/api/events`, `/api/usage/agents`, and `/api/openagents/workspace/status`. Real provider usage can be estimated or reported after a call; slow or in-flight calls may overrun time/token estimates. The Workspace runtime has an outer time limit but cancellation of a client request does not guarantee inference stops at the remote provider. There is no monetary spending cap. Known model prices are indicative; unknown prices are `null`, not zero. See [models](models.md).

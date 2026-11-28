@@ -83,8 +83,17 @@ def test_ui_is_served(client):
 
 def test_openagents_bundle_is_runnable_config(client):
     bundle = client.get("/api/openagents/bundle").json()
-    assert "network:" in bundle["network_yaml"]
+    import yaml
+
+    network = yaml.safe_load(bundle["network_yaml"])["network"]
     assert bundle["agent_files"], "no agent definitions generated"
+    http_port = next(t["config"]["port"] for t in network["transports"] if t["type"] == "http")
+    assert network["recommended_transport"] == "grpc"
+    for definition in bundle["agent_files"].values():
+        worker = yaml.safe_load(definition)
+        # The SDK first discovers the network over HTTP, then connects over gRPC.
+        assert worker["connection"]["port"] == http_port
+        assert any(mod["name"] == "company_bridge" for mod in worker["mods"])
     mod = bundle["mod_files"]
     assert "mod.py" in mod and "adapter.py" in mod
     assert "class NetworkMod" in mod["mod.py"]
@@ -108,8 +117,9 @@ def test_approval_gate(client):
 
 def test_founder_mention_wakes_the_agent(client, company):
     """Autonomous participation: an @mention triggers a real turn from that agent."""
-    project = client.post("/api/projects", json={"goal": "Test founder mentions"}).json()["project"]
-    client.post(f"/api/projects/{project['project_id']}/run", params={"background": "false"})
+    project = client.post("/api/projects", json={"goal": "Test founder mentions", "run": False}).json()["project"]
+    run = client.post(f"/api/projects/{project['project_id']}/run", params={"background": "false"})
+    assert run.status_code == 200
     before = len(client.get(f"/api/projects/{project['project_id']}/messages?limit=500").json()["messages"])
 
     response = client.post(
@@ -122,6 +132,7 @@ def test_founder_mention_wakes_the_agent(client, company):
     assert len(messages) > before
     assert messages[-1]["sender_id"] == "financial_analyst"
     assert messages[-1]["sender_kind"] == "agent"
+    assert messages[-1]["reply_to"] == response.json()["message"]["message_id"]
     assert company["directory"].get("financial_analyst").metrics.turns > 0
 
 

@@ -4,9 +4,9 @@
 * Chunks, embeds and stores vectors in sqlite (no vector DB service required).
 * Two embedding backends: deterministic offline hashing (default) and any
   OpenAI-compatible ``/embeddings`` endpoint.
-* Retrieval is scope-aware: an agent only sees documents whose scope it owns
-  plus the company-wide ``shared`` scope, so project data stays isolated.
-* Answers always carry citations (doc_id, title, chunk) for verification.
+* Retrieval applies agent, shared and project scope checks; this is not an
+  end-to-end confidentiality guarantee for generated messages or remote models.
+* Retrieval results carry citations (doc_id, title, chunk) for verification.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ import json
 import logging
 import math
 import re
+import zipfile
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -120,9 +121,32 @@ class OpenAIEmbedder:
 
 
 def build_embedder(settings: Settings):
-    if (settings.embedding_provider or "").lower() in {"openai", "openai-compatible"} and settings.llm_api_key:
-        return OpenAIEmbedder(settings.embedding_model, settings.llm_base_url, settings.llm_api_key)
-    return HashingEmbedder(settings.embedding_dim)
+    provider = (settings.embedding_provider or "").lower()
+    if provider == "hashing":
+        return HashingEmbedder(settings.embedding_dim)
+    if provider not in {"openai", "openai-compatible"}:
+        raise KnowledgeError("Unsupported embedding provider")
+    # An explicitly configured embedding service must not silently fall back
+    # to a different service (or to hashing). Reuse an environment model key
+    # only when the endpoint is exactly the same and its protocol is compatible.
+    from .llm import model_credential_audience, validate_base_url
+    llm_provider = settings.llm_provider.lower()
+    compatible = llm_provider not in {"mock", "offline", "deterministic", "anthropic", "claude"}
+    url = settings.embedding_base_url or (settings.llm_base_url if compatible else "")
+    if not url and provider == "openai" and llm_provider == "openai":
+        url = "https://api.openai.com/v1"
+    if not url:
+        raise KnowledgeError("Set COMPANY_EMBEDDING_BASE_URL for the embedding provider")
+    validate_base_url(url)
+    key = settings.embedding_api_key
+    llm_target = model_credential_audience(llm_provider, settings.llm_base_url)
+    # Compare the URL with the model's effective target without claiming the
+    # embedding provider name is the same model provider label.
+    embedding_target = model_credential_audience(llm_provider, url)
+    env_routable = bool(settings.llm_base_url) or llm_provider in {"openai", "ollama", "local"}
+    if not key and compatible and env_routable and embedding_target == llm_target:
+        key = settings.llm_api_key
+    return OpenAIEmbedder(settings.embedding_model, url, key)
 
 
 # ------------------------------------------------------------------- extraction
@@ -133,17 +157,36 @@ def _extract_text(path: Path, raw: bytes) -> str:
             from pypdf import PdfReader
 
             reader = PdfReader(io.BytesIO(raw))
-            return "\n".join((page.extract_text() or "") for page in reader.pages)
-        except Exception as exc:
-            raise KnowledgeError(f"Could not parse PDF {path.name}: {exc}") from exc
+            if len(reader.pages) > 200:
+                raise KnowledgeError("PDF exceeds 200 pages")
+            pages, size = [], 0
+            for page in reader.pages:
+                text = page.extract_text() or ""
+                size += len(text)
+                if size > 2_000_000:
+                    raise KnowledgeError("Extracted document exceeds 2 million characters")
+                pages.append(text)
+            return "\n".join(pages)
+        except KnowledgeError:
+            raise
+        except Exception:
+            # Parser errors can include file contents or private filesystem paths.
+            raise KnowledgeError("Could not parse PDF") from None
     if suffix in {".docx", ".doc"}:
         try:
             import docx
 
+            # DOCX is a ZIP: reject extreme expansion before the parser loads it.
+            with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+                entries = archive.infolist()
+                if len(entries) > 2000 or sum(entry.file_size for entry in entries) > 50 * 1024 * 1024:
+                    raise KnowledgeError("DOCX expanded size exceeds the limit")
             document = docx.Document(io.BytesIO(raw))
             return "\n".join(p.text for p in document.paragraphs)
-        except Exception as exc:
-            raise KnowledgeError(f"Could not parse DOCX {path.name}: {exc}") from exc
+        except KnowledgeError:
+            raise
+        except Exception:
+            raise KnowledgeError("Could not parse DOCX") from None
     if suffix in SUPPORTED_TEXT_EXT:
         return raw.decode("utf-8", errors="replace")
     # last resort: decode as text, reject obvious binaries
@@ -198,7 +241,9 @@ class KnowledgeBase:
     ) -> KnowledgeDoc:
         if not text or not text.strip():
             raise KnowledgeError(f"Document '{title}' has no extractable text")
-        doc_id = "doc_" + hashlib.sha1(f"{scope}:{title}:{text[:200]}".encode()).hexdigest()[:12]
+        if len(text) > 2_000_000:
+            raise KnowledgeError("Document exceeds 2 million characters")
+        doc_id = "doc_" + hashlib.sha256(f"{scope}:{title}:{text}".encode()).hexdigest()[:20]
         chunks = chunk_text(text)
         doc = KnowledgeDoc(
             doc_id=doc_id, title=title, scope=scope, source=source, kind=kind, size=len(text),
@@ -236,7 +281,7 @@ class KnowledgeBase:
             try:
                 docs.append(self.add_file(path, scope=scope))
             except KnowledgeError as exc:
-                logger.warning("Skipping %s: %s", path, exc)
+                logger.warning("Skipping knowledge document (%s)", type(exc).__name__)
         return docs
 
     def seed_from_repo(self) -> int:
@@ -271,10 +316,12 @@ class KnowledgeBase:
         return dict(sorted(out.items()))
 
     def stats(self) -> Dict[str, Any]:
+        counts = self.db.query("SELECT scope, COUNT(*) AS n FROM knowledge_docs GROUP BY scope")
+        chunks = self.db.query("SELECT COUNT(*) AS n FROM knowledge_chunks")
         return {
-            "documents": len(self.list_docs()),
-            "chunks": len(self.db.list_chunks()),
-            "scopes": self.scopes(),
+            "documents": sum(int(row["n"]) for row in counts),
+            "chunks": int(chunks[0]["n"]),
+            "scopes": {row["scope"]: int(row["n"]) for row in counts},
             "embedder": getattr(self.embedder, "name", "unknown"),
         }
 
@@ -286,21 +333,30 @@ class KnowledgeBase:
         agent_id: Optional[str] = None,
         top_k: int = 5,
         min_score: float = 0.05,
+        project_id: Optional[str] = None,
     ) -> List[Citation]:
         if not query.strip():
             return []
-        if scopes:
-            search_scopes = list(scopes)
-        elif agent_id:
-            # an agent's own scopes + shared
-            agent = get_db().get_agent(agent_id) or {}
-            search_scopes = list(agent.get("knowledge_scopes") or []) + ["shared"]
+        if agent_id:
+            # Reserved private namespaces are never granted merely by putting
+            # their names in an agent's global scopes. Project documents are
+            # available only to members of that exact persisted project.
+            agent = self.db.get_agent(agent_id)
+            if not agent:
+                return []
+            allowed = {s for s in (agent.get("knowledge_scopes") or [])
+                       if isinstance(s, str) and not s.startswith(("agent:", "project:"))}
+            allowed.update({"shared", f"agent:{agent_id}"})
+            project = self.db.get_project(project_id) if project_id else None
+            project_scope = f"project:{project_id}" if project and agent_id in (project.get("team") or []) else None
+            if project_scope:
+                allowed.add(project_scope)
+            requested = set(scopes or allowed) | {"shared", f"agent:{agent_id}"}
+            if project_scope:
+                requested.add(project_scope)
+            search_scopes = sorted(allowed & requested)
         else:
-            # admin / founder search without a scope sees the whole company
-            search_scopes = [d.scope for d in self.list_docs()] or ["shared"]
-        if agent_id and "shared" not in search_scopes:
-            search_scopes.append("shared")
-        search_scopes = sorted(set(search_scopes))
+            search_scopes = sorted(set(scopes or [d.scope for d in self.list_docs()] or ["shared"]))
         rows = self.db.list_chunks(search_scopes)
         docs = {d.doc_id: d for d in self.list_docs()}
         if not rows:
@@ -346,8 +402,9 @@ class KnowledgeBase:
         return citations
 
     def answer_context(self, query: str, scopes: Optional[List[str]] = None,
-                       agent_id: Optional[str] = None, top_k: int = 4) -> Dict[str, Any]:
-        citations = self.search(query, scopes=scopes, agent_id=agent_id, top_k=top_k)
+                       agent_id: Optional[str] = None, top_k: int = 4,
+                       project_id: Optional[str] = None) -> Dict[str, Any]:
+        citations = self.search(query, scopes=scopes, agent_id=agent_id, top_k=top_k, project_id=project_id)
         if not citations:
             return {"text": "", "citations": []}
         text = "\n\n".join(

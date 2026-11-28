@@ -5,11 +5,11 @@ time**. That is `ai_company/org/evolution.py`.
 
 ## 1. When it runs
 
-After every project closes (quality gate passed, decisions settled, or budget exhausted), each
-participant reflects on **its own behaviour in that project** — not on general knowledge.
-
-Skipped if the agent produced fewer than `COMPANY_EVOLUTION_MIN_MESSAGES` messages (default 2), so a
-silent attendee does not "learn" from nothing.
+The local collaboration engine can run a reflection after a project closes, when
+`COMPANY_EVOLUTION=true` and budget remains. Eligible participants reflect on the project, and
+agents with fewer than `COMPANY_EVOLUTION_MIN_MESSAGES` messages (default 2) are skipped. Failures
+and exhausted budgets can prevent reflection. The experimental Workspace-agent runtime does not
+currently run this local evolution cycle.
 
 ## 2. What it looks at (evidence, not vibes)
 
@@ -21,9 +21,9 @@ silent attendee does not "learn" from nothing.
 | the actual messages it wrote | room transcript |
 | whether it revised after being criticised | revision counter |
 
-From these, `score_agent()` computes an explainable 0–10 quality score
+From these, `score_agent()` computes a heuristic 0–10 activity score
 (rewards critique, revision, evidence use, questions, warnings, participation in contested
-decisions; penalises monologue).
+decisions; penalises monologue). These counts do not establish truth or actual improvement.
 
 ## 3. What it changes (bounded)
 
@@ -33,10 +33,11 @@ decisions; penalises monologue).
 3. **Prompt patch** — one sentence appended to the agent's *own* instruction under
    `Learned refinements:` (max 6 lines). The seed instruction and the safety rules are never
    rewritten; patches mentioning founder-approval bypasses are rejected.
-4. **Version bump** — `version += 1`, and the agent is written back to `agents/<id>.yaml`, so the
-   repository's git history is the history of the organisation.
-5. **Immutable record** — an `EvolutionRecord` stores from/to version, reason, lessons, skill
-   changes, prompt patch, metrics before/after, project id and status.
+4. **Version bump** — `version += 1`, and the agent is written to the configured agent YAML
+   directory where possible. Review generated content before sharing or committing it.
+5. **Record** — an `EvolutionRecord` stores from/to version, reason, lessons, skill
+   changes, prompt patch, metrics before/after, project id and status. SQLite is mutable; this
+   record is not a tamper-proof audit log.
 
 ## 4. Rollback
 
@@ -57,10 +58,10 @@ export COMPANY_EVOLUTION=false
 
 ## 6. What it cannot do (honest)
 
-- It does not fine-tune weights. The "model" does not change; the *agent definition* does
-  (instructions, lessons, skills, model choice).
+- It does not fine-tune weights or autonomously change the model. The *agent definition* changes
+  (instructions, lessons, skills); model choice remains founder-configured.
 - It does not edit code or its own tools. Tool use is bounded by the definition and the engine.
-- Bad lessons are possible; that is why every change is versioned, visible in the UI
-  (*Evolution* tab) and reversible with one call.
+- Bad lessons are possible. Changes are versioned and available through the evolution API;
+  the agent settings dialog shows a change count, not a full history/rollback UI.
 - With `COMPANY_LLM_PROVIDER=mock` the reflections come from the deterministic engine (useful for
   tests); with a real model the lessons reflect the actual transcript.

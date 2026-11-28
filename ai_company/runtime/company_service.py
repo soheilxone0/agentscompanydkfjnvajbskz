@@ -16,19 +16,20 @@ import json
 import logging
 import shutil
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field
 
 from ..core.bus import get_bus
-from ..core.collaboration import BudgetState, CollaborationEngine, GuardrailError, get_engine
+from ..core.collaboration import BudgetState, CollaborationEngine, GuardrailError, ModelRunError, get_engine
 from ..core.config import Settings, get_settings
 from ..core.db import Database, get_db
 from ..core.knowledge import get_knowledge
 from ..core.security import AccessDenied, AgentGuard, FounderAuth
 from ..models import (
-    AgentProfile, ApprovalRequest, Decision, DecisionStatus, Message, ModelConfig, Project,
+    AgentProfile, AgentStatus, ApprovalRequest, Decision, DecisionStatus, Message, ModelConfig, Project,
     ProjectStatus, Room, Stance, Task, TaskStatus, now_ts,
 )
 from ..org.directory import AgentDirectory, DirectoryError, get_directory
@@ -41,6 +42,30 @@ class RunHandle(BaseModel):
     project_id: str
     status: str = "scheduled"
     started_at: int = Field(default_factory=now_ts)
+
+
+class ProjectRunningError(RuntimeError):
+    """A project already has an in-process execution."""
+
+
+class ProjectConfigurationError(ValueError):
+    """An explicitly safe configuration or lifecycle conflict for a new run."""
+
+
+class ProjectExecutionError(RuntimeError):
+    """A sanitized execution failure that may be returned to the founder."""
+
+
+def _public_execution_error(exc: Exception) -> str:
+    # Only our own explicitly sanitized errors may cross the API/history
+    # boundary. Arbitrary adapter, filesystem or provider exception text may
+    # contain credentials, private paths, or untrusted response bodies.
+    from ..core.vault import VaultError
+    from .workspace_agents import WorkspaceAgentsError
+    from .workspace_bridge import WorkspaceBridgeError
+    if isinstance(exc, (GuardrailError, ModelRunError, VaultError, WorkspaceAgentsError, WorkspaceBridgeError)):
+        return str(exc)[:300]
+    return f"Unexpected execution error ({type(exc).__name__})"
 
 
 class CompanyService:
@@ -61,19 +86,34 @@ class CompanyService:
         self.guard = AgentGuard(self.settings)
         self.evolution = self.engine.evolution
         self._runs: Dict[str, asyncio.Task] = {}
+        self._workspace_runtimes: Dict[str, Any] = {}
         self._cancelled: set[str] = set()
 
     # ================================================================= projects
     def create_project(self, *, goal: str, name: Optional[str] = None,
                        constraints: Optional[List[str]] = None,
-                       team: Optional[List[str]] = None) -> Project:
+                       team: Optional[List[str]] = None,
+                       goals: Optional[List[Any]] = None,
+                       execution_mode: str = "local") -> Project:
         if not goal or not goal.strip():
             raise ValueError("goal is required")
+        from ..core.evaluation import normalize_goals
+        from .workspace_agents import MODE
+        if execution_mode not in {"local", MODE}:
+            raise ValueError("Unsupported project execution mode")
+        selected = list(dict.fromkeys(team or []))
+        if execution_mode == MODE and len(selected) > 16:
+            raise ValueError("Experimental Workspace runs support at most 16 specialists")
+        for agent_id in selected:
+            agent = self.directory.try_get(agent_id)
+            if not agent or agent.is_ceo or agent.status != AgentStatus.ACTIVE:
+                raise ValueError(f"Team member '{agent_id}' is not an active specialist")
         project = Project(
             name=(name or "").strip(),
             goal=goal.strip(),
             constraints=constraints or [],
-            team=team or [],
+            team=selected, goals=normalize_goals(goals or []),
+            metadata={"execution_mode": execution_mode},
             budget={
                 "max_rounds": self.settings.max_rounds,
                 "max_turns": self.settings.max_turns,
@@ -94,11 +134,9 @@ class CompanyService:
         return Project(**row)
 
     def cancel_project(self, project_id: str) -> Project:
-        project = self.get_project(project_id)
-        project.status = ProjectStatus.CANCELLED
-        project.stop_reason = "cancelled by founder"
-        project.updated_at = now_ts()
-        self.db.save_project(project)
+        # Change the project and its durable Workspace claim in one transaction;
+        # do not overwrite a newer budget checkpoint with a stale Python object.
+        project = Project(**self.db.cancel_project(project_id, now_ts()))
         self._cancelled.add(project_id)
         task = self._runs.get(project_id)
         if task and not task.done():
@@ -115,42 +153,107 @@ class CompanyService:
             max_tokens=int(budget.get("max_tokens") or self.settings.max_tokens_budget),
         )
 
+    def _claim_workspace_run(self, project: Project) -> Optional[str]:
+        from .workspace_agents import MODE, configuration_error
+        if project.metadata.get("execution_mode") != MODE:
+            return None
+        error = configuration_error(self.settings, self.db)
+        if error:
+            raise ProjectConfigurationError(error)
+        if project.status != ProjectStatus.DRAFT:
+            raise ProjectConfigurationError("Create a new project for each experimental Workspace run")
+        run_id = uuid.uuid4().hex
+        cursor = self.db.execute(
+            "INSERT INTO workspace_agent_runs(project_id,run_id,state,started_at,finished_at) "
+            "SELECT ?,?,'running',?,NULL WHERE EXISTS "
+            "(SELECT 1 FROM projects WHERE project_id=? AND status='draft') "
+            "ON CONFLICT(project_id) DO UPDATE SET run_id=excluded.run_id,state='running',started_at=excluded.started_at,finished_at=NULL "
+            "WHERE workspace_agent_runs.state != 'running'", (project.project_id, run_id, now_ts(), project.project_id))
+        if cursor.rowcount != 1:
+            latest = self.db.get_project(project.project_id)
+            if not latest or latest.get("status") != ProjectStatus.DRAFT.value:
+                raise ProjectConfigurationError("Create a new project for each experimental Workspace run")
+            raise ProjectRunningError("Workspace run already claimed; cancel an interrupted run before starting another")
+        return run_id
+
+    def _finish_workspace_claim(self, project_id: str, run_id: Optional[str], state: str) -> None:
+        if run_id:
+            self.db.execute("UPDATE workspace_agent_runs SET state=?, finished_at=? "
+                            "WHERE project_id=? AND run_id=? AND state='running'",
+                            (state, now_ts(), project_id, run_id))
+
     async def run_project_async(self, project: Project, request_text: Optional[str] = None,
-                                plan: Optional[Dict[str, Any]] = None) -> Project:
+                                plan: Optional[Dict[str, Any]] = None,
+                                workspace_run_id: Optional[str] = None) -> Project:
+        from .workspace_agents import MODE, WorkspaceAgentRun
         budget = self.budget_for(project)
         request_text = request_text or project.goal
+        if project.metadata.get("execution_mode") == MODE and workspace_run_id is None:
+            workspace_run_id = self._claim_workspace_run(project)
+        claim_state = "failed"
         try:
-            return await self.engine.run_project(project, request_text, plan=plan, budget=budget)
+            if workspace_run_id:
+                runtime = WorkspaceAgentRun(self, project, budget, workspace_run_id)
+                self._workspace_runtimes[project.project_id] = runtime
+                try:
+                    result = await asyncio.wait_for(runtime.run(request_text, supplied_plan=plan), timeout=budget.max_seconds)
+                except asyncio.TimeoutError as exc:
+                    budget.stop_reason = f"time budget exhausted ({budget.max_seconds}s)"
+                    raise GuardrailError(budget.stop_reason) from exc
+            else:
+                result = await self.engine.run_project(project, request_text, plan=plan, budget=budget)
+            claim_state = "completed" if result.status == ProjectStatus.COMPLETED else "failed"
+            return result
         except asyncio.CancelledError:
-            project.status = ProjectStatus.CANCELLED
-            project.stop_reason = "cancelled"
-            project.usage = budget.snapshot()
-            project.updated_at = now_ts()
-            self.db.save_project(project)
+            claim_state = "cancelled"
+            current = self.get_project(project.project_id)
+            if current.status != ProjectStatus.CANCELLED:
+                self.db.cancel_project(project.project_id, now_ts(), reason="cancelled")
             raise
+        except Exception as exc:
+            failed = self.get_project(project.project_id)
+            if failed.status == ProjectStatus.CANCELLED:
+                claim_state = "cancelled"
+                raise asyncio.CancelledError from exc
+            failed.status = ProjectStatus.FAILED
+            public_error = _public_execution_error(exc)
+            failed.stop_reason = f"error: {public_error}"[:300]
+            failed.usage = budget.snapshot()
+            failed.updated_at = now_ts()
+            if workspace_run_id:
+                if not self.db.save_claimed_project(failed, workspace_run_id):
+                    if self.get_project(project.project_id).status == ProjectStatus.CANCELLED:
+                        claim_state = "cancelled"
+                        raise asyncio.CancelledError from exc
+                    raise ProjectExecutionError("Workspace run claim was lost; failure could not be saved") from None
+            else:
+                self.db.save_project(failed)
+            await get_bus().publish("project.failed", project_id=project.project_id,
+                                    message=failed.stop_reason)
+            raise ProjectExecutionError(public_error) from None
+        finally:
+            self._workspace_runtimes.pop(project.project_id, None)
+            self._finish_workspace_claim(project.project_id, workspace_run_id, claim_state)
 
     def start_project(self, project_id: str, request_text: Optional[str] = None) -> RunHandle:
         """Launch a project run in the background (non-blocking for the UI)."""
         project = self.get_project(project_id)
-        if project.status in {ProjectStatus.RUNNING, ProjectStatus.PLANNING}:
+        if self.is_running(project_id) or project.status in {ProjectStatus.RUNNING, ProjectStatus.PLANNING}:
             return RunHandle(project_id=project_id, status="already_running")
+        workspace_run_id = self._claim_workspace_run(project)
         self._cancelled.discard(project_id)
 
         async def _runner():
             try:
-                await self.run_project_async(project, request_text)
+                await self.run_project_async(project, request_text, workspace_run_id=workspace_run_id)
             except asyncio.CancelledError:
                 logger.info("Project %s cancelled", project_id)
                 raise
-            except Exception as exc:  # pragma: no cover - surfaced to the UI
-                logger.exception("Project %s failed: %s", project_id, exc)
-                failed = self.get_project(project_id)
-                failed.status = ProjectStatus.FAILED
-                failed.stop_reason = f"error: {exc}"[:300]
-                self.db.save_project(failed)
-                await get_bus().publish("project.failed", project_id=project_id,
-                                        message=f"Project failed: {exc}"[:300])
+            except Exception as exc:  # already recorded by run_project_async
+                logger.error("Project %s failed (%s)", project_id, type(exc).__name__)
             finally:
+                # Also releases a claim if cancellation happened before the run began.
+                self._finish_workspace_claim(project_id, workspace_run_id, "cancelled")
                 self._runs.pop(project_id, None)
 
         task = asyncio.create_task(_runner())
@@ -159,7 +262,18 @@ class CompanyService:
 
     async def run_project_blocking(self, project_id: str, request_text: Optional[str] = None) -> Project:
         project = self.get_project(project_id)
-        return await self.run_project_async(project, request_text)
+        if self.is_running(project_id) or project.status in {ProjectStatus.RUNNING, ProjectStatus.PLANNING}:
+            raise ProjectRunningError("Project is already running")
+        workspace_run_id = self._claim_workspace_run(project)
+        task = asyncio.current_task()
+        if task:
+            self._runs[project_id] = task
+        try:
+            return await self.run_project_async(project, request_text, workspace_run_id=workspace_run_id)
+        finally:
+            self._finish_workspace_claim(project_id, workspace_run_id, "cancelled")
+            if self._runs.get(project_id) is task:
+                self._runs.pop(project_id, None)
 
     def is_running(self, project_id: str) -> bool:
         task = self._runs.get(project_id)
@@ -169,9 +283,24 @@ class CompanyService:
         return [pid for pid, task in self._runs.items() if not task.done()]
 
     # ============================================================== discussion
+    async def _safe_turn(self, *args, **kwargs):
+        try:
+            return await self.engine.run_turn(*args, **kwargs)
+        except Exception as exc:
+            raise ProjectExecutionError(_public_execution_error(exc)) from None
+
     async def founder_message(self, project_id: str, text: str,
                               mentions: Optional[List[str]] = None) -> Message:
         project = self.get_project(project_id)
+        from .workspace_agents import MODE, WorkspaceAgentsError
+        if project.metadata.get("execution_mode") == MODE:
+            runtime = self._workspace_runtimes.get(project_id)
+            if not runtime:
+                raise ValueError("Workspace agents are not running; start a new project to continue")
+            try:
+                return await runtime.post_founder_message(text, mentions or [])
+            except WorkspaceAgentsError as exc:
+                raise ValueError(str(exc)) from exc
         if not project.room_id:
             room = Room(name=f"Room · {project.name}", kind="channel", project_id=project_id,
                         topic=project.goal, members=project.team + ["ceo"])
@@ -185,20 +314,27 @@ class CompanyService:
         if not targets:
             targets = [project.ceo_id or "ceo"]
         room = Room(**self.db.get_room(project.room_id))
-        budget = self.budget_for(project)
-        budget.turns = int((project.usage or {}).get("turns", 0))
+        # Each founder follow-up has a fresh, small budget; the finished project's
+        # budget must not make its room permanently unusable.
+        budget = BudgetState(max_rounds=1, max_turns=3, max_seconds=120, max_tokens=20000)
         for agent_id in targets[:3]:
             agent = self.directory.try_get(agent_id)
             if not agent or agent.status.value != "active":
+                notice = f"{agent_id} is unavailable or paused; no response was generated."
+                self.engine._system_message(room.room_id, notice, project_id=project_id)
+                await get_bus().publish("agent.unavailable", room_id=room.room_id, project_id=project_id, message=notice)
                 continue
             try:
                 await self.engine.run_turn(
                     agent, project, room, instructions=text,
                     round_no=int((project.usage or {}).get("rounds", 0)) + 1,
-                    budget=budget, purpose="turn",
+                    budget=budget, purpose="turn", reply_to=message.message_id, update_project=False,
                 )
-            except Exception as exc:  # a founder message must never 500
-                logger.warning("founder message turn failed for %s: %s", agent_id, exc)
+            except Exception as exc:
+                logger.warning("founder message turn failed for %s (%s)", agent_id, type(exc).__name__)
+                notice = f"{agent_id} could not respond: {_public_execution_error(exc)}"
+                self.engine._system_message(room.room_id, notice, project_id=project_id)
+                await get_bus().publish("agent.error", room_id=room.room_id, project_id=project_id, message=notice)
         return message
 
     def transcript(self, project_id: str, limit: int = 200) -> List[Message]:
@@ -210,17 +346,23 @@ class CompanyService:
     async def ask_agent(self, project_id: str, agent_id: str, question: str) -> Message:
         """Founder asks a specific agent a question inside the project room."""
         project = self.get_project(project_id)
+        from .workspace_agents import MODE
+        if project.metadata.get("execution_mode") == MODE:
+            raise ValueError("Use the project message endpoint with a mention for Workspace agent runs")
+        if agent_id not in project.team:
+            raise ValueError("Agent is not a member of this project")
         agent = self.directory.get(agent_id)
         if not project.room_id:
             raise ValueError("Project has no collaboration room yet")
         room = Room(**self.db.get_room(project.room_id))
-        await self.engine.post_human_message(room.room_id, f"@{agent_id} {question}", "founder", project_id)
-        budget = self.budget_for(project)
-        budget.turns = int((project.usage or {}).get("turns", 0))
-        outcome = await self.engine.run_turn(
+        question_message = await self.engine.post_human_message(room.room_id, f"@{agent_id} {question}", "founder", project_id)
+        # Each founder follow-up has a fresh, small budget; the finished project's
+        # budget must not make its room permanently unusable.
+        budget = BudgetState(max_rounds=1, max_turns=3, max_seconds=120, max_tokens=20000)
+        outcome = await self._safe_turn(
             agent, project, room, instructions=question,
             round_no=int((project.usage or {}).get("rounds", 0)) + 1, budget=budget,
-            purpose="turn",
+            purpose="turn", reply_to=question_message.message_id, update_project=False,
         )
         return outcome.message
 
@@ -239,8 +381,8 @@ class CompanyService:
     def record_external_message(self, room_id: str, sender: str, text: str) -> Message:
         from ..models import Message as MessageModel
 
-        message = MessageModel(room_id=room_id, sender_id=sender, sender_kind="agent",
-                               text=text, intent="interject", metadata={"source": "openagents"})
+        message = MessageModel(room_id=room_id, sender_id=sender, sender_kind="external",
+                               text=text, intent="interject", metadata={"source": "openagents", "untrusted": True})
         self.db.save_message(message)
         return message
 
@@ -252,7 +394,7 @@ class CompanyService:
         project = Project(project_id=project_id or f"room_{room.room_id}", name=room.name,
                           goal=(room.topic or question)[:400], team=[agent_id],
                           room_id=room.room_id)
-        outcome = await self.engine.run_turn(
+        outcome = await self._safe_turn(
             agent, project, room, instructions=question, round_no=1, budget=budget, purpose="turn",
         )
         return outcome.message
@@ -260,13 +402,20 @@ class CompanyService:
     async def consult(self, agent_id: str, question: str) -> Message:
         """A one-off question to one agent, no project required."""
         agent = self.directory.get(agent_id)
-        room = self.board_room("consultations")
+        # Use a separate kind and per-agent history: the untrusted legacy
+        # OpenAgents event sink can create lab channels, but cannot inject into
+        # these consultation rooms by guessing a channel name.
+        name = f"Consultation · {agent_id}"
+        row = next((r for r in self.db.list_rooms() if r.get("kind") == "dm" and r.get("name") == name), None)
+        room = Room(**row) if row else Room(name=name, kind="dm", members=[agent_id])
+        if not row:
+            self.db.save_room(room)
         budget = BudgetState(
             max_rounds=1, max_turns=2, max_seconds=120, max_tokens=20000,
         )
         project = Project(project_id=f"consult_{agent_id}", name="Consultation",
                           goal=question[:400], team=[agent_id], room_id=room.room_id)
-        outcome = await self.engine.run_turn(
+        outcome = await self._safe_turn(
             agent, project, room, instructions=question, round_no=1, budget=budget, purpose="turn",
         )
         return outcome.message
@@ -290,7 +439,7 @@ class CompanyService:
 
     def decide_approval(self, approval_id: str, *, approve: bool, note: str = "",
                         founder_token: Optional[str] = None) -> ApprovalRequest:
-        self.auth.require_founder(founder_token)
+        self.auth.require_founder_or_session(founder_token)
         row = self.db.get_approval(approval_id)
         if not row:
             raise KeyError(f"Unknown approval {approval_id}")
@@ -302,8 +451,19 @@ class CompanyService:
         self.db.save_approval(approval)
 
         project = self.get_project(approval.project_id)
-        if approve and project.status == ProjectStatus.AWAITING_APPROVAL:
-            project.status = ProjectStatus.COMPLETED
+        decision_id = approval.payload.get("decision_id")
+        decision_row = self.db.get_decision(decision_id) if decision_id else None
+        if decision_row:
+            decision = Decision(**decision_row)
+            decision.status = DecisionStatus.APPROVED if approve else DecisionStatus.REJECTED
+            decision.founder_decision = note
+            self.db.save_decision(decision)
+        if project.status == ProjectStatus.AWAITING_APPROVAL:
+            pending = [a for a in self.list_approvals("pending") if a.project_id == project.project_id]
+            approved_task = any(t.get("status") == TaskStatus.APPROVED.value for t in self.db.list_tasks(project.project_id))
+            rejected = any(a.project_id == project.project_id for a in self.list_approvals("rejected"))
+            if not pending:
+                project.status = ProjectStatus.COMPLETED if not rejected and approved_task else ProjectStatus.REVIEW
         project.updated_at = now_ts()
         self.db.save_project(project)
         return approval
@@ -321,7 +481,8 @@ class CompanyService:
             "intents": intents,
             "evolution": [h.model_dump() for h in history],
             "recent_messages": [m.model_dump() for m in recent],
-            "usage": self.db.list_usage(limit=50),
+            "usage": self.db.agent_usage_totals(agent_id).get(agent_id, {"tokens_in": 0, "tokens_out": 0, "cost_usd": 0, "calls": 0}),
+            "evaluations": self.db.list_evaluations(agent_id=agent_id),
             "knowledge": [d.model_dump() for d in self.knowledge.list_docs()
                           if d.scope in agent.knowledge_scopes][:50],
         }
@@ -363,6 +524,7 @@ class CompanyService:
                 "handoffs": len([e for e in self.db.list_events(limit=500) if e.get("type") == "agent.handoff"]),
             },
             "usage": usage,
+            "agent_usage": self.db.agent_usage_totals(),
             "projects": [p.model_dump() for p in projects[:12]],
             "agents": [
                 {
@@ -396,19 +558,17 @@ class CompanyService:
         decisions = [Decision(**row) for row in self.db.list_decisions(project_id)]
         artifacts = self.db.list_artifacts(project_id)
         usage = self.db.list_usage(project_id=project_id, limit=200)
+        usage_totals = self.db.usage_totals(project_id=project_id)
         return {
             "project": project.model_dump(),
             "tasks": [t.model_dump() for t in tasks],
             "decisions": [d.model_dump() for d in decisions],
             "artifacts": artifacts,
+            "evaluations": self.db.list_evaluations(project_id=project_id),
             "events": self.db.list_events(project_id, limit=200),
             "intents": self.engine.tracker.project_summary(project_id),
-            "usage": {
-                "records": usage,
-                "tokens_in": sum(u.get("tokens_in", 0) for u in usage),
-                "tokens_out": sum(u.get("tokens_out", 0) for u in usage),
-                "cost_usd": round(sum(u.get("cost_usd", 0.0) for u in usage), 6),
-            },
+            "usage": {"records": usage, **usage_totals,
+                      "records_truncated": usage_totals["calls"] > len(usage)},
             "evolution": [e.model_dump() for e in self.evolution.history()
                           if e.project_id == project_id],
             "conflicts": [

@@ -57,30 +57,49 @@ class Settings:
     llm_model: str = field(default_factory=lambda: _env_str("COMPANY_LLM_MODEL", "company-mock-1"))
     llm_base_url: str = field(default_factory=lambda: _env_str("COMPANY_LLM_BASE_URL", ""))
     llm_api_key: str = field(default_factory=lambda: _env_str("COMPANY_LLM_API_KEY", ""))
-    llm_temperature: float = field(default_factory=lambda: _env_float("COMPANY_LLM_TEMPERATURE", 0.6))
     llm_max_tokens: int = field(default_factory=lambda: _env_int("COMPANY_LLM_MAX_TOKENS", 900))
     llm_timeout: float = field(default_factory=lambda: _env_float("COMPANY_LLM_TIMEOUT", 90.0))
     embedding_provider: str = field(default_factory=lambda: _env_str("COMPANY_EMBEDDING_PROVIDER", "hashing"))
     embedding_model: str = field(
         default_factory=lambda: _env_str("COMPANY_EMBEDDING_MODEL", "text-embedding-3-small")
     )
+    embedding_base_url: str = field(default_factory=lambda: _env_str("COMPANY_EMBEDDING_BASE_URL", ""))
+    embedding_api_key: str = field(default_factory=lambda: _env_str("COMPANY_EMBEDDING_API_KEY", ""))
     embedding_dim: int = field(default_factory=lambda: _env_int("COMPANY_EMBEDDING_DIM", 512))
     max_rounds: int = field(default_factory=lambda: _env_int("COMPANY_MAX_ROUNDS", 6))
     max_turns: int = field(default_factory=lambda: _env_int("COMPANY_MAX_TURNS", 48))
     max_seconds: int = field(default_factory=lambda: _env_int("COMPANY_MAX_SECONDS", 900))
     max_tokens_budget: int = field(default_factory=lambda: _env_int("COMPANY_MAX_TOKENS", 240_000))
+    max_upload_bytes: int = field(default_factory=lambda: max(1024, min(50 * 1024 * 1024, _env_int("COMPANY_MAX_UPLOAD_BYTES", 20 * 1024 * 1024))))
     evolution_enabled: bool = field(default_factory=lambda: _env_bool("COMPANY_EVOLUTION", True))
     evolution_min_messages: int = field(default_factory=lambda: _env_int("COMPANY_EVOLUTION_MIN_MESSAGES", 2))
     max_learned_notes: int = field(default_factory=lambda: _env_int("COMPANY_MAX_NOTES", 24))
-    founder_token: str = field(default_factory=lambda: _env_str("COMPANY_FOUNDER_TOKEN", "local-founder"))
+    # Fail closed unless a founder explicitly opts out for an isolated demo.
+    # There is no default password: operators must provision their own secret.
+    founder_token: str = field(default_factory=lambda: _env_str("COMPANY_FOUNDER_TOKEN", ""))
     require_founder_token: bool = field(
-        default_factory=lambda: _env_bool("COMPANY_REQUIRE_FOUNDER_TOKEN", False)
+        default_factory=lambda: _env_bool("COMPANY_REQUIRE_FOUNDER_TOKEN", True)
     )
-    cors_origins: str = field(default_factory=lambda: _env_str("COMPANY_CORS_ORIGINS", "*"))
+    cors_origins: str = field(default_factory=lambda: _env_str("COMPANY_CORS_ORIGINS", ""))
     openagents_base_url: str = field(
         default_factory=lambda: _env_str("OPENAGENTS_BASE_URL", "http://localhost:8700")
     )
     openagents_enabled: bool = field(default_factory=lambda: _env_bool("OPENAGENTS_ENABLED", True))
+    openagents_mirror_messages: bool = field(default_factory=lambda: _env_bool("OPENAGENTS_MIRROR_MESSAGES", False))
+    # Shared separately with the network-side bridge; never include it in exported YAML.
+    openagents_bridge_token: str = field(default_factory=lambda: _env_str("OPENAGENTS_BRIDGE_TOKEN", ""))
+    # Restricted inbound event sink; SDK agents must never receive founder or control-plane tokens.
+    openagents_agent_token: str = field(default_factory=lambda: _env_str("OPENAGENTS_AGENT_TOKEN", ""))
+    # The current PostgreSQL-backed Workspace has a different API from the SDK network.
+    workspace_enabled: bool = field(default_factory=lambda: _env_bool("OPENAGENTS_WORKSPACE_ENABLED", False))
+    # Separate opt-in for experimental per-project SDK agents. The mirror
+    # alone never starts autonomous Workspace agents.
+    workspace_agents_enabled: bool = field(default_factory=lambda: _env_bool("OPENAGENTS_WORKSPACE_AGENTS_ENABLED", False))
+    workspace_url: str = field(default_factory=lambda: _env_str("OPENAGENTS_WORKSPACE_URL", ""))
+    workspace_id: str = field(default_factory=lambda: _env_str("OPENAGENTS_WORKSPACE_ID", ""))
+    workspace_token: str = field(default_factory=lambda: _env_str("OPENAGENTS_WORKSPACE_TOKEN", ""))
+    workspace_owner_email: str = field(default_factory=lambda: _env_str("OPENAGENTS_WORKSPACE_OWNER_EMAIL", ""))
+    workspace_poll_seconds: int = field(default_factory=lambda: max(2, min(120, _env_int("OPENAGENTS_WORKSPACE_POLL_SECONDS", 10))))
     api_base_url: str = field(default_factory=lambda: _env_str("COMPANY_API_URL", "http://localhost:8088"))
 
     @property

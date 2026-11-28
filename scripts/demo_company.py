@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Run the acceptance scenario from the brief and print what actually happened.
+"""Run the local collaboration engine and print its recorded output.
 
     python scripts/demo_company.py                 # default demo request
     python scripts/demo_company.py "Build a SaaS for dentists"
 
-Uses the configured model backend (default: offline deterministic mock, so it
-runs anywhere with no key). Prints the transcript, the critique/revision pairs,
-the decision stances, the QA verdict, the deliverable and the evolutions.
+The default model is a deterministic simulation. This local-mode demo is not a
+real-model/OpenAgents Workspace acceptance test. See workspace_real_pilot.py and
+docs/acceptance-report.md for the separate experimental Workspace runtime and
+its honestly reported results.
 """
 
 from __future__ import annotations

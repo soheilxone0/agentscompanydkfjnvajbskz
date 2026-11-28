@@ -1,0 +1,149 @@
+diff --git a/workspace/docker-compose.prod.yml b/workspace/docker-compose.prod.yml
+index 2435d74..62c7c0e 100644
+--- a/workspace/docker-compose.prod.yml
++++ b/workspace/docker-compose.prod.yml
+@@ -33,6 +33,7 @@ services:
+       context: ./frontend
+       args:
+         NEXT_PUBLIC_API_URL: ${API_URL:-https://workspace-endpoint.openagents.org}
++        NEXT_PUBLIC_COMPANY_UI_URL: ${NEXT_PUBLIC_COMPANY_UI_URL:-}
+     depends_on:
+       - backend
+ 
+diff --git a/workspace/docker-compose.yml b/workspace/docker-compose.yml
+index abde995..96139cc 100644
+--- a/workspace/docker-compose.yml
++++ b/workspace/docker-compose.yml
+@@ -38,6 +38,7 @@ services:
+       context: ./frontend
+       args:
+         NEXT_PUBLIC_API_URL: http://localhost:8000
++        NEXT_PUBLIC_COMPANY_UI_URL: ${NEXT_PUBLIC_COMPANY_UI_URL:-}
+     ports:
+       - "3000:3000"
+     depends_on:
+diff --git a/workspace/frontend/Dockerfile b/workspace/frontend/Dockerfile
+index 56e823c..a332683 100644
+--- a/workspace/frontend/Dockerfile
++++ b/workspace/frontend/Dockerfile
+@@ -13,6 +13,9 @@ ENV NEXT_PUBLIC_INLINE_LOGIN=${NEXT_PUBLIC_INLINE_LOGIN}
+ # The user guide the Help menu opens; blank means the public guide.
+ ARG NEXT_PUBLIC_DOCS_URL=
+ ENV NEXT_PUBLIC_DOCS_URL=${NEXT_PUBLIC_DOCS_URL}
++# Optional credential-free URL for the separate founder console navigation.
++ARG NEXT_PUBLIC_COMPANY_UI_URL=
++ENV NEXT_PUBLIC_COMPANY_UI_URL=${NEXT_PUBLIC_COMPANY_UI_URL}
+ 
+ # Install dependencies
+ COPY package.json package-lock.json ./
+diff --git a/workspace/frontend/app/layout.tsx b/workspace/frontend/app/layout.tsx
+index 25cc0a2..de4d29c 100644
+--- a/workspace/frontend/app/layout.tsx
++++ b/workspace/frontend/app/layout.tsx
+@@ -1,5 +1,4 @@
+ import type { Metadata, Viewport } from 'next';
+-import { Inter } from 'next/font/google';
+ import { ThemeProvider } from 'next-themes';
+ import { Toaster } from '@/components/ui/sonner';
+ import { OpenAgentsAuthProvider } from '@/lib/openagents-auth-context';
+@@ -9,8 +8,6 @@ import { MaintenanceBanner } from '@/components/maintenance/maintenance-banner';
+ import { getServerTranslations, resolveLocale } from '@/lib/i18n/server';
+ import '@/styles/globals.css';
+ 
+-const inter = Inter({ subsets: ['latin'] });
+-
+ export async function generateMetadata(): Promise<Metadata> {
+   const { t } = await getServerTranslations();
+   return {
+@@ -59,7 +56,7 @@ export default async function RootLayout({
+           that buries real warnings. Scoped to this element — children still
+           report normally. */}
+       <body
+-        className={`${inter.className} bg-zinc-100 dark:bg-zinc-900`}
++        className="font-sans bg-zinc-100 dark:bg-zinc-900"
+         suppressHydrationWarning
+       >
+         <ThemeProvider attribute="class" defaultTheme="system" enableSystem disableTransitionOnChange>
+diff --git a/workspace/frontend/components/layout/nav-rail.tsx b/workspace/frontend/components/layout/nav-rail.tsx
+index 5914715..9dd9e79 100644
+--- a/workspace/frontend/components/layout/nav-rail.tsx
++++ b/workspace/frontend/components/layout/nav-rail.tsx
+@@ -4,7 +4,7 @@ import { ConnectAgentButton } from './connect-agent-button';
+ import * as React from 'react';
+ import Image from 'next/image';
+ import {
+-BookOpen,Bot,CircleDot,CalendarClock,FileText,Globe,
++BookOpen,Bot,Building2,CircleDot,CalendarClock,FileText,Globe,
+ Inbox,Mail,MessageSquare,Sparkles,Waypoints
+ } from 'lucide-react';
+ import {
+@@ -25,6 +25,7 @@ import { UnreadBadge } from '@/components/ui/unread-badge';
+ import { WithTooltip } from '@/components/ui/with-tooltip';
+  // v1.1 M1
+ import { cn } from '@/lib/utils';
++import { companyConsoleUrl } from '@/lib/company-link';
+ import { useWorkspace } from '@/lib/workspace-context';
+ import { unreadIssueCounts } from '@/lib/signals';
+ import { useT } from '@/lib/i18n';
+@@ -109,6 +110,8 @@ export function NavRail() {
+   const isConnectActive = !welcome && (onboarding || viewMode === 'connect');
+   const connectLabel = hasConnectedAgents ? t('nav.manageAgents') : t('nav.connectAgent');
+   const workspaceLabel = workspace?.name || t('nav.workspaceFallback');
++  // Build-time opt-in; this is navigation only and does not share auth tokens.
++  const companyUrl = companyConsoleUrl(process.env.NEXT_PUBLIC_COMPANY_UI_URL);
+ 
+   const showLabels = isRailExpanded;
+   // Expanded, Inbox is the envelope beside Manage Agents (shadcn dashboard-01's
+@@ -232,6 +235,16 @@ export function NavRail() {
+                   </SidebarMenuButton>
+                 </SidebarMenuItem>
+               )}
++              {companyUrl && (
++                <SidebarMenuItem>
++                  <SidebarMenuButton asChild className={cn(!showLabels && 'justify-center!')}
++                    tooltip={{ children: 'AI Company', hidden: showLabels }}>
++                    <a href={companyUrl} target="_blank" rel="noopener noreferrer" aria-label="AI Company" data-testid="company-console-link">
++                      <Building2 />{showLabels && <span>AI Company</span>}
++                    </a>
++                  </SidebarMenuButton>
++                </SidebarMenuItem>
++              )}
+               {navItems.filter((item) => item.mode !== 'agents' || workspace?.settings?.services_enabled === true).map((item) => (
+                 <SidebarMenuItem key={item.mode} data-tour={`view-${item.mode}`}>
+                   <SidebarMenuButton
+diff --git a/workspace/frontend/lib/company-link.test.ts b/workspace/frontend/lib/company-link.test.ts
+new file mode 100644
+index 0000000..47822c7
+--- /dev/null
++++ b/workspace/frontend/lib/company-link.test.ts
+@@ -0,0 +1,12 @@
++import { expect, it } from 'vitest';
++import { companyConsoleUrl } from './company-link';
++
++it('shows only a credential-free HTTP(S) founder console address', () => {
++  expect(companyConsoleUrl('https://company.example.test/')).toBe('https://company.example.test/');
++  expect(companyConsoleUrl(undefined)).toBeNull();
++  expect(companyConsoleUrl('/relative')).toBeNull();
++  expect(companyConsoleUrl('javascript:alert(1)')).toBeNull();
++  expect(companyConsoleUrl('https://user:pass@company.example.test/')).toBeNull();
++  expect(companyConsoleUrl('https://company.example.test/?token=secret')).toBeNull();
++  expect(companyConsoleUrl('https://company.example.test/#token')).toBeNull();
++});
+diff --git a/workspace/frontend/lib/company-link.ts b/workspace/frontend/lib/company-link.ts
+new file mode 100644
+index 0000000..33424a9
+--- /dev/null
++++ b/workspace/frontend/lib/company-link.ts
+@@ -0,0 +1,12 @@
++// A deployment may expose the separate founder console from the official UI.
++// Never carry credentials, query strings or fragments in this navigation link.
++export function companyConsoleUrl(value: string | undefined): string | null {
++  if (!value) return null;
++  try {
++    const url = new URL(value);
++    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) return null;
++    return url.href;
++  } catch {
++    return null;
++  }
++}

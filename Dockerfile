@@ -7,7 +7,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 COPY requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt
+ARG INSTALL_OPENAGENTS_SDK=false
+RUN pip install --no-cache-dir -r requirements.txt \
+    && if [ "$INSTALL_OPENAGENTS_SDK" = "true" ]; then \
+         pip install --no-cache-dir 'openagents[sdk]==0.9.3.post20' 'mcp>=1.15,<2'; \
+       fi
 
 COPY ai_company ./ai_company
 COPY knowledge ./knowledge

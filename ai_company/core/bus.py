@@ -47,8 +47,8 @@ class EventBus:
                 from .db import get_db
 
                 get_db().save_event(event)
-            except Exception as exc:  # pragma: no cover - persistence must never break the flow
-                logger.warning("Failed to persist event %s: %s", event.type, exc)
+            except Exception as exc:  # persistence must never break the flow
+                logger.warning("Failed to persist event %s (%s)", event.type, exc.__class__.__name__)
         async with self._lock:
             self._history.append(event)
             if len(self._history) > 500:
@@ -62,8 +62,8 @@ class EventBus:
         for subscriber in list(self._subscribers):
             try:
                 await subscriber(event)
-            except Exception as exc:  # pragma: no cover
-                logger.warning("Event subscriber failed: %s", exc)
+            except Exception as exc:
+                logger.warning("Event subscriber failed (%s)", exc.__class__.__name__)
         return event
 
     # --------------------------------------------------------------- subscribe
