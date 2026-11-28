@@ -25,12 +25,11 @@ python -m ai_company.server
 Per-agent override (a coder model for the developer, a small model for the PM):
 
 ```bash
-curl -X PATCH localhost:8088/api/agents/developer -H 'content-type: application/json' \
-  -d '{"model":{"provider":"openai-compatible","model":"qwen2.5-coder:14b",
-       "base_url":"http://localhost:11434/v1","temperature":0.2}}'
-curl -X PATCH localhost:8088/api/agents/project_manager -H 'content-type: application/json' \
-  -d '{"model":{"provider":"openai-compatible","model":"llama3.2:3b",
-       "base_url":"http://localhost:11434/v1"}}'
+curl -X PATCH localhost:8088/api/agents/developer/settings -H 'content-type: application/json' \
+  -d '{"provider":"openai-compatible","model":"qwen2.5-coder:14b",
+       "base_url":"http://localhost:11434/v1","temperature":0.2}'
+curl -X PATCH localhost:8088/api/agents/project_manager/settings -H 'content-type: application/json' \
+  -d '{"provider":"openai-compatible","model":"llama3.2:3b","base_url":"http://localhost:11434/v1"}'
 ```
 
 ## 3. vLLM

@@ -234,6 +234,31 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"agent": agent.model_dump()}
 
+    @app.patch("/api/agents/{agent_id}/settings", tags=["agents"])
+    async def patch_agent_model(agent_id: str, payload: Dict[str, Any] = Body(...),
+                                x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+        """Change an agent's model, temperature, max tokens and system prompt at runtime.
+
+        Changing the model never touches ``instruction`` unless explicitly provided, so
+        evolution history stays intact.
+        """
+        service.auth.require_founder_or_session(x_founder_token)
+        patch: Dict[str, Any] = {}
+        if "model" in payload or {"provider", "model", "base_url"} & set(payload):
+            merge_keys = {"provider", "model", "base_url", "temperature", "max_tokens"}
+            patch["model"] = {k: payload[k] for k in merge_keys if k in payload}
+        if payload.get("instruction"):
+            patch["instruction"] = str(payload["instruction"])
+        if payload.get("persona"):
+            patch["persona"] = str(payload["persona"])
+        if not patch:
+            raise HTTPException(status_code=400, detail="nothing to update")
+        try:
+            agent = service.directory.update(agent_id, patch)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"agent": agent.model_dump()}
+
     @app.post("/api/agents/{agent_id}/pause", tags=["agents"])
     async def pause_agent(agent_id: str, x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
         service.auth.require_founder_or_session(x_founder_token)

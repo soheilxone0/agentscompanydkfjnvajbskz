@@ -81,10 +81,14 @@ get_directory().import_yaml(Path("agents/growth_hacker.yaml"), overwrite=False)
 
 ```bash
 # CEO on a strong hosted model, the rest on a local one
-curl -X PATCH localhost:8088/api/agents/ceo -H 'content-type: application/json' \
-  -d '{"model":{"provider":"openai","model":"gpt-4o","temperature":0.3}}'
-curl -X PATCH localhost:8088/api/agents/developer -H 'content-type: application/json' \
-  -d '{"model":{"provider":"openai-compatible","model":"qwen2.5-coder:14b","base_url":"http://localhost:11434/v1"}}'
+curl -X PATCH localhost:8088/api/agents/ceo/settings -H 'content-type: application/json' \
+  -d '{"provider":"openai","model":"gpt-4o","temperature":0.3}'
+curl -X PATCH localhost:8088/api/agents/developer/settings -H 'content-type: application/json' \
+  -d '{"provider":"openai-compatible","model":"qwen2.5-coder:14b",
+       "base_url":"http://localhost:11434/v1","max_tokens":800}'
+# or the nested form on the generic endpoint
+curl -X PATCH localhost:8088/api/agents/researcher -H 'content-type: application/json' \
+  -d '{"model":{"provider":"openai-compatible","model":"llama3.1:8b"}}'
 ```
 
 ## 5. How an agent's prompt is assembled

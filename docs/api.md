@@ -32,6 +32,7 @@ token issued here; sessions are HMAC-signed and stateless.
 | POST | `/api/agents` |
 | GET | `/api/agents/{id}` (profile + intents + evolution + recent messages + knowledge) |
 | PATCH | `/api/agents/{id}` |
+| PATCH | `/api/agents/{id}/settings` | swap model/temperature/max tokens/system prompt for one agent |
 | POST | `/api/agents/{id}/pause` · `/resume` |
 | DELETE | `/api/agents/{id}?hard=false` |
 | GET | `/api/agents/{id}/yaml` |

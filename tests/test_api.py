@@ -140,3 +140,26 @@ def test_knowledge_import_and_search(client, company):
     scoped = client.get("/api/knowledge/search",
                         params={"q": "referral", "agent_id": "financial_analyst"}).json()["hits"]
     assert all(hit["scope"] in {"shared", "finance"} for hit in scoped)
+
+
+def test_agent_model_can_be_swapped_per_agent(client, company):
+    """Each agent keeps its own model/temperature/system prompt (brief section 6)."""
+    response = client.patch("/api/agents/developer/settings", json={
+        "provider": "openai-compatible", "model": "qwen2.5-coder:14b",
+        "base_url": "http://localhost:11434/v1", "temperature": 0.2, "max_tokens": 700,
+    })
+    assert response.status_code == 200
+    agent = response.json()["agent"]
+    assert agent["model"]["model"] == "qwen2.5-coder:14b"
+    assert agent["model"]["temperature"] == 0.2
+    assert agent["model"]["max_tokens"] == 700
+
+    # the CEO can stay on a different (stronger) model
+    client.patch("/api/agents/ceo/settings", json={"provider": "openai", "model": "gpt-4o-mini"})
+    assert client.get("/api/agents/ceo").json()["agent"]["model"]["model"] == "gpt-4o-mini"
+    # and the seed instruction is untouched unless explicitly changed
+    original = company["directory"].get("developer").instruction
+    assert "Operating rules" in original
+
+    bad = client.patch("/api/agents/developer/settings", json={})
+    assert bad.status_code == 400
