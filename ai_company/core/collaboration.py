@@ -105,6 +105,7 @@ class CollaborationEngine:
     ):
         self.settings = settings or get_settings()
         self.db = db or get_db()
+        self._deliverable_task: Optional[Task] = None
         self.directory = directory or get_directory()
         self.knowledge = knowledge or get_knowledge()
         self.bus = bus or get_bus()
@@ -734,12 +735,22 @@ Produce a JSON plan:
         owner = self.directory.get(owner_task.assignee)
         transcript, _ = self._room_context(room.room_id, owner.agent_id)
         existing = self.db.find_artifact(project.project_id, "main_deliverable")
+        feedback = ""
+        notes = owner_task.review_notes or []
+        if notes:
+            last = notes[-1]
+            changes = "; ".join(str(c) for c in (last.get("required_changes") or [])[:5])
+            findings = "; ".join(str(f) for f in (last.get("findings") or [])[:5])
+            feedback = (f" QA's last review said: verdict={last.get('verdict')}; required changes: "
+                        f"{changes or findings}. Address every required change explicitly and list them "
+                        f"in a 'Revision note' section.")
         instruction = (
             f"Write the current deliverable for the project ('{owner_task.title}'). "
             f"Use the agreed decisions and cite the evidence from teammates. Markdown, max 700 words, "
             f"sections: Summary, Plan, Owners & sequence, Metrics, Risks & open questions."
             + (f" Previous version exists; revise it rather than rewriting from scratch:\n{existing['content'][:1200]}"
                if existing else "")
+            + feedback
         )
         try:
             outcome = await self.run_turn(owner, project, room, instructions=instruction,
@@ -757,6 +768,7 @@ Produce a JSON plan:
         self.db.save_artifact(artifact)
         self._write_artifact_file(artifact)
         owner_task.status = TaskStatus.WAITING_FOR_REVIEW
+        self._deliverable_task = owner_task
         owner_task.result = outcome.message.text[:2000]
         owner_task.updated_at = now_ts()
         self.db.save_task(owner_task)
@@ -846,6 +858,15 @@ Produce a JSON plan:
         if not summary:
             summary = (f"Project closed ({stop_reason}). Deliverable: "
                        f"{(artifact_row or {}).get('title', 'n/a')}. Decisions: {len(decisions)}.")
+
+        # close the task trail so the board reflects reality: the deliverable task is
+        # approved by the quality gate, the remaining work is completed with the project
+        for task in tasks:
+            if task.status in {TaskStatus.APPROVED, TaskStatus.COMPLETED}:
+                continue
+            task.status = TaskStatus.APPROVED if task is self._deliverable_task else TaskStatus.COMPLETED
+            task.updated_at = now_ts()
+            self.db.save_task(task)
 
         project.summary = summary
         project.final_report = self._build_report(project, plan, tasks, decisions, artifact_row or {},

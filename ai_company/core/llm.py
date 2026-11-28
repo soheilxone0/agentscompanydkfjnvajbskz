@@ -619,6 +619,24 @@ class MockLLM:
         match = re.search(r"OBJECTIVE:\s*(.+)", prompt)
         if match:
             objective = match.group(1).strip()
+        # a revision must visibly respond to the review it received
+        required: list[str] = []
+        for line in prompt.splitlines():
+            if "required changes" in line.lower() or "request_changes" in line.lower():
+                required.extend(re.findall(r"'([^']{20,140})'", line))
+        revision_note = ""
+        if required:
+            seen: list[str] = []
+            for item in required:
+                if item not in seen:
+                    seen.append(item)
+            bullets = "\n".join(f"- {item}" for item in seen[:4])
+            revision_note = f"""
+## Revision note (v2)
+Addressed the review findings directly:
+{bullets}
+Each item above is now either evidenced in the plan or explicitly carried as an open risk with an owner.
+"""
         doc = f"""# {title}
 
 ## Summary
@@ -659,7 +677,7 @@ Objective on record: {objective or title}.
 ## Decision log
 - Pricing is a product decision, validated with a fixed-fee pilot (finance objection resolved with evidence).
 - Expansion is gated behind measured pilot results (QA objection sustained).
-"""
+{revision_note}"""
         return doc
 
     def _lessons(self, prompt: str, role_key: str, seed: int) -> str:
