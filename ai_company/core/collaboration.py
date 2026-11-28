@@ -32,7 +32,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from pydantic import BaseModel, Field
 
 from ..models import (
-    AgentProfile, AgentStatus, Artifact, Decision, DecisionStatus, EventRecord, Intent, Message,
+    AgentProfile, AgentStatus, ApprovalRequest, Artifact, Decision, DecisionStatus, EventRecord, Intent, Message,
     ModelConfig, Project, ProjectStatus, Room, Stance, Task, TaskStatus, now_ts,
 )
 from ..org.directory import AgentDirectory, get_directory
@@ -816,6 +816,17 @@ Produce a JSON plan:
         decision.resolution = resolution[:2000]
         decision.decided_by = "ceo"
         decision.status = DecisionStatus.AWAITING_FOUNDER if decision.requires_founder_approval else DecisionStatus.DECIDED
+        if decision.requires_founder_approval:
+            # the CEO cannot publish it alone: open a real founder approval request
+            approval = ApprovalRequest(
+                project_id=project.project_id, action="publish",
+                summary=f"Approve the resolution of '{decision.topic}': {decision.resolution[:280]}",
+                requested_by="ceo", payload={"decision_id": decision.decision_id},
+            )
+            self.db.save_approval(approval)
+            await self._emit("approval.requested", project_id=project.project_id, agent_id="ceo",
+                             room_id=room.room_id, message=f"Founder approval needed: {decision.topic}"[:200],
+                             payload={"approval_id": approval.approval_id, "action": "publish"})
         decision.updated_at = now_ts()
         self.db.save_decision(decision)
         await self._emit("decision.resolved", project_id=project.project_id, agent_id="ceo",

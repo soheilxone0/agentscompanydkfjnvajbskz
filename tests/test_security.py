@@ -121,3 +121,28 @@ def test_backup_and_restore_roundtrip(company, tmp_path):
     service.restore(backup_path)
     restored = directory.get("researcher")
     assert "A lesson that must survive a restore." in restored.learned_notes
+
+
+def test_decisions_requiring_signoff_create_an_approval(client, company):
+    """A decision the CEO flags as needing founder sign-off must open a real approval."""
+    service, directory = company["service"], company["directory"]
+    project = client.post("/api/projects", json={"goal": "Approval gate test"}).json()["project"]
+    pid = project["project_id"]
+    client.post(f"/api/projects/{pid}/run", params={"background": "false"})
+
+    decisions = client.get("/api/decisions", params={"project_id": pid}).json()["decisions"]
+    assert decisions
+    pending = client.get("/api/approvals", params={"status": "pending"}).json()["approvals"]
+    if decisions[0]["status"] == "awaiting_founder":
+        assert pending, "a decision awaiting the founder has no approval request"
+        approval_id = pending[0]["approval_id"]
+        approved = client.post(f"/api/approvals/{approval_id}/decision",
+                               json={"approve": True, "note": "go ahead"}).json()
+        assert approved["approval"]["status"] == "approved"
+    else:
+        # otherwise the gate must still work when requested explicitly
+        approval = service.request_approval(pid, action="publish", summary="Publish the deliverable")
+        assert client.get("/api/approvals").json()["approvals"]
+        decided = client.post(f"/api/approvals/{approval.approval_id}/decision",
+                              json={"approve": False, "note": "not yet"}).json()
+        assert decided["approval"]["status"] == "rejected"
