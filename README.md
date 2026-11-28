@@ -7,7 +7,7 @@
 <!-- badges: keep them factual -->
 ![license](https://img.shields.io/badge/license-Apache%202.0-green)
 ![python](https://img.shields.io/badge/python-3.10%2B-blue)
-![tests](https://img.shields.io/badge/tests-40%20passed-brightgreen)
+![tests](https://img.shields.io/badge/tests-41%20passed-brightgreen)
 ![services](https://img.shields.io/badge/external%20services-none-brightgreen)
 
 ---
@@ -68,7 +68,7 @@ Layout of the repository:
 | `knowledge/seed/` | per-scope knowledge of the company (RAG corpus) |
 | `integrations/openagents/network/mods/company_bridge/` | OpenAgents network mod + agent adapter |
 | `scripts/demo_company.py` | runs the acceptance scenario in a terminal |
-| `tests/` | 40 tests, including the full acceptance scenario |
+| `tests/` | 41 tests, including the full acceptance scenario |
 | `docs/` | architecture, operations, self-hosting, licences, test report |
 
 ---
@@ -133,7 +133,7 @@ The **Founder (you)** sits above all of them: final approval on publish / spend 
 ## Verify it yourself
 
 ```bash
-python -m pytest tests -q          # 40 passed
+python -m pytest tests -q          # 41 passed
 ```
 
 The acceptance test (`tests/test_collaboration.py::test_acceptance_scenario_full_collaboration`)

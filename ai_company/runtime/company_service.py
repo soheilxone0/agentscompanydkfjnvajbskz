@@ -407,17 +407,11 @@ class CompanyService:
     def backup(self, target: Optional[Path] = None) -> Path:
         target = target or (self.settings.data_dir / "backups" /
                             f"company-{time.strftime('%Y%m%d-%H%M%S')}.db")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(self.settings.db_path, target)
-        return target
+        return self.db.backup_to(target)
 
     def restore(self, source: Path) -> None:
-        source = Path(source)
-        if not source.exists():
-            raise FileNotFoundError(source)
-        self.db.close()
-        shutil.copy2(source, self.settings.db_path)
-        self.db._init_schema()
+        """Restore a backup snapshot into the running company."""
+        self.db.restore_from(Path(source))
 
 
 _service: Optional[CompanyService] = None

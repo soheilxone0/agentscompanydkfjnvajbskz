@@ -36,9 +36,11 @@ variables through from your shell or an `.env` file (see `.env.example`).
 
 ## 3. Backups and restore
 
-- The whole company is `data/company.db` (WAL mode). `POST /api/admin/backup` copies it to
+- The whole company is `data/company.db` (WAL mode). `POST /api/admin/backup` takes a **consistent**
+  snapshot with the sqlite backup API (a plain file copy can miss committed WAL data) and writes
   `data/backups/company-<timestamp>.db`.
-- Restore: stop the service, copy the file back over `data/company.db`, start.
+- Restore while running: `service.restore(Path("data/backups/…db"))`, or copy the file over
+  `data/company.db` while the service is stopped. A round-trip is covered by a test.
 - Artifacts are mirrored as Markdown in `data/artifacts/`; agent definitions in `agents/*.yaml`
   (commit them to git — that is the org's audit trail).
 - Suggested schedule: `cp data/company.db data/backups/$(date +%F).db` nightly, keep 30.

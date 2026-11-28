@@ -155,6 +155,34 @@ class Database:
             conn.close()
             self._local.conn = None
 
+    # ------------------------------------------------------------- backup/restore
+    def backup_to(self, target: Path) -> Path:
+        """Consistent snapshot (sqlite backup API - WAL safe, unlike a file copy)."""
+        target = Path(target)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with self._lock:
+            dest = sqlite3.connect(target)
+            try:
+                self._conn().backup(dest)
+                dest.commit()
+            finally:
+                dest.close()
+        return target
+
+    def restore_from(self, source: Path) -> None:
+        """Restore a snapshot into the live database without restarting the process."""
+        source = Path(source)
+        if not source.exists():
+            raise FileNotFoundError(source)
+        with self._lock:
+            src = sqlite3.connect(source)
+            try:
+                src.backup(self._conn())
+                self._conn().commit()
+            finally:
+                src.close()
+        self._init_schema()
+
     # ---------------------------------------------------------- generic helpers
     def execute(self, sql: str, params: Iterable[Any] = ()) -> sqlite3.Cursor:
         with self._lock:

@@ -101,3 +101,23 @@ def test_paused_agent_is_never_consulted(company):
         return finished
 
     asyncio.get_event_loop_policy().new_event_loop().run_until_complete(scenario())
+
+
+# ------------------------------------------------------------ backup/restore
+def test_backup_and_restore_roundtrip(company, tmp_path):
+    service, directory = company["service"], company["directory"]
+    agent = directory.get("researcher")
+    agent.learned_notes.append("A lesson that must survive a restore.")
+    directory.save(agent)
+
+    backup_path = service.backup(tmp_path / "company-backup.db")
+    assert backup_path.exists() and backup_path.stat().st_size > 0
+
+    agent = directory.get("researcher")
+    agent.learned_notes = []
+    directory.save(agent)
+    assert not directory.get("researcher").learned_notes
+
+    service.restore(backup_path)
+    restored = directory.get("researcher")
+    assert "A lesson that must survive a restore." in restored.learned_notes
