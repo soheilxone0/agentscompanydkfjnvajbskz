@@ -112,3 +112,39 @@ def test_approval_gate(client):
     decided = client.post(f"/api/approvals/{approval.approval_id}/decision",
                           json={"approve": True, "note": "ok"}).json()["approval"]
     assert decided["status"] == "approved"
+
+
+def test_founder_mention_wakes_the_agent(client, company):
+    """Autonomous participation: an @mention triggers a real turn from that agent."""
+    project = client.post("/api/projects", json={"goal": "Test founder mentions"}).json()["project"]
+    client.post(f"/api/projects/{project['project_id']}/run", params={"background": "false"})
+    before = len(client.get(f"/api/projects/{project['project_id']}/messages?limit=500").json()["messages"])
+
+    response = client.post(
+        f"/api/projects/{project['project_id']}/messages",
+        json={"text": "@financial_analyst what is our break-even in units?",
+              "mentions": ["financial_analyst"]},
+    )
+    assert response.status_code == 200
+    messages = client.get(f"/api/projects/{project['project_id']}/messages?limit=500").json()["messages"]
+    assert len(messages) > before
+    assert messages[-1]["sender_id"] == "financial_analyst"
+    assert messages[-1]["sender_kind"] == "agent"
+    assert company["directory"].get("financial_analyst").metrics.turns > 0
+
+
+def test_knowledge_import_and_search(client, company):
+    """External knowledge stores (WeKnora-style export) can be imported and retrieved."""
+    payload = {"knowledge_bases": [{"name": "growth", "documents": [
+        {"title": "Referral loop",
+         "content": "A referral loop pays out only after the second purchase. Keep k-factor above 0.4 "
+                    "before spending on paid channels."}]}]}
+    result = client.post("/api/knowledge/import", json=payload).json()
+    assert result["imported"] == 1
+    hits = client.get("/api/knowledge/search", params={"q": "referral k-factor", "top_k": 3}).json()["hits"]
+    assert hits and hits[0]["title"] == "Referral loop"
+    assert hits[0]["scope"] == "growth"
+
+    scoped = client.get("/api/knowledge/search",
+                        params={"q": "referral", "agent_id": "financial_analyst"}).json()["hits"]
+    assert all(hit["scope"] in {"shared", "finance"} for hit in scoped)

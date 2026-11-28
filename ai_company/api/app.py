@@ -452,6 +452,38 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         return {"deleted": doc_id}
 
+    @app.post("/api/knowledge/import", tags=["knowledge"])
+    async def knowledge_import(payload: Dict[str, Any] = Body(...),
+                               x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+        """Import knowledge exported by an external store (WeKnora / RAGFlow / plain JSON).
+
+        Accepted shapes:
+          {"documents": [{"title", "content"|"text", "scope", "tags", "allowed_agents"}]}
+          {"knowledge_bases": [{"name", "documents": [...]}]}     (WeKnora export)
+        """
+        service.auth.require_founder(x_founder_token)
+        docs: List[Dict[str, Any]] = []
+        if isinstance(payload.get("documents"), list):
+            docs.extend(payload["documents"])
+        for kb in payload.get("knowledge_bases") or []:
+            scope = (kb.get("name") or "shared").strip().lower().replace(" ", "_")
+            for doc in kb.get("documents") or []:
+                docs.append({**doc, "scope": doc.get("scope") or scope})
+        ingested = []
+        for doc in docs[:500]:
+            title = str(doc.get("title") or doc.get("name") or "Imported document")[:200]
+            text = str(doc.get("content") or doc.get("text") or doc.get("body") or "")
+            if not text.strip():
+                continue
+            record = service.knowledge.add_document(
+                title=title, text=text, scope=str(doc.get("scope") or "shared"),
+                tags=[str(t) for t in (doc.get("tags") or [])],
+                allowed_agents=[str(a) for a in (doc.get("allowed_agents") or [])] or None,
+            )
+            ingested.append(record.doc_id)
+        return {"imported": len(ingested), "doc_ids": ingested,
+                "stats": service.knowledge.stats()}
+
     @app.post("/api/knowledge/seed", tags=["knowledge"])
     async def knowledge_seed(x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
         service.auth.require_founder(x_founder_token)

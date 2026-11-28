@@ -54,6 +54,7 @@ Interactive docs: `/docs` (OpenAPI).
 | GET | `/api/knowledge/search?q=&scope=&agent_id=&top_k=` |
 | DELETE | `/api/knowledge/{doc_id}` |
 | POST | `/api/knowledge/seed` |
+| POST | `/api/knowledge/import` | import a WeKnora / RAGFlow / plain JSON export (`{documents:[...]}` or `{knowledge_bases:[...]}`) |
 
 ## Decisions, approvals, evolution, events
 

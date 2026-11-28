@@ -178,6 +178,19 @@
           <button class="btn ghost" id="oa-bundle">Show generated workspace</button>
         </div>
         <div id="oa-info" class="list"></div>
+        <div class="card-head" style="margin-top:18px">
+          <h2>OpenAgents Studio</h2>
+          <span class="pill" id="oa-studio-state">not checked</span>
+        </div>
+        <p class="muted">Studio is the upstream OpenAgents interface (start it with
+          <code>openagents studio --port 8700 --studio-port 8050</code>). It is embedded below when it is
+          running; otherwise use the button to open it in a new tab. Your company roster, bridge mod and
+          channels are the same ones you see here.</p>
+        <div class="row">
+          <button class="btn ghost" id="oa-studio-load">Load Studio</button>
+          <a class="btn ghost" id="oa-studio-open" href="http://localhost:8050" target="_blank" rel="noopener">Open in new tab ↗</a>
+        </div>
+        <iframe id="oa-studio-frame" title="OpenAgents Studio" style="width:100%;height:620px;margin-top:12px;border:1px solid var(--line);border-radius:12px;background:#0b0d12;display:none"></iframe>
         <pre id="oa-bundle-out" class="codebox"></pre>
       </div>
     </section>

@@ -178,7 +178,28 @@ class CompanyService:
             self.db.save_room(room)
             project.room_id = room.room_id
             self.db.save_project(project)
-        return await self.engine.post_human_message(project.room_id, text, "founder", project_id, mentions)
+        message = await self.engine.post_human_message(project.room_id, text, "founder", project_id, mentions)
+        # Autonomous participation: a founder message wakes the mentioned agents
+        # (or the CEO when nobody is addressed), instead of waiting for the next round.
+        targets = [m for m in (mentions or []) if m in project.team]
+        if not targets:
+            targets = [project.ceo_id or "ceo"]
+        room = Room(**self.db.get_room(project.room_id))
+        budget = self.budget_for(project)
+        budget.turns = int((project.usage or {}).get("turns", 0))
+        for agent_id in targets[:3]:
+            agent = self.directory.try_get(agent_id)
+            if not agent or agent.status.value != "active":
+                continue
+            try:
+                await self.engine.run_turn(
+                    agent, project, room, instructions=text,
+                    round_no=int((project.usage or {}).get("rounds", 0)) + 1,
+                    budget=budget, purpose="turn",
+                )
+            except Exception as exc:  # a founder message must never 500
+                logger.warning("founder message turn failed for %s: %s", agent_id, exc)
+        return message
 
     def transcript(self, project_id: str, limit: int = 200) -> List[Message]:
         project = self.get_project(project_id)

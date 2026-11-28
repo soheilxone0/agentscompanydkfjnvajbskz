@@ -28,9 +28,23 @@ curl "localhost:8088/api/knowledge/search?q=break-even+units&scope=finance"
 curl -X DELETE localhost:8088/api/knowledge/{doc_id}
 ```
 
-## 3. Retrieval
+## 3. Importing an external knowledge store (WeKnora and friends)
 
-Hybrid scoring per chunk: `0.6 * cosine(query, chunk) + 0.4 * lexical overlap`.
+The brief suggested WeKnora as an optional knowledge layer. Rather than shipping a second service,
+the knowledge layer accepts its exports:
+
+- `POST /api/knowledge/import` with either
+  `{"documents": [{"title","content","scope","tags","allowed_agents"}]}` or a WeKnora-style
+  `{"knowledge_bases": [{"name": "growth", "documents": [...]}]}` (the knowledge-base name becomes
+  the scope).
+- Every document is chunked, embedded and searchable immediately; `stats` is returned.
+- WeKnora itself is written in Go and is not embedded here: if you prefer running it, export its
+  documents as JSON and POST them to this endpoint. Nothing else in the system depends on it.
+
+## 4. Retrieval
+
+Hybrid scoring per chunk: `0.6 * cosine(query, chunk) + 0.4 * IDF-weighted lexical overlap`, so a
+rare term ("break-even") outranks a common one ("customer") in a short query.
 Two embedders:
 
 - `hashing` (default) — deterministic, offline, zero cost. Stable and fast; good for lexical-heavy
@@ -42,14 +56,14 @@ Results are returned as **citations**: `doc_id`, `title`, `scope`, `chunk_id`, `
 They are attached to the agent message (`metadata.citations`) and stored on the artifact, so every
 claim in a deliverable can be traced back to a document.
 
-## 4. How it reaches the model
+## 5. How it reaches the model
 
 For each turn the engine builds an `EVIDENCE FROM YOUR KNOWLEDGE BASE` block from the agent's scopes,
 with numbered citations, plus an explicit instruction: *if nothing matches, say so instead of
 inventing sources.* The evaluator/QA agent is told the same rule, and the quality gate rejects
 deliverables whose claims are neither sourced nor labelled as hypotheses.
 
-## 5. Access control
+## 6. Access control
 
 ```python
 kb.add_document(title="Board numbers", text="…", scope="shared", allowed_agents=["ceo"])
@@ -58,7 +72,7 @@ kb.add_document(title="Board numbers", text="…", scope="shared", allowed_agent
 `search(..., agent_id="developer")` will not return that document. Without an `agent_id` (e.g. an
 admin search), restricted documents are excluded as well.
 
-## 6. Limits (honest)
+## 7. Limits (honest)
 
 - The offline `hashing` embedder is lexical-ish; for strong semantic behaviour configure a real
   embedding endpoint.

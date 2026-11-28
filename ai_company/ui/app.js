@@ -537,3 +537,20 @@ $$(".nav-item").forEach((btn) => btn.addEventListener("click", () => setView(btn
   connectStream();
   setInterval(() => { if (state.view === "dashboard") loadDashboard(); }, 8000);
 })();
+
+/* ---------------------------------------------------------- studio embedding */
+document.addEventListener("click", (event) => {
+  const btn = event.target.closest("#oa-studio-load");
+  if (!btn) return;
+  const frame = $("#oa-studio-frame");
+  const state = $("#oa-studio-state");
+  const url = localStorage.getItem("oaStudioUrl") || "http://localhost:8050";
+  frame.src = url;
+  frame.style.display = "block";
+  state.textContent = "embedded: " + url;
+  state.className = "pill ok";
+  frame.onerror = () => {
+    state.textContent = "Studio unreachable - start it or open in a new tab";
+    state.className = "pill warn";
+  };
+});

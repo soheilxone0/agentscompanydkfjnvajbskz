@@ -8,7 +8,7 @@ deterministic offline model so that runs are reproducible without an API key).
 ```
 $ python -m pytest tests -q
 ..............................                                           [100%]
-30 passed in 6.14s
+32 passed in 8.05s
 ```
 
 | File | Tests | What is asserted |
@@ -17,7 +17,7 @@ $ python -m pytest tests -q
 | `tests/test_collaboration.py` | 7 | **acceptance scenario**, budget guardrail stops a run, paused agent is never staffed, founder message, direct `ask_agent`, knowledge citations in room metadata |
 | `tests/test_evolution.py` | 5 | version bump, lessons grow and are deduplicated, seed instructions preserved, history recorded, rollback restores the previous definition and writes YAML |
 | `tests/test_knowledge.py` | 6 | seed ingest (12 docs), chunk sizes/overlap, scoped search with citations, agent scope filtering, `allowed_agents` restriction, upload/delete, RAG citations |
-| `tests/test_api.py` | 10 | health/config, dashboard, organization, agent CRUD, full project lifecycle over HTTP, decisions + conflict, knowledge endpoints, events + `/api/stream`, UI served, OpenAgents bundle, approval gate |
+| `tests/test_api.py` | 12 | health/config, dashboard, organization, agent CRUD, full project lifecycle over HTTP, decisions + conflict, knowledge endpoints, events + `/api/stream`, UI served, OpenAgents bundle, approval gate, founder @mention wakes the agent, external knowledge import |
 
 ### The acceptance test in detail
 
