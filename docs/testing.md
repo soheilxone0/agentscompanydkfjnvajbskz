@@ -74,7 +74,9 @@ INFO  Started TransportType.HTTP transport on 0.0.0.0:8700
 $ curl localhost:8700/api/health          → {"network_id":"ai-company-1","is_running":true}
 $ curl localhost:8700/company/state       → full company JSON (13 agents, projects, decisions)
 $ curl -X POST localhost:8700/company/announce -d '{"text":"..."}'
-                                          → {"ok":true,"channel":"board-room"}
+  → {"ok":true,"channel":"board-room","mirrored":true,"relayed_to_company":true,"delivered":true}
+$ curl "localhost:8088/api/events?limit=1"
+  → {"type":"openagents.message","message":"openagents: ..."}   # round trip observed
 $ curl -X POST localhost:8700/company/agent_message -d '{"agent_id":"ceo","text":"Top risk this week?"}'
                                           → {"message":{"sender_id":"ceo","text":"Ava: - Budget guardrail..."}}
 $ curl localhost:8088/api/openagents/status → {"reachable":true,"network":{"network_id":"ai-company-1"}}
@@ -83,7 +85,10 @@ $ curl localhost:8088/api/openagents/status → {"reachable":true,"network":{"ne
 ## 4. Known non-blocking issues
 
 - `POST /api/send_event` on the OpenAgents network rejects unauthenticated writes (by design); the
-  bridge therefore writes through the company_bridge mod endpoints. Documented, not worked around.
+  bridge writes through the company_bridge endpoints and `network.process_event`, never with a
+  forged secret. Documented, not worked around.
+- Upstream skips a mod for events it sourced, which is why the announce relay is explicit instead of
+  relying on the bridge's own `company.*` handler (see docs/openagents-integration.md).
 - The offline `mock` model produces template-shaped prose (by design, it must be deterministic);
   with Ollama/vLLM the same pipeline produces natural language. Both were run during development.
 
