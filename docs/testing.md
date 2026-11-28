@@ -44,6 +44,13 @@ project proj_32f1c4ec62  →  status COMPLETED, stop reason "quality gate passed
 27 turns · 1 round · 61 488 tokens · 2 decisions (1 conflict) · 8 evolutions · no traceback in the log
 ```
 
+Task trail and revision check (same run):
+
+```
+tasks: 1 approved (deliverable) + 7 completed, 0 stale in_progress
+artifacts: v1 2130 chars -> v2 2462 chars, contains an explicit "Revision note" answering QA
+```
+
 Second run (`scripts/demo_company.py`, English brief):
 
 ```

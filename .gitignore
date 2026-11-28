@@ -24,3 +24,7 @@ dist/
 .idea/
 .vscode/
 node_modules/
+# local test sandboxes
+.env.local
+/tmp_*
+site-packages/
