@@ -284,6 +284,18 @@ _ROLE_VOICE: Dict[str, Dict[str, List[str]]] = {
     },
 }
 
+_PEER_REQUESTS = {
+    "business_strategist": ("researcher", "test the switching-cost assumption with buyer-side evidence"),
+    "product_manager": ("ux_designer", "check the first-run flow against the acceptance metric"),
+    "ux_designer": ("developer", "confirm the approval step can render where the work appears"),
+    "software_architect": ("financial_analyst", "price the inference cost of this architecture"),
+    "developer": ("qa_reviewer", "review the edge case where a workspace has no usable data"),
+    "copywriter": ("legal_risk", "substantiate every claim we intend to publish"),
+    "marketing_specialist": ("financial_analyst", "confirm the payback period for the launch spend"),
+    "researcher": ("financial_analyst", "put a number on the conversion assumption"),
+    "project_manager": ("qa_reviewer", "clear the blocker list before we commit the date"),
+}
+
 _INTENT_BY_ROLE = {
     "ceo": "chair",
     "qa_reviewer": "critique",
@@ -562,6 +574,13 @@ class MockLLM:
             "support": "Concretely, I commit to the part that is mine and will flag it if the evidence changes.",
             "object": "I will not sign off until that assumption is either evidenced or removed from the plan.",
         }[stance]
+        # directed peer requests: ask one specific colleague for the one thing missing
+        open_question = "What evidence would change this position?" if stance == "object" else ""
+        if role_key not in {"ceo", "qa_reviewer", "financial_analyst", "legal_risk"} and seed % 3 == 0:
+            peer, ask = _PEER_REQUESTS.get(role_key, ("researcher", "verify the source behind this claim"))
+            body = [f"@{peer}: I need you to {ask} before this plan can be called done."] + body
+            intent = "question"
+            open_question = f"Can {peer} {ask}?"
         lines = openers + [f"- {b}" for b in body] + [closing]
         if role_key == "ceo":
             lines.append("Next: researcher and finance respond to each other directly; QA reviews both before I decide.")
@@ -570,7 +589,7 @@ class MockLLM:
             "intent": intent,
             "stance": stance,
             "confidence": round(0.55 + (seed % 40) / 100, 2),
-            "open_question": "What evidence would change this position?" if stance == "object" else "",
+            "open_question": open_question,
             "cites_knowledge": seed % 2 == 0,
         }
         return json.dumps(payload, ensure_ascii=False)

@@ -181,6 +181,7 @@ class Project(BaseModel):
     final_report: str = ""
     stop_reason: str = ""
     evolved_agents: List[str] = Field(default_factory=list)
+    metadata: Dict[str, Any] = Field(default_factory=dict)
     created_at: int = Field(default_factory=now_ts)
     updated_at: int = Field(default_factory=now_ts)
 

@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -320,6 +321,16 @@ Reply as JSON with these keys:
         self.tracker.record(project.project_id, agent.agent_id, intent)
         self.directory.save(agent)
 
+        # Agent-initiated follow-ups: a question or a request aimed at one teammate
+        # becomes a directed message that the teammate answers in the next round.
+        handoff = self._note_followup(project, room, agent, content, data)
+        if handoff:
+            await self._emit(
+                "agent.handoff", project_id=project.project_id, agent_id=agent.agent_id,
+                room_id=room.room_id,
+                message=f"{agent.agent_id} asked {handoff['to']} directly",
+                payload={"to": handoff["to"], "question": handoff["question"][:200]},
+            )
         await self._emit(
             "agent.turn", project_id=project.project_id, agent_id=agent.agent_id, room_id=room.room_id,
             message=content[:180],
@@ -332,6 +343,96 @@ Reply as JSON with these keys:
             open_question=str(data.get("open_question") or ""),
             tokens=response.tokens_in + response.tokens_out,
         )
+
+    # ------------------------------------------------- agent-initiated handoffs
+    def _note_followup(self, project: Project, room: Room, agent: AgentProfile,
+                       content: str, data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Record a peer request only when the agent actually asked a question.
+
+        A request must be (a) a real question turn, (b) addressed to a *different*
+        teammate, and (c) not already queued - otherwise we would flood the room.
+        """
+        if str(data.get("intent") or "").lower() not in {"question", "warn"}:
+            return None
+        queue: List[Dict[str, Any]] = project.metadata.setdefault("handoffs", [])  # type: ignore[attr-defined]
+        question = str(data.get("open_question") or "").strip()
+        targets: List[str] = []
+        # mentions the agent wrote at the start of a line, e.g. "- @researcher: please ..."
+        for token in re.findall(r"^\s*-?\s*@([a-z0-9_]+)", content.lower(), re.M):
+            if token != agent.agent_id and token in project.team and self.directory.try_get(token):
+                targets.append(token)
+        # only route the flagged question when it was NOT written as a generic
+        # "what evidence would change your mind" prompt
+        generic = question.lower().startswith(("what evidence would change", "can "))
+        if not targets and question and not generic:
+            owner = self._owner_for_question(question, project)
+            if owner and owner != agent.agent_id and owner in project.team:
+                targets.append(owner)
+        if not targets:
+            return None
+        target_id = list(dict.fromkeys(targets))[0]
+        subject = question or content[:200]
+        if any(item["from"] == agent.agent_id and item["to"] == target_id for item in queue):
+            return None          # already asked and not answered yet
+        item = {"from": agent.agent_id, "to": target_id, "question": subject[:300],
+                "created_at": now_ts()}
+        queue.append(item)
+        project.metadata["handoffs"] = queue[-8:]  # type: ignore[attr-defined]
+        self.db.save_project(project)
+        return item
+
+    def _owner_for_question(self, question: str, project: Project) -> Optional[str]:
+        """Route an open question to the specialist whose remit it belongs to."""
+        text = question.lower()
+        routing = [
+            (("price", "pricing", "cost", "margin", "revenue", "unit econom"), "financial_analyst"),
+            (("market", "benchmark", "evidence", "data", "study", "source"), "researcher"),
+            (("legal", "gdpr", "compliance", "risk", "contract", "claim"), "legal_risk"),
+            (("scope", "feature", "acceptance", "priority", "mvp"), "product_manager"),
+            (("users", "ux", "flow", "onboard", "design", "screen"), "ux_designer"),
+            (("architecture", "scale", "latency", "infra", "security"), "software_architect"),
+            (("message", "copy", "positioning", "narrative", "word"), "copywriter"),
+            (("channel", "launch", "campaign", "growth", "acquisition"), "marketing_specialist"),
+            (("build", "code", "test", "implement", "bug"), "developer"),
+            (("timeline", "dependency", "milestone", "schedule"), "project_manager"),
+        ]
+        team = set(project.team)
+        for keywords, agent_id in routing:
+            if any(k in text for k in keywords) and agent_id in team:
+                return agent_id
+        return "ceo"
+
+    async def _run_handoffs(self, project: Project, room: Room, round_no: int,
+                            budget: BudgetState) -> int:
+        """Let agents answer each other's direct requests without waiting for the CEO."""
+        queue: List[Dict[str, Any]] = project.metadata.get("handoffs", [])  # type: ignore[attr-defined]
+        if not queue:
+            return 0
+        answered = 0
+        pending: List[Dict[str, Any]] = []
+        for item in queue:
+            if answered >= 2 or budget.check():
+                pending.append(item)
+                continue
+            responder = self.directory.try_get(item["to"])
+            if not responder or item["to"] not in project.team:
+                continue
+            asker = self.directory.try_get(item["from"])
+            try:
+                await self.run_turn(
+                    responder, project, room, round_no=round_no, budget=budget, purpose="turn",
+                    instructions=(
+                        f"{asker.name if asker else item['from']} ({item['from']}) asked you directly: "
+                        f"\"{str(item['question'])[:400]}\" - answer with the specific evidence or number "
+                        f"they need, then say whether it changes the plan."
+                    ),
+                )
+                answered += 1
+            except GuardrailError:
+                pending.append(item)
+        project.metadata["handoffs"] = pending  # type: ignore[attr-defined]
+        self.db.save_project(project)
+        return answered
 
     @staticmethod
     def _default_intent(agent: AgentProfile) -> str:
@@ -560,6 +661,14 @@ Produce a JSON plan:
                     except GuardrailError as exc:
                         budget.stop_reason = str(exc)
                         break
+
+            # (b2) agent-initiated requests: teammates answer each other directly
+            if budget.check() is None:
+                try:
+                    await self._run_handoffs(project, room, round_no, budget)
+                except GuardrailError as exc:
+                    budget.stop_reason = str(exc)
+                    break
 
             # (c) settle decisions with stances
             for decision in list(decisions):

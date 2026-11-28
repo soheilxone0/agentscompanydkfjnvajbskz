@@ -509,7 +509,7 @@ function connectStream() {
         }
       }
       if (state.view === "workspace" && state.currentRoomProject && data.project_id === state.currentRoomProject &&
-          ["agent.turn", "room.message", "quality.review"].includes(data.type)) {
+          ["agent.turn", "room.message", "quality.review", "agent.handoff"].includes(data.type)) {
         openRoom(state.currentRoomProject, true);
       }
       if (["project.finished", "project.staffed"].includes(data.type) && state.view === "dashboard") loadDashboard();

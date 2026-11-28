@@ -8,13 +8,13 @@ deterministic offline model so that runs are reproducible without an API key).
 ```
 $ python -m pytest tests -q
 ..............................                                           [100%]
-32 passed in 8.05s
+33 passed in 8.80s
 ```
 
 | File | Tests | What is asserted |
 |---|---|---|
 | `tests/test_organization.py` | 12 | founding roster = 13 agents (CEO + 12), departments, reporting lines, YAML round-trip, agent CRUD, pause/retire, CEO protected (`DirectoryError`), per-agent `ModelConfig` override |
-| `tests/test_collaboration.py` | 7 | **acceptance scenario**, budget guardrail stops a run, paused agent is never staffed, founder message, direct `ask_agent`, knowledge citations in room metadata |
+| `tests/test_collaboration.py` | 8 | **acceptance scenario**, budget guardrail stops a run, paused agent is never staffed, founder message, direct `ask_agent`, knowledge citations in room metadata, agents requesting work from each other (`agent.handoff`) |
 | `tests/test_evolution.py` | 5 | version bump, lessons grow and are deduplicated, seed instructions preserved, history recorded, rollback restores the previous definition and writes YAML |
 | `tests/test_knowledge.py` | 6 | seed ingest (12 docs), chunk sizes/overlap, scoped search with citations, agent scope filtering, `allowed_agents` restriction, upload/delete, RAG citations |
 | `tests/test_api.py` | 12 | health/config, dashboard, organization, agent CRUD, full project lifecycle over HTTP, decisions + conflict, knowledge endpoints, events + `/api/stream`, UI served, OpenAgents bundle, approval gate, founder @mention wakes the agent, external knowledge import |

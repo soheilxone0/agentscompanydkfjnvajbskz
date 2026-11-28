@@ -109,3 +109,24 @@ async def test_founder_message_and_agent_consultation(company):
                                      "Quote the break-even in units.")
     assert answer.sender_id == "financial_analyst"
     assert len(answer.text) > 40
+
+
+@pytest.mark.asyncio
+async def test_agents_request_work_from_each_other(company):
+    """Agents can wake a teammate with a direct request (not only the CEO)."""
+    service, directory = company["service"], company["directory"]
+    project = service.create_project(goal="Design a new online business", name="Handoffs")
+    finished = await service.run_project_async(project, project.goal)
+
+    assert finished.metadata.get("handoffs") is not None
+    events = company["engine"].db.list_events(project_id=finished.project_id, limit=500)
+    handoffs = [e for e in events if e["type"] == "agent.handoff"]
+    assert handoffs, "no agent asked another agent for anything"
+    for event in handoffs:
+        assert event["payload"]["to"] != event["agent_id"], "an agent asked itself"
+        assert event["payload"]["to"] in finished.team
+
+    # and at least one of those requests was answered by the addressed teammate
+    messages = service.transcript(finished.project_id, limit=500)
+    senders = {m.sender_id for m in messages}
+    assert {h["payload"]["to"] for h in handoffs} & senders
