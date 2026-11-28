@@ -219,13 +219,17 @@ $("#composer")?.addEventListener("submit", async (e) => {
   const text = input.value.trim();
   if (!text || !state.currentRoomProject) return;
   input.value = "";
-  await api(`/api/projects/${state.currentRoomProject}/messages`, { method: "POST", body: JSON.stringify({ text }) });
+  // @mentions make the addressed specialists answer immediately (autonomous participation)
+  const mentions = Array.from(text.matchAll(/@([a-z0-9_]+)/gi)).map((m) => m[1].toLowerCase());
+  toast(mentions.length ? `${mentions.join(", ")} is answering…` : "The CEO is reading your message…");
+  await api(`/api/projects/${state.currentRoomProject}/messages`,
+    { method: "POST", body: JSON.stringify({ text, mentions }) });
   await openRoom(state.currentRoomProject, true);
 });
 
 /* -------------------------------------------------------------------- agents */
 async function loadAgents() {
-  const { agents } = await api("/api/agents");
+  const { agents } = await api("/api/agents?include_retired=true");
   state.agents = agents;
   $("#agent-grid").innerHTML = agents.map((a) => `
     <div class="card agent-card" onclick="showAgent('${a.agent_id}')">
@@ -440,7 +444,8 @@ async function loadDecisions() {
 
 /* ----------------------------------------------------------------- evolution */
 async function loadEvolution() {
-  const [agents, records] = await Promise.all([api("/api/agents"), api("/api/evolution")]);
+  const [agentsRes, records] = await Promise.all([api("/api/agents?include_retired=true"), api("/api/evolution")]);
+  const agents = agentsRes;
   const byAgent = {};
   (records.records || []).forEach((r) => { (byAgent[r.agent_id] = byAgent[r.agent_id] || []).push(r); });
   $("#evolution-box").innerHTML = agents.agents.map((a) => {
@@ -486,6 +491,8 @@ function connectStream() {
   source.onmessage = (event) => {
     try {
       const data = JSON.parse(event.data);
+      if (!data.type) data.type = data.event_type;   // SDK naming compatibility
+      if (!data.event_id && data.id) data.event_id = data.id;
       if (state.seenEvents.has(data.event_id)) return;
       state.seenEvents.add(data.event_id);
       $("#conn-status").textContent = "live";
@@ -497,6 +504,9 @@ function connectStream() {
             <div class="msg">${esc(data.message || "")}</div>
           </div>`);
         if (feed.children.length > 60) feed.lastElementChild.remove();
+        if (["agent.evolved", "project.finished", "project.failed"].includes(data.type)) {
+          setTimeout(() => loadDashboard().catch(() => {}), 400);
+        }
       }
       if (state.view === "workspace" && state.currentRoomProject && data.project_id === state.currentRoomProject &&
           ["agent.turn", "room.message", "quality.review"].includes(data.type)) {
