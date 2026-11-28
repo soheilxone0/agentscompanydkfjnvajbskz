@@ -128,6 +128,7 @@ The **Founder (you)** sits above all of them: final approval on publish / spend 
 | [docs/licenses.md](docs/licenses.md) | Licence audit of every dependency |
 | [docs/roadmap-and-limits.md](docs/roadmap-and-limits.md) | Honest list of current limits and the next steps |
 | [docs/README.fa.md](docs/README.fa.md) | راهنمای فارسی: اجرای سریع، ساختار گفت‌وگو، محدودیت‌ها |
+| [docs/acceptance-report.md](docs/acceptance-report.md) | The brief's acceptance scenario, item by item, with the evidence |
 
 ---
 
