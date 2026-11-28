@@ -65,9 +65,11 @@ Failures are events too (`project.failed`, `openagents.*`); the dashboard surfac
 2. Put the API behind TLS (reverse proxy); set `COMPANY_CORS_ORIGINS` to your UI origin.
 3. Keep `data/` and `.env` out of git (`.gitignore` already does).
 4. Use local models (Ollama/vLLM) if customer data must not leave the host.
-5. Review `policies.founder_approval_required_for` in the company profile
+5. Optionally exchange the static token for a short-lived one:
+   `POST /api/auth/session` → `{"token": "…"}` (HMAC-signed, expiring, accepted as `X-Founder-Token`).
+6. Review `policies.founder_approval_required_for` in the company profile
    (`publish`, `spend`, `delete_data`, `hire`, `fire`).
-6. Audit: every sensitive action, approval and decision is persisted; back up before upgrades.
+7. Audit: every sensitive action, approval and decision is persisted; back up before upgrades.
 
 ## 6. Scaling notes
 

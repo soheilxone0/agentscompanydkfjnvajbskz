@@ -153,6 +153,21 @@ def create_app() -> FastAPI:
         }
 
     # --------------------------------------------------------------- dashboard
+    @app.post("/api/auth/session", tags=["system"])
+    async def create_session(body: Optional[Dict[str, Any]] = Body(default=None),
+                             x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+        """Exchange the founder token for a signed, expiring session token."""
+        service.auth.require_founder_or_session(x_founder_token)
+        hours = int((body or {}).get("hours") or 12)
+        ttl = max(1, min(hours, 24 * 30)) * 3600
+        token = service.auth.issue_session("founder", ttl)
+        return {"token": token, "expires_in": ttl, "scheme": "X-Founder-Token"}
+
+    @app.get("/api/auth/session", tags=["system"])
+    async def read_session(x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+        payload = service.auth.verify_session(x_founder_token)
+        return {"valid": payload is not None, "session": payload}
+
     @app.get("/api/dashboard", tags=["dashboard"])
     async def dashboard() -> Dict[str, Any]:
         return service.dashboard()
@@ -163,7 +178,7 @@ def create_app() -> FastAPI:
 
     @app.patch("/api/company", tags=["dashboard"])
     async def patch_company(patch: CompanyPatch, x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
-        service.auth.require_founder(x_founder_token)
+        service.auth.require_founder_or_session(x_founder_token)
         from ..models import CompanyProfile
 
         row = service.db.get_company() or CompanyProfile().model_dump()
@@ -192,7 +207,7 @@ def create_app() -> FastAPI:
 
     @app.post("/api/agents", tags=["agents"])
     async def create_agent(payload: AgentCreate, x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
-        service.auth.require_founder(x_founder_token)
+        service.auth.require_founder_or_session(x_founder_token)
         try:
             agent = service.directory.create(**payload.model_dump())
         except DirectoryError as exc:
@@ -211,7 +226,7 @@ def create_app() -> FastAPI:
     @app.patch("/api/agents/{agent_id}", tags=["agents"])
     async def patch_agent(agent_id: str, patch: AgentPatch,
                           x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
-        service.auth.require_founder(x_founder_token)
+        service.auth.require_founder_or_session(x_founder_token)
         data = {k: v for k, v in patch.model_dump().items() if v is not None}
         try:
             agent = service.directory.update(agent_id, data)
@@ -221,7 +236,7 @@ def create_app() -> FastAPI:
 
     @app.post("/api/agents/{agent_id}/pause", tags=["agents"])
     async def pause_agent(agent_id: str, x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
-        service.auth.require_founder(x_founder_token)
+        service.auth.require_founder_or_session(x_founder_token)
         try:
             agent = service.directory.set_status(agent_id, AgentStatus.PAUSED)
         except DirectoryError as exc:
@@ -230,14 +245,14 @@ def create_app() -> FastAPI:
 
     @app.post("/api/agents/{agent_id}/resume", tags=["agents"])
     async def resume_agent(agent_id: str, x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
-        service.auth.require_founder(x_founder_token)
+        service.auth.require_founder_or_session(x_founder_token)
         agent = service.directory.set_status(agent_id, AgentStatus.ACTIVE)
         return {"agent": agent.model_dump()}
 
     @app.delete("/api/agents/{agent_id}", tags=["agents"])
     async def retire_agent(agent_id: str, hard: bool = Query(default=False),
                            x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
-        service.auth.require_founder(x_founder_token)
+        service.auth.require_founder_or_session(x_founder_token)
         try:
             if hard:
                 service.directory.delete_hard(agent_id)
@@ -273,7 +288,7 @@ def create_app() -> FastAPI:
     @app.post("/api/agents/{agent_id}/rollback/{evolution_id}", tags=["agents", "evolution"])
     async def rollback(agent_id: str, evolution_id: str,
                        x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
-        service.auth.require_founder(x_founder_token)
+        service.auth.require_founder_or_session(x_founder_token)
         try:
             agent = service.evolution.rollback(evolution_id)
         except ValueError as exc:
@@ -282,7 +297,7 @@ def create_app() -> FastAPI:
 
     @app.post("/api/agents/reset-roster", tags=["agents"])
     async def reset_roster(x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
-        service.auth.require_founder(x_founder_token)
+        service.auth.require_founder_or_session(x_founder_token)
         count = service.directory.reset_roster()
         return {"seeded": count}
 
@@ -294,7 +309,7 @@ def create_app() -> FastAPI:
     @app.post("/api/projects", tags=["projects"])
     async def create_project(payload: ProjectCreate,
                              x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
-        service.auth.require_founder(x_founder_token)
+        service.auth.require_founder_or_session(x_founder_token)
         project = service.create_project(goal=payload.goal, name=payload.name,
                                          constraints=payload.constraints, team=payload.team)
         await get_bus().publish("project.created", project_id=project.project_id,
@@ -314,7 +329,7 @@ def create_app() -> FastAPI:
     @app.post("/api/projects/{project_id}/run", tags=["projects"])
     async def run_project(project_id: str, background: bool = Query(default=True),
                           x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
-        service.auth.require_founder(x_founder_token)
+        service.auth.require_founder_or_session(x_founder_token)
         try:
             project = service.get_project(project_id)
         except KeyError as exc:
@@ -327,7 +342,7 @@ def create_app() -> FastAPI:
 
     @app.post("/api/projects/{project_id}/cancel", tags=["projects"])
     async def cancel_project(project_id: str, x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
-        service.auth.require_founder(x_founder_token)
+        service.auth.require_founder_or_session(x_founder_token)
         try:
             project = service.cancel_project(project_id)
         except KeyError as exc:
@@ -345,7 +360,7 @@ def create_app() -> FastAPI:
     @app.post("/api/projects/{project_id}/messages", tags=["projects", "workspace"])
     async def post_message(project_id: str, payload: MessageIn,
                            x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
-        service.auth.require_founder(x_founder_token)
+        service.auth.require_founder_or_session(x_founder_token)
         try:
             message = await service.founder_message(project_id, payload.text, payload.mentions)
         except KeyError as exc:
@@ -355,7 +370,7 @@ def create_app() -> FastAPI:
     @app.post("/api/projects/{project_id}/ask", tags=["projects", "workspace"])
     async def ask_agent(project_id: str, payload: AskIn,
                         x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
-        service.auth.require_founder(x_founder_token)
+        service.auth.require_founder_or_session(x_founder_token)
         try:
             message = await service.ask_agent(project_id, payload.agent_id, payload.question)
         except (KeyError, DirectoryError, ValueError) as exc:
@@ -412,7 +427,7 @@ def create_app() -> FastAPI:
     @app.post("/api/knowledge/text", tags=["knowledge"])
     async def knowledge_text(payload: KnowledgeText,
                              x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
-        service.auth.require_founder(x_founder_token)
+        service.auth.require_founder_or_session(x_founder_token)
         doc = service.knowledge.add_document(
             title=payload.title, text=payload.text, scope=payload.scope,
             tags=payload.tags, allowed_agents=payload.allowed_agents,
@@ -424,7 +439,7 @@ def create_app() -> FastAPI:
     async def knowledge_upload(file: UploadFile = File(...), scope: str = Form(default="shared"),
                                title: Optional[str] = Form(default=None),
                                x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
-        service.auth.require_founder(x_founder_token)
+        service.auth.require_founder_or_session(x_founder_token)
         safe_name = Path(file.filename or "upload.txt").name
         target = ensure_safe_path(service.knowledge.settings.uploads_dir, safe_name)
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -445,7 +460,7 @@ def create_app() -> FastAPI:
 
     @app.delete("/api/knowledge/{doc_id}", tags=["knowledge"])
     async def knowledge_delete(doc_id: str, x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
-        service.auth.require_founder(x_founder_token)
+        service.auth.require_founder_or_session(x_founder_token)
         try:
             service.knowledge.delete(doc_id)
         except Exception as exc:
@@ -461,7 +476,7 @@ def create_app() -> FastAPI:
           {"documents": [{"title", "content"|"text", "scope", "tags", "allowed_agents"}]}
           {"knowledge_bases": [{"name", "documents": [...]}]}     (WeKnora export)
         """
-        service.auth.require_founder(x_founder_token)
+        service.auth.require_founder_or_session(x_founder_token)
         docs: List[Dict[str, Any]] = []
         if isinstance(payload.get("documents"), list):
             docs.extend(payload["documents"])
@@ -486,7 +501,7 @@ def create_app() -> FastAPI:
 
     @app.post("/api/knowledge/seed", tags=["knowledge"])
     async def knowledge_seed(x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
-        service.auth.require_founder(x_founder_token)
+        service.auth.require_founder_or_session(x_founder_token)
         count = service.knowledge.seed_from_repo()
         return {"ingested": count, "stats": service.knowledge.stats()}
 
@@ -539,7 +554,7 @@ def create_app() -> FastAPI:
 
     @app.post("/api/openagents/sync", tags=["openagents"])
     async def openagents_sync(x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
-        service.auth.require_founder(x_founder_token)
+        service.auth.require_founder_or_session(x_founder_token)
         return await bridge.sync_company()
 
     @app.post("/api/openagents/events", tags=["openagents"])
@@ -596,7 +611,7 @@ def create_app() -> FastAPI:
     @app.post("/api/consult", tags=["workspace"])
     async def consult(payload: AskIn, x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
         """Ask any agent a question outside a project (ad-hoc consultation room)."""
-        service.auth.require_founder(x_founder_token)
+        service.auth.require_founder_or_session(x_founder_token)
         try:
             message = await service.consult(payload.agent_id, payload.question)
         except (DirectoryError, ValueError) as exc:
@@ -611,7 +626,7 @@ def create_app() -> FastAPI:
     # ---------------------------------------------------------------- backups
     @app.post("/api/admin/backup", tags=["admin"])
     async def backup(x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
-        service.auth.require_founder(x_founder_token)
+        service.auth.require_founder_or_session(x_founder_token)
         path = service.backup()
         return {"backup": str(path), "size": path.stat().st_size}
 

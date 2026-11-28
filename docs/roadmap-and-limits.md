@@ -11,7 +11,7 @@
   approvals, evolution) and a complete REST + SSE API.
 - OpenAgents workspace generation + a bridge mod running inside a real OpenAgents network, in both
   directions.
-- Docker/Compose, CI workflow, 42 tests.
+- Docker/Compose, CI workflow, 43 tests.
 
 ## Limits (stated plainly)
 

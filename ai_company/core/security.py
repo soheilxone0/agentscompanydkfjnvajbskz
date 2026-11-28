@@ -10,9 +10,12 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
+import json
 import re
+import time
 from typing import Any, Dict, Iterable, List, Optional
 
 from .config import Settings, get_settings
@@ -57,6 +60,41 @@ class FounderAuth:
 
     def require_founder(self, provided: Optional[str]) -> None:
         if not self.is_founder(provided):
+            raise AccessDenied("Founder authentication required for this action")
+
+    # ------------------------------------------------- signed session (OIDC-ish)
+    def issue_session(self, subject: str = "founder", ttl_seconds: int = 12 * 3600) -> str:
+        """Signed, expiring session token: ``base64(payload).hmac_sha256``.
+
+        Stateless (no server-side session store) and constant-time verified, so a
+        user system or an SSO proxy can be layered on without touching the API.
+        """
+        payload = {"sub": subject, "iat": int(time.time()), "exp": int(time.time()) + ttl_seconds}
+        body = base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode()).rstrip(b"=")
+        signature = hmac.new(self.settings.founder_token.encode(), body, hashlib.sha256).digest()
+        return f"{body.decode()}.{base64.urlsafe_b64encode(signature).decode().rstrip('=')}"
+
+    def verify_session(self, token: Optional[str]) -> Optional[Dict[str, Any]]:
+        if not token or "." not in token:
+            return None
+        body, _, signature = token.partition(".")
+        expected = hmac.new(self.settings.founder_token.encode(), body.encode(), hashlib.sha256).digest()
+        try:
+            padded = signature + "=" * (-len(signature) % 4)
+            if not hmac.compare_digest(base64.urlsafe_b64decode(padded), expected):
+                return None
+            payload = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+        except Exception:
+            return None
+        if int(payload.get("exp") or 0) < int(time.time()):
+            return None
+        return payload
+
+    def is_founder_or_session(self, provided: Optional[str]) -> bool:
+        return self.is_founder(provided) or self.verify_session(provided) is not None
+
+    def require_founder_or_session(self, provided: Optional[str]) -> None:
+        if not self.is_founder_or_session(provided):
             raise AccessDenied("Founder authentication required for this action")
 
 

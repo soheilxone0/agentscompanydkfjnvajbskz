@@ -3,6 +3,16 @@
 Base URL `http://localhost:8088`. JSON in/out. Sensitive mutations accept `X-Founder-Token`.
 Interactive docs: `/docs` (OpenAPI).
 
+## Auth
+
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/api/auth/session` | `{hours}` + founder token → signed, expiring session token |
+| GET | `/api/auth/session` | validates a token: `{valid, session}` |
+
+Any founder-gated endpoint accepts either the static token (`COMPANY_FOUNDER_TOKEN`) or a session
+token issued here; sessions are HMAC-signed and stateless.
+
 ## System
 
 | Method | Path | Notes |

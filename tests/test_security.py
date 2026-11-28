@@ -146,3 +146,28 @@ def test_decisions_requiring_signoff_create_an_approval(client, company):
         decided = client.post(f"/api/approvals/{approval.approval_id}/decision",
                               json={"approve": False, "note": "not yet"}).json()
         assert decided["approval"]["status"] == "rejected"
+
+
+def test_signed_session_token_flow(client, company):
+    """The founder can exchange the static token for a short-lived signed session."""
+    service = company["service"]
+    service.settings.require_founder_token = True
+    service.settings.founder_token = "session-secret"
+    try:
+        assert client.post("/api/auth/session", json={"hours": 1}).status_code == 403
+        issued = client.post("/api/auth/session", headers={"X-Founder-Token": "session-secret"},
+                             json={"hours": 1}).json()
+        token = issued["token"]
+        assert issued["expires_in"] == 3600
+        # the session token is accepted where the founder token is
+        check = client.get("/api/auth/session", headers={"X-Founder-Token": token}).json()
+        assert check["valid"] is True
+        created = client.post("/api/agents", headers={"X-Founder-Token": token},
+                              json={"agent_id": "scout", "name": "Scout", "role": "Scout"})
+        assert created.status_code in {200, 201}
+        # tampering breaks the signature
+        assert client.get("/api/auth/session",
+                          headers={"X-Founder-Token": token[:-2] + "aa"}).json()["valid"] is False
+        assert service.auth.verify_session(service.auth.issue_session("x", -10)) is None
+    finally:
+        service.settings.require_founder_token = False
