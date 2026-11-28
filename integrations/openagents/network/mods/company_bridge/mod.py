@@ -84,13 +84,50 @@ class NetworkMod(BaseMod):
             channel = (body or {}).get("channel", "board-room")
             if not text:
                 return web.json_response({"ok": False, "error": "text is required"}, status=400)
-            await self.send_event(Event(
-                event_name="company.announce",
-                source_id="mod:./company_bridge",
-                destination_id=f"channel:{channel}",
-                payload={"text": text, "channel": channel},
-            ))
-            return web.json_response({"ok": True, "channel": channel})
+            # NOTE: OpenAgents skips the mod that *sourced* an event
+            # (sdk/event_processor.py: "Skip processing if this mod is the source"),
+            # so the announce must not be sourced by this mod - otherwise its own
+            # company.* handler would never run and nothing reaches the company API.
+            # OpenAgents skips the mod that *sourced* an event
+            # (sdk/event_processor.py: "Skip processing if this mod is the source")
+            # and mods bypass authentication only via network.process_event, so the
+            # announce is delivered internally first and then mirrored to the channel.
+            # 1) the company must always learn about it (direct, not bus-dependent)
+            relayed = await self._relay_to_company(text, channel, "openagents")
+            # 2) and the network's messaging mod should carry it to channel members
+            delivered = False
+            try:
+                response = await self.network.process_event(Event(
+                    event_name="company.announce",
+                    source_id="company-os",
+                    destination_id="channel:" + channel,
+                    payload={"text": text, "channel": channel},
+                ))
+                delivered = bool(getattr(response, "success", False))
+                logger.info("company.announce dispatched: %s", getattr(response, "message", response))
+            except Exception as exc:  # pragma: no cover - diagnostics
+                logger.warning("company.announce dispatch failed: %s", exc)
+            # Also publish it as a thread message on the OpenAgents bus, so agents that
+            # listen to channel traffic (Studio, external adapters) actually see it.
+            posted = False
+            try:
+                await self.network.process_event(Event(
+                    event_name="thread.channel_message.post",
+                    source_id="company_bridge",
+                    destination_id=f"channel:{channel}",
+                    payload={
+                        "channel": channel,
+                        "content": text,
+                        "text": text,
+                        "sender_id": "company_bridge",
+                        "message_type": "chat",
+                    },
+                ))
+                posted = True
+            except Exception as exc:  # pragma: no cover - transport dependent
+                logger.debug("channel mirror failed: %s", exc)
+            return web.json_response({"ok": True, "channel": channel, "mirrored": posted,
+                                      "relayed_to_company": relayed, "delivered": delivered})
 
         async def agent_message(request):
             """Call any company agent (CEO = office director) by HTTP."""
@@ -183,13 +220,43 @@ class NetworkMod(BaseMod):
             logger.warning("Could not attach company routes: %s", exc)
 
     # ------------------------------------------------------------------ events
+    async def _relay_to_company(self, text: str, channel: str, source: str = "openagents") -> bool:
+        """POST an announcement into the company API so the round trip is observable."""
+        if not text:
+            return False
+        try:
+            import aiohttp
+
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
+                async with session.post(
+                    f"{self.company_api_url}/api/openagents/events",
+                    json={
+                        "event_type": "company.announce",
+                        "channel": channel,
+                        "agent_id": source,
+                        "text": text,
+                        "payload": {"source": "openagents_bus"},
+                    },
+                ) as resp:
+                    logger.info("announce relayed to company api: HTTP %s", resp.status)
+                    return resp.status == 200
+        except Exception as exc:  # pragma: no cover - optional bridge
+            logger.debug("could not relay announce: %s", exc)
+            return False
+
     @mod_event_handler("company.*")
     async def handle_company_event(self, event: Event) -> Optional[EventResponse]:
+        payload = event.payload or {}
         logger.info("company_bridge received %s from %s", event.event_name, event.source_id)
+        await self._relay_to_company(
+            str(payload.get("text") or ""),
+            str(payload.get("channel") or "board-room"),
+            str(event.source_id or "openagents"),
+        )
         return EventResponse(
             success=True,
             message=f"company_bridge handled {event.event_name}",
-            data={"event": event.event_name, "payload": event.payload},
+            data={"event": event.event_name, "payload": payload},
         )
 
     @mod_event_handler("thread.channel_message.post")

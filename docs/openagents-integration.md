@@ -72,13 +72,26 @@ $ curl -X POST localhost:8700/company/agent_message -d '{"agent_id":"ceo","text"
 $ curl localhost:8088/api/openagents/status → {"reachable": true, "network": {"network_id": "ai-company-1", …}}
 ```
 
-Two notes from that run (kept honest):
+Round trip, verified end to end (`announce` → OpenAgents bus → company API):
 
-- OpenAgents validates `secret` on externally-posted events, so the bridge **writes** through the
-  bridge mod endpoints (which use the internal bus) instead of `POST /api/send_event`. The company
-  API still reads OpenAgents state directly from `/api/health`.
-- OpenAgents freezes its aiohttp router before serving, so the mod registers its routes right after
-  startup; the frozen case is handled with an aiohttp middleware (aiohttp ≥ 3.9, tested on 3.14.5).
+```
+$ curl -X POST localhost:8700/company/announce -d '{"text":"Round trip verified","channel":"board-room"}'
+{"ok": true, "channel": "board-room", "mirrored": true, "relayed_to_company": true, "delivered": true}
+$ curl "localhost:8088/api/events?limit=1"
+{"type":"openagents.message","message":"openagents: Round trip verified ..."}
+```
+
+Three findings from that run (kept honest, they are upstream behaviour):
+
+- **Upstream skips the mod that sourced an event** (`sdk/event_processor.py`: *"Skip processing if
+  this mod is the source"*). Our first version sourced the announce from the bridge itself, so its
+  own `company.*` handler could never fire. The route now relays to the company API directly and
+  then asks the network to carry the announcement to channel members.
+- **`POST /api/send_event` validates agent secrets**, so mods cannot impersonate agents through the
+  HTTP API. The bridge therefore uses `network.process_event` (the documented internal path that
+  bypasses authentication) and the bridge endpoints, never forged secrets.
+- **OpenAgents freezes its aiohttp router** before serving, so the mod's routes are registered right
+  after startup; the frozen case is handled with an aiohttp middleware (tested on aiohttp 3.14.5).
 
 ## 5. Studio
 

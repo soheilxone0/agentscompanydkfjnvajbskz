@@ -546,7 +546,7 @@ def create_app() -> FastAPI:
     async def openagents_event(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
         """Receive an event mirrored from the OpenAgents workspace."""
         text = str(payload.get("text") or "")[:8000]
-        sender = str(payload.get("source_id") or "openagents")
+        sender = str(payload.get("source_id") or payload.get("agent_id") or "openagents")
         channel = str(payload.get("channel") or "board-room")
         if not text:
             raise HTTPException(status_code=400, detail="text is required")
