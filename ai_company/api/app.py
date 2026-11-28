@@ -558,6 +558,7 @@ def create_app() -> FastAPI:
             project = service.cancel_project(project_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        await get_bus().publish("project.cancelled", project_id=project_id, message="Project cancelled by founder")
         return {"project": project.model_dump()}
 
     @app.get("/api/projects/{project_id}/messages", tags=["projects", "workspace"])
@@ -624,6 +625,8 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ProjectConfigurationError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         await get_bus().publish("approval.decided", project_id=approval.project_id,
                                 message=f"Founder {'approved' if payload.approve else 'rejected'} "
                                         f"{approval.action}")

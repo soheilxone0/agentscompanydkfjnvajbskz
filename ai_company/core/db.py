@@ -298,12 +298,22 @@ class Database:
         return json.loads(rows[0]["data"]) if rows else None
 
     # ----------------------------------------------------------------- projects
-    def save_project(self, project) -> None:
-        self._upsert_model(
-            "projects", "project_id", project,
-            {"status": str(project.status.value if hasattr(project.status, "value") else project.status),
-             "updated_at": project.updated_at},
+    def save_project(self, project) -> bool:
+        """Upsert a project unless a cancellation has already committed.
+
+        A worker may hold an older snapshot while another connection cancels
+        the project. The conflict predicate makes cancellation terminal for
+        ordinary saves; callers that execute work must check the return value.
+        To start work again, create a new project instead of resurrecting one.
+        """
+        status = str(project.status.value if hasattr(project.status, "value") else project.status)
+        cursor = self.execute(
+            "INSERT INTO projects (project_id, data, status, updated_at) VALUES (?,?,?,?) "
+            "ON CONFLICT(project_id) DO UPDATE SET data=excluded.data, status=excluded.status, "
+            "updated_at=excluded.updated_at WHERE projects.status IS NOT 'cancelled'",
+            (project.project_id, self.dump(project), status, project.updated_at),
         )
+        return cursor.rowcount == 1
 
     def save_claimed_project(self, project, run_id: str) -> bool:
         """Checkpoint only while this run still owns a non-cancelled project.
@@ -336,6 +346,10 @@ class Database:
                     raise KeyError(f"Unknown project {project_id}")
                 conn.execute("UPDATE workspace_agent_runs SET state='cancelled', finished_at=? "
                              "WHERE project_id=? AND state='running'", (timestamp, project_id))
+                # Pending requests must not remain actionable after stopping the
+                # project. Previously decided approvals remain historical.
+                conn.execute("UPDATE approvals SET status='cancelled', data=json_set(data, '$.status', 'cancelled') "
+                             "WHERE project_id=? AND status='pending'", (project_id,))
                 row = conn.execute("SELECT data FROM projects WHERE project_id=?", (project_id,)).fetchone()
                 conn.commit()
                 return json.loads(row["data"])
@@ -416,6 +430,21 @@ class Database:
              self.dump(message), message.created_at),
         )
 
+    def save_message_if_project_active(self, message, project_id: str) -> bool:
+        """Insert a new model response only if its project is not cancelled.
+
+        The predicate and insert are a single SQLite statement; a cancellation
+        committed before the insert wins even on another database connection.
+        """
+        cursor = self.execute(
+            "INSERT INTO messages (message_id, room_id, project_id, sender_id, data, created_at) "
+            "SELECT ?,?,?,?,?,? WHERE EXISTS "
+            "(SELECT 1 FROM projects WHERE project_id=? AND status IS NOT 'cancelled')",
+            (message.message_id, message.room_id, project_id, message.sender_id,
+             self.dump(message), message.created_at, project_id),
+        )
+        return cursor.rowcount == 1
+
     def get_message(self, message_id: str) -> Optional[Dict[str, Any]]:
         rows = self.query("SELECT data FROM messages WHERE message_id=?", (message_id,))
         return json.loads(rows[0]["data"]) if rows else None
@@ -444,6 +473,17 @@ class Database:
         self._upsert_model("artifacts", "artifact_id", artifact,
                            {"project_id": artifact.project_id, "key": artifact.key,
                             "updated_at": artifact.updated_at})
+
+    def save_artifact_if_project_active(self, artifact) -> bool:
+        """Insert a new local-run artifact only while its project is not cancelled."""
+        cursor = self.execute(
+            "INSERT INTO artifacts (artifact_id, data, project_id, key, updated_at) "
+            "SELECT ?,?,?,?,? WHERE EXISTS "
+            "(SELECT 1 FROM projects WHERE project_id=? AND status IS NOT 'cancelled')",
+            (artifact.artifact_id, self.dump(artifact), artifact.project_id, artifact.key, artifact.updated_at,
+             artifact.project_id),
+        )
+        return cursor.rowcount == 1
 
     def save_claimed_artifact(self, artifact, run_id: str) -> bool:
         """Insert a new Workspace artifact only while its run is still active.
@@ -645,13 +685,19 @@ class Database:
         return [json.loads(r["data"]) for r in rows]
 
     # ---------------------------------------------------------------- approvals
-    def save_approval(self, approval) -> None:
-        self.execute(
-            "INSERT INTO approvals (approval_id, project_id, data, status, created_at) VALUES (?, ?, ?, ?, ?) "
-            "ON CONFLICT(approval_id) DO UPDATE SET data=excluded.data, status=excluded.status",
+    def save_approval(self, approval) -> bool:
+        """Create or decide an approval only while its project is not cancelled."""
+        cursor = self.execute(
+            "INSERT INTO approvals (approval_id, project_id, data, status, created_at) "
+            "SELECT ?,?,?,?,? WHERE EXISTS "
+            "(SELECT 1 FROM projects WHERE project_id=? AND status IS NOT 'cancelled') "
+            "ON CONFLICT(approval_id) DO UPDATE SET data=excluded.data, status=excluded.status "
+            "WHERE approvals.project_id=excluded.project_id AND EXISTS "
+            "(SELECT 1 FROM projects WHERE project_id=excluded.project_id AND status IS NOT 'cancelled')",
             (approval.approval_id, approval.project_id, self.dump(approval), approval.status,
-             approval.created_at),
+             approval.created_at, approval.project_id),
         )
+        return cursor.rowcount == 1
 
     def get_approval(self, approval_id: str) -> Optional[Dict[str, Any]]:
         rows = self.query("SELECT data FROM approvals WHERE approval_id=?", (approval_id,))

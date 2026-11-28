@@ -19,8 +19,10 @@ def test_wheel_includes_ui_seeds_and_openagents_extensions(tmp_path):
     assert len(wheels) == 1
     with zipfile.ZipFile(wheels[0]) as wheel:
         paths = set(wheel.namelist())
-        assert wheel.read('ai_company/ui/company-illustration.jpg') == (root / 'ai_company/ui/company-illustration.jpg').read_bytes()
-        assert wheel.read('ai_company/runtime/workspace_agents.py') == (root / 'ai_company/runtime/workspace_agents.py').read_bytes()
+        for rel in ('ai_company/ui/company-illustration.jpg', 'ai_company/runtime/workspace_agents.py',
+                    'ai_company/runtime/company_service.py', 'ai_company/core/collaboration.py',
+                    'ai_company/core/db.py', 'ai_company/api/app.py'):
+            assert wheel.read(rel) == (root / rel).read_bytes()
     assert {
         'ai_company/ui/index.html', 'ai_company/ui/app.js', 'ai_company/ui/styles.css',
         'ai_company/ui/company-illustration.jpg', 'ai_company/ui/fonts/LICENSE-Vazirmatn.txt',
@@ -88,7 +90,8 @@ def test_sdist_includes_guides_and_self_hosting_files_without_runtime_data(tmp_p
                     'agents/ceo.yaml', 'tests/conftest.py', 'tests/browser_model_settings.cjs',
                     'integrations/openagents/patches/workspace-agent-replies.patch'}
         assert required <= members.keys()
-        for rel in ('docs/README.fa.md', 'docs/acceptance-report.md', 'scripts/workspace_real_pilot.py'):
+        for rel in ('docs/README.fa.md', 'docs/acceptance-report.md', 'docs/testing.md',
+                    'docs/operations.md', 'docs/api.md', 'scripts/workspace_real_pilot.py'):
             assert archive.extractfile(members[rel]).read() == (root / rel).read_bytes()
         assert not any(p.startswith(('data/', 'openagents_workspace/')) or
                        p.endswith(('.gguf', '.db', '.db-wal', '.db-shm', '.vault.key', '/.env'))

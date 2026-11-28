@@ -55,8 +55,14 @@ For a controlled recovery, stop the company process and preserve the old data di
 - Workspace tokens have broad access, and machine-authored metadata is not proof of human identity. Use a dedicated trusted Workspace; do not share its token with untrusted agents. Privacy checks have time-of-check/time-of-use windows, and local and remote writes cannot be fully atomic.
 - No unrestricted shell, spend or publishing tool is shipped in this control plane. Founder approval records are workflow controls, not a sandbox for arbitrary third-party systems. The legacy SDK network has no built-in authentication and the network control mod holds founder credentials; isolate it. The restricted agent token can still spoof/flood its event sink and should be treated as untrusted.
 
+## Cancellation
+
+Cancelling a project is terminal: create a new project to run or ask the team again. Pending approvals are marked cancelled; previously decided approvals remain in the history. Project status, local model-message/artifact inserts and approval saves are guarded by SQLite predicates, so a cancellation committed first prevents those particular stale writes. A local run also checks for cancellation before and after model calls. The cancellation API attempts to record an audit event; event persistence is best effort.
+
+This is not a transaction over the whole system: a model or integration request already in flight may still run remotely, and other task/event records, Workspace messages or artifact files can race with cancellation. An approval decision that committed before cancellation is historical and is not undone. Do not rely on cancellation as a guarantee that every external action was prevented; no automatic spend or publishing integration is supplied.
+
 ## Limits and monitoring
 
-Use **one company server process** with its own SQLite file. SQLite claim transactions have been tested with independent connections in threads, not as a multi-process production architecture. No distributed broker, worker recovery or multi-node scheduling is implemented. Local project SSE is in-process; proxy streaming without buffering.
+Use **one company server process** with its own SQLite file. SQLite claim and cancellation transactions have been tested with independent connections in threads, not as a multi-process production architecture. No distributed broker, worker recovery or multi-node scheduling is implemented. Local project SSE is in-process; proxy streaming without buffering.
 
 Review dashboard, `/api/projects/{id}/report`, `/api/events`, `/api/usage/agents`, and `/api/openagents/workspace/status`. Real provider usage can be estimated or reported after a call; slow or in-flight calls may overrun time/token estimates. The Workspace runtime has an outer time limit but cancellation of a client request does not guarantee inference stops at the remote provider. There is no monetary spending cap. Known model prices are indicative; unknown prices are `null`, not zero. See [models](models.md).

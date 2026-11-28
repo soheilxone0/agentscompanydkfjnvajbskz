@@ -22,7 +22,7 @@ Base URL `http://localhost:8088`; interactive OpenAPI documentation at `/docs`. 
 |---|---|---|
 | POST | `/api/projects` | `{goal, name?, constraints?, goals?, team?, execution_mode?, run?}`; mode `local` or `workspace_agents_preview` |
 | GET | `/api/projects`, `/api/projects/{id}`, `/api/projects/{id}/report` | List/report, including QA and usage |
-| POST | `/api/projects/{id}/run?background=true`, `/cancel` | Start or cancel; preview runs require a new draft |
+| POST | `/api/projects/{id}/run?background=true`, `/cancel` | Start or cancel; cancellation is terminal and pending approvals are cancelled |
 | GET/POST | `/api/projects/{id}/messages` | Transcript / authenticated founder message |
 | POST | `/api/projects/{id}/ask` | Ask a team member; preview routing is subject to live-run limits |
 | GET | `/api/projects/{id}/artifacts/{artifact_id}` | Artifact |
@@ -56,6 +56,8 @@ curl -fsS http://localhost:8088/api/projects/PROJECT_ID/messages \
   -H "X-Founder-Token: $COMPANY_FOUNDER_TOKEN"
 curl -N http://localhost:8088/api/stream -H "X-Founder-Token: $COMPANY_FOUNDER_TOKEN"
 ```
+
+Cancelled projects cannot be restarted, messaged, or have pending approvals decided; create a new project instead. Cancellation does not guarantee that a remote model or other already-started side effect has stopped. See [operations](operations.md#cancellation).
 
 Workspace preview requires the separate patched Workspace and configuration in [openagents-integration.md](openagents-integration.md). New evaluations expose normalized `model_verdict`, effective gate `verdict`, and `gate_reasons` (validation reasons, not a second QA review); older records may lack these fields. In either mode QA is supplied at most 6,000 deliverable characters; if the artifact is longer, the gate requests changes rather than approving an unseen remainder. Revision and summary prompts can use labelled excerpts.
 

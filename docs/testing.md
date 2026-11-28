@@ -6,18 +6,24 @@ Executed in the local Python 3.11 virtualenv after the Workspace, planner, authe
 
 ```text
 $ COMPANY_LLM_PROVIDER=mock .venv/bin/python -m pytest tests -q
-........................................................................ [ 33%]
-........................................................................ [ 66%]
-........................................................................ [ 99%]
-.                                                                        [100%]
-217 passed in 62.78s
+........................................................................ [ 30%]
+........................................................................ [ 61%]
+........................................................................ [ 92%]
+.................                                                        [100%]
+233 passed in 66.22s
 ```
 
 These are **offline regressions**, not proof of a real-model acceptance scenario. Most collaboration tests use the deterministic mock; `tests/test_workspace_agents.py` uses an ONM/SDK double. Tests cover company API/lifecycle, local orchestration and budgets, scoped/project knowledge, document limits, founder authentication, encrypted credentials, cross-provider/endpoint key isolation, privileged integration configuration, QA scoring and gate explanations, identical revisions, incomplete review input and provider/local output limits, cancellation/claims, Workspace event signatures/routing, bridge behavior, per-attempt usage and wheel contents. SQLite concurrency tests use independent connections in threads, not separate production processes. Byte compilation, JavaScript syntax checks and `git diff --check` also passed.
 
+A prior rerun exposed a local cancellation race in which a stale worker could restore a `running` status. The fix makes ordinary project saves conditional on the stored status; local model-message, artifact and approval writes have their own cancellation predicates. Tests exercise stale snapshots, concurrent independent SQLite connections, a cancellation during a mock model call, a cancellation at the response-write boundary, planner retry, pending approvals and cleanup of a task cancelled before it starts. A separate isolated mock-API stress check cancelled 50 projects and checked their stored statuses after the tasks settled. These tests do not prove distributed scheduling or atomicity of every side effect; remote calls can continue, and filesystem, Workspace, event and other writes have separate boundaries.
+
+The current internal allowlist of execution error types was reviewed at its raise sites. Added regression cases verify that sample model error details do not enter API responses, project history or logs, and that Workspace response/exception details are absent from bridge errors. The allowlist relies on those internal exception messages remaining sanitized, and this targeted check is **not** a comprehensive security review.
+
 A wheel and a source distribution were built without build-dependency downloads; the sdist was rebuilt into a wheel. Both contained the current UI/runtime, 12 seeds, SDK bridge and patches, without local model/database/vault files. The sdist also includes the self-hosting configuration, agent profiles, scripts, tests and guides. The distribution regression installs the wheel into an isolated target using existing dependencies and starts it outside the checkout, verifying 13 generated YAML profiles and 12 seed documents.
 
-Separately, the final core wheel and its dependencies were installed from the package index into a fresh Python 3.11 virtualenv. `pip check` passed; a TestClient smoke verified founder authentication, static assets, 13 profiles and 12 seeds. The resolved versions included FastAPI 0.165.0, Pydantic 2.14.4, HTTPX 0.29.0, cryptography 50.0.2 and Uvicorn 0.55.0. TestClient emitted a Starlette warning about HTTPX deprecation. This was a **core-only** installation, not a fresh optional SDK/Workspace install, a container build or a production deployment.
+Separately, the final core wheel and its dependencies were installed from the package index into a fresh Python 3.11 virtualenv. `pip check` passed; a TestClient smoke verified founder authentication, static assets, 13 profiles, 12 seeds, terminal cancellation and pending-approval cancellation. The resolved versions included FastAPI 0.165.0, Pydantic 2.14.4, HTTPX 0.29.0, cryptography 50.0.2 and Uvicorn 0.55.0. TestClient emitted a Starlette warning about HTTPX deprecation. This was a **core-only** installation, not a fresh optional SDK/Workspace install, a container build or a production deployment.
+
+GitHub Actions [PR run 46171146728](https://github.com/soheilxone0/agentscompanydkfjnvajbskz/actions/runs/46171146728) passed on Python **3.10, 3.11 and 3.12** at commit `8ab1bb9`. Each job installed `requirements-dev.txt` (including the optional SDK), compiled the modules, ran the offline mock suite and smoke-tested the mock API from the checkout. This does not verify a fresh wheel with the SDK, a real Workspace integration, real-model acceptance or deployment. GitHub warned that `actions/checkout@v4` and `actions/setup-python@v5` target deprecated Node.js 20 and are being forced onto Node.js 24.
 
 ## Official Workspace
 
@@ -40,4 +46,4 @@ The more compact Phi model was created by **requantizing an already quantized mo
 
 ## Not tested
 
-Docker/Compose builds, CI matrix, a fresh production deployment, external WeKnora compatibility, multi-process company scheduling and production-scale security have not been verified here. API clients, network boundaries, model quality, pricing, data handling, model licences and backups must be tested in the target environment.
+Docker/Compose builds, a fresh wheel with the optional SDK, a fresh production deployment, external WeKnora compatibility, multi-process company scheduling and production-scale security have not been verified here. API clients, network boundaries, model quality, pricing, data handling, model licences and backups must be tested in the target environment.

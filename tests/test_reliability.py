@@ -331,6 +331,32 @@ async def test_unexpected_model_exception_records_unknown_usage_and_is_sanitized
     assert 'private provider detail' not in json.dumps(usage) + caplog.text
 
 
+@pytest.mark.parametrize(('error', 'expected'), [
+    ('HTTP 429: private-provider-detail-must-not-leak', 'HTTP 429'),
+    ('ReadTimeout: private-provider-detail-must-not-leak', 'ReadTimeout'),
+    ('private-provider-detail-must-not-leak', 'provider error'),
+])
+def test_model_failure_category_is_safe_through_project_api_and_history(client, company, monkeypatch,
+                                                                        caplog, error, expected):
+    from ai_company.core import collaboration
+    from ai_company.core.llm import LLMResponse
+
+    class BrokenModel:
+        async def chat(self, *args, **kwargs):
+            return LLMResponse(text='', provider='openai-compatible', model='offline', error=error)
+
+    monkeypatch.setattr(collaboration, 'build_llm', lambda *args, **kwargs: BrokenModel())
+    service = company['service']
+    project = service.create_project(goal='Check a model failure diagnostic')
+    response = client.post(f'/api/projects/{project.project_id}/run?background=false')
+    report = service.project_report(project.project_id)
+    assert response.status_code == 502
+    assert f'CEO planning failed ({expected})' in response.text
+    assert report['project']['status'] == 'failed'
+    assert f'CEO planning failed ({expected})' in report['project']['stop_reason']
+    assert 'private-provider-detail-must-not-leak' not in response.text + json.dumps(report) + caplog.text
+
+
 @pytest.mark.asyncio
 async def test_usage_meter_failure_warns_without_disclosing_exception_or_losing_response(company, monkeypatch, caplog):
     from ai_company.core import db

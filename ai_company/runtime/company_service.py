@@ -87,7 +87,6 @@ class CompanyService:
         self.evolution = self.engine.evolution
         self._runs: Dict[str, asyncio.Task] = {}
         self._workspace_runtimes: Dict[str, Any] = {}
-        self._cancelled: set[str] = set()
 
     # ================================================================= projects
     def create_project(self, *, goal: str, name: Optional[str] = None,
@@ -137,7 +136,6 @@ class CompanyService:
         # Change the project and its durable Workspace claim in one transaction;
         # do not overwrite a newer budget checkpoint with a stale Python object.
         project = Project(**self.db.cancel_project(project_id, now_ts()))
-        self._cancelled.add(project_id)
         task = self._runs.get(project_id)
         if task and not task.done():
             task.cancel()
@@ -227,7 +225,9 @@ class CompanyService:
                         raise asyncio.CancelledError from exc
                     raise ProjectExecutionError("Workspace run claim was lost; failure could not be saved") from None
             else:
-                self.db.save_project(failed)
+                if not self.db.save_project(failed):
+                    claim_state = "cancelled"
+                    raise asyncio.CancelledError from exc
             await get_bus().publish("project.failed", project_id=project.project_id,
                                     message=failed.stop_reason)
             raise ProjectExecutionError(public_error) from None
@@ -238,10 +238,11 @@ class CompanyService:
     def start_project(self, project_id: str, request_text: Optional[str] = None) -> RunHandle:
         """Launch a project run in the background (non-blocking for the UI)."""
         project = self.get_project(project_id)
+        if project.status == ProjectStatus.CANCELLED:
+            raise ProjectConfigurationError("Cancelled projects cannot be restarted; create a new project")
         if self.is_running(project_id) or project.status in {ProjectStatus.RUNNING, ProjectStatus.PLANNING}:
             return RunHandle(project_id=project_id, status="already_running")
         workspace_run_id = self._claim_workspace_run(project)
-        self._cancelled.discard(project_id)
 
         async def _runner():
             try:
@@ -251,17 +252,29 @@ class CompanyService:
                 raise
             except Exception as exc:  # already recorded by run_project_async
                 logger.error("Project %s failed (%s)", project_id, type(exc).__name__)
-            finally:
-                # Also releases a claim if cancellation happened before the run began.
-                self._finish_workspace_claim(project_id, workspace_run_id, "cancelled")
-                self._runs.pop(project_id, None)
 
         task = asyncio.create_task(_runner())
         self._runs[project_id] = task
+
+        def _cleanup(finished: asyncio.Task) -> None:
+            # A task cancelled before its coroutine first runs never enters its
+            # try/finally. A done callback also releases that run's claim and
+            # must not remove a newer task for the same project.
+            try:
+                self._finish_workspace_claim(project_id, workspace_run_id, "cancelled")
+            except Exception as exc:
+                logger.error("Project cleanup failed (%s)", type(exc).__name__)
+            finally:
+                if self._runs.get(project_id) is finished:
+                    self._runs.pop(project_id, None)
+
+        task.add_done_callback(_cleanup)
         return RunHandle(project_id=project_id, status="running")
 
     async def run_project_blocking(self, project_id: str, request_text: Optional[str] = None) -> Project:
         project = self.get_project(project_id)
+        if project.status == ProjectStatus.CANCELLED:
+            raise ProjectConfigurationError("Cancelled projects cannot be restarted; create a new project")
         if self.is_running(project_id) or project.status in {ProjectStatus.RUNNING, ProjectStatus.PLANNING}:
             raise ProjectRunningError("Project is already running")
         workspace_run_id = self._claim_workspace_run(project)
@@ -292,6 +305,8 @@ class CompanyService:
     async def founder_message(self, project_id: str, text: str,
                               mentions: Optional[List[str]] = None) -> Message:
         project = self.get_project(project_id)
+        if project.status == ProjectStatus.CANCELLED:
+            raise ValueError("Project is cancelled; create a new project to continue")
         from .workspace_agents import MODE, WorkspaceAgentsError
         if project.metadata.get("execution_mode") == MODE:
             runtime = self._workspace_runtimes.get(project_id)
@@ -306,7 +321,8 @@ class CompanyService:
                         topic=project.goal, members=project.team + ["ceo"])
             self.db.save_room(room)
             project.room_id = room.room_id
-            self.db.save_project(project)
+            if not self.db.save_project(project):
+                raise ValueError("Project is cancelled; create a new project to continue")
         message = await self.engine.post_human_message(project.room_id, text, "founder", project_id, mentions)
         # Autonomous participation: a founder message wakes the mentioned agents
         # (or the CEO when nobody is addressed), instead of waiting for the next round.
@@ -346,6 +362,8 @@ class CompanyService:
     async def ask_agent(self, project_id: str, agent_id: str, question: str) -> Message:
         """Founder asks a specific agent a question inside the project room."""
         project = self.get_project(project_id)
+        if project.status == ProjectStatus.CANCELLED:
+            raise ValueError("Project is cancelled; create a new project to continue")
         from .workspace_agents import MODE
         if project.metadata.get("execution_mode") == MODE:
             raise ValueError("Use the project message endpoint with a mention for Workspace agent runs")
@@ -423,15 +441,19 @@ class CompanyService:
     # ================================================================ approval
     def request_approval(self, project_id: str, *, action: str, summary: str,
                          requested_by: str = "ceo", payload: Optional[Dict[str, Any]] = None) -> ApprovalRequest:
+        project = self.get_project(project_id)
+        if project.status == ProjectStatus.CANCELLED:
+            raise ProjectConfigurationError("Cannot request an approval for a cancelled project")
         approval = ApprovalRequest(
             project_id=project_id, action=action, summary=summary, requested_by=requested_by,
             payload=payload or {},
         )
-        self.db.save_approval(approval)
-        project = self.get_project(project_id)
+        if not self.db.save_approval(approval):
+            raise ProjectConfigurationError("Cannot request an approval for a cancelled project")
         project.status = ProjectStatus.AWAITING_APPROVAL
         project.updated_at = now_ts()
-        self.db.save_project(project)
+        if not self.db.save_project(project):
+            raise ProjectConfigurationError("Project was cancelled while the approval was requested")
         return approval
 
     def list_approvals(self, status: Optional[str] = None) -> List[ApprovalRequest]:
@@ -444,13 +466,16 @@ class CompanyService:
         if not row:
             raise KeyError(f"Unknown approval {approval_id}")
         approval = ApprovalRequest(**row)
+        project = self.get_project(approval.project_id)
+        if project.status == ProjectStatus.CANCELLED:
+            raise ProjectConfigurationError("Cannot decide an approval for a cancelled project")
         approval.status = "approved" if approve else "rejected"
         approval.decided_by = "founder"
         approval.note = note
         approval.decided_at = now_ts()
-        self.db.save_approval(approval)
+        if not self.db.save_approval(approval):
+            raise ProjectConfigurationError("Cannot decide an approval for a cancelled project")
 
-        project = self.get_project(approval.project_id)
         decision_id = approval.payload.get("decision_id")
         decision_row = self.db.get_decision(decision_id) if decision_id else None
         if decision_row:
@@ -465,7 +490,8 @@ class CompanyService:
             if not pending:
                 project.status = ProjectStatus.COMPLETED if not rejected and approved_task else ProjectStatus.REVIEW
         project.updated_at = now_ts()
-        self.db.save_project(project)
+        if not self.db.save_project(project):
+            raise ProjectConfigurationError("Project was cancelled while the approval was decided")
         return approval
 
     # ================================================================= agents

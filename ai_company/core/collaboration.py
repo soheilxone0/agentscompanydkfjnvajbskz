@@ -156,6 +156,19 @@ class CollaborationEngine:
         )
 
     # ================================================================= helpers
+    def _ensure_project_not_cancelled(self, project_id: str) -> bool:
+        """Stop a local run when cancellation is observed; tolerate ad-hoc rooms."""
+        current = self.db.get_project(project_id)
+        if current and current.get("status") == ProjectStatus.CANCELLED.value:
+            raise asyncio.CancelledError("Project was cancelled")
+        return current is not None
+
+    def _save_project_or_cancel(self, project: Project) -> None:
+        # A separate check and save would allow an already committed
+        # cancellation to be overwritten by this run's stale in-memory object.
+        if not self.db.save_project(project):
+            raise asyncio.CancelledError("Project was cancelled")
+
     async def _emit(self, type: str, **kwargs) -> EventRecord:
         return await self.bus.publish(type, **kwargs)
 
@@ -231,6 +244,7 @@ class CollaborationEngine:
         update_project: bool = True,
     ) -> TurnOutcome:
         """One focused contribution from one agent, with knowledge + memory."""
+        tracked_project = self._ensure_project_not_cancelled(project.project_id)
         stop = budget.check()
         if stop:
             budget.stop_reason = stop
@@ -246,8 +260,12 @@ class CollaborationEngine:
         query = f"{project.goal} {instructions}"
         context = await asyncio.to_thread(self.knowledge.answer_context, query, scopes=agent.knowledge_scopes,
                                           agent_id=agent.agent_id, project_id=project.project_id, top_k=3)
+        if tracked_project:
+            self._ensure_project_not_cancelled(project.project_id)
         citations = context.get("citations", [])
         app_results = await Integrations(self.settings, self.db).context_for_agent(agent.agent_id)
+        if tracked_project:
+            self._ensure_project_not_cancelled(project.project_id)
         app_context = "\n\n".join(
             f"[{r['name']}] {r['text'][:3000]}" if r["ok"] else f"[{r['name']}] unavailable: {r['error']}"
             for r in app_results
@@ -326,6 +344,8 @@ Reply in the same language as the founder's request unless the founder requests 
             budget.stop_reason = f"time budget exhausted ({budget.max_seconds}s)"
             raise GuardrailError(budget.stop_reason) from exc
         budget.tokens += response.tokens_in + response.tokens_out
+        if tracked_project:
+            self._ensure_project_not_cancelled(project.project_id)
         if response.error:
             raise ModelRunError(f"Model call failed for {agent.agent_id} ({safe_model_error(response.error)})")
         data = parse_json(response.text, {})
@@ -369,12 +389,16 @@ Reply in the same language as the founder's request unless the founder requests 
                 "app_sources": [{"app_id": r["app_id"], "name": r["name"], "ok": r["ok"], "error": r["error"]} for r in app_results],
             },
         )
-        self.db.save_message(message, project_id=project.project_id)
+        if tracked_project:
+            if not self.db.save_message_if_project_active(message, project.project_id):
+                raise asyncio.CancelledError("Project was cancelled before its response could be saved")
+        else:
+            self.db.save_message(message, project_id=project.project_id)
 
         # accounting + memory (attempt and token totals were recorded above)
         if update_project and project.status in {ProjectStatus.PLANNING, ProjectStatus.RUNNING} and self.db.get_project(project.project_id):
             project.usage.update({"turns": budget.turns, "tokens": budget.tokens, "rounds": budget.rounds})
-            self.db.save_project(project)
+            self._save_project_or_cancel(project)
         # Do not overwrite a status/model change made while the model was responding.
         agent = self.directory.get(agent.agent_id)
         agent.metrics.turns += 1
@@ -450,7 +474,7 @@ Reply in the same language as the founder's request unless the founder requests 
                 "message_id": message_id, "created_at": now_ts()}
         queue.append(item)
         project.metadata["handoffs"] = queue[-8:]  # type: ignore[attr-defined]
-        self.db.save_project(project)
+        self._save_project_or_cancel(project)
         return item
 
     def _owner_for_question(self, question: str, project: Project) -> Optional[str]:
@@ -503,7 +527,7 @@ Reply in the same language as the founder's request unless the founder requests 
             except GuardrailError:
                 pending.append(item)
         project.metadata["handoffs"] = pending  # type: ignore[attr-defined]
-        self.db.save_project(project)
+        self._save_project_or_cancel(project)
         return answered
 
     @staticmethod
@@ -519,6 +543,7 @@ Reply in the same language as the founder's request unless the founder requests 
     # =============================================================== planning
     async def plan_project(self, project: Project, founder_request: str,
                            budget: BudgetState, *, checkpoint: Optional[Callable[[], None]] = None) -> Dict[str, Any]:
+        self._ensure_project_not_cancelled(project.project_id)
         ceo = self.directory.get_ceo()
         roster = [a for a in self.directory.list()
                   if not a.is_ceo and a.status == AgentStatus.ACTIVE]
@@ -555,6 +580,7 @@ keep each task description under 20 words. Return valid JSON without comments.
         # separate model attempt. Do not silently replace an entirely invalid
         # model team with a policy-generated roster.
         for attempt in range(2):
+            self._ensure_project_not_cancelled(project.project_id)
             stop = budget.check()
             if stop:
                 budget.stop_reason = stop
@@ -586,6 +612,7 @@ keep each task description under 20 words. Return valid JSON without comments.
                 budget.stop_reason = f"time budget exhausted ({budget.max_seconds}s)"
                 raise GuardrailError(budget.stop_reason) from exc
             budget.tokens += response.tokens_in + response.tokens_out
+            self._ensure_project_not_cancelled(project.project_id)
             if checkpoint is not None:
                 checkpoint()  # a remote cancellation prevents another attempt
             if response.error:
@@ -689,7 +716,10 @@ keep each task description under 20 words. Return valid JSON without comments.
             max_rounds=self.settings.max_rounds, max_turns=self.settings.max_turns,
             max_seconds=self.settings.max_seconds, max_tokens=self.settings.max_tokens_budget,
         )
-        if project.status in {ProjectStatus.COMPLETED, ProjectStatus.CANCELLED}:
+        self._ensure_project_not_cancelled(project.project_id)
+        if project.status == ProjectStatus.CANCELLED:
+            raise asyncio.CancelledError("Project was cancelled")
+        if project.status == ProjectStatus.COMPLETED:
             return project
 
         # Refresh an existing room before the first write (the founder may have
@@ -699,7 +729,7 @@ keep each task description under 20 words. Return valid JSON without comments.
             project.room_id = current["room_id"]
         project.status = ProjectStatus.PLANNING
         project.updated_at = now_ts()
-        self.db.save_project(project)
+        self._save_project_or_cancel(project)
         await self._emit("project.started", project_id=project.project_id,
                          message=f"Project '{project.name}' started for: {founder_request[:160]}")
 
@@ -711,7 +741,7 @@ keep each task description under 20 words. Return valid JSON without comments.
             topic=project.goal, members=["ceo"])
         self.db.save_room(room)
         project.room_id = room.room_id
-        self.db.save_project(project)
+        self._save_project_or_cancel(project)
 
         self._system_message(room.room_id, f"Founder request: {founder_request}", project_id=project.project_id)
         await self._emit("room.created", project_id=project.project_id, room_id=room.room_id,
@@ -736,7 +766,7 @@ keep each task description under 20 words. Return valid JSON without comments.
         self.db.save_room(room)
         if not project.name:
             project.name = (plan.get("project_name") or project.goal[:48] or "New project").strip()
-        self.db.save_project(project)
+        self._save_project_or_cancel(project)
 
         tasks: List[Task] = []
         role_to_task: Dict[str, Task] = {}
@@ -761,13 +791,14 @@ keep each task description under 20 words. Return valid JSON without comments.
         project.workflow = [{"task_id": t.task_id, "title": t.title, "owner": t.assignee,
                              "description": t.description, "status": t.status.value, "order": i + 1}
                             for i, t in enumerate(tasks)]
-        self.db.save_project(project)
+        self._save_project_or_cancel(project)
         workflow_text = "\n".join(f"{i+1}. @{t.assignee}: {t.title} — {t.description}" for i, t in enumerate(tasks))
         goal_text = "\n".join(f"• {g['name']} (weight {g['weight']}, minimum {g['threshold']}/10)" for g in project.goals)
         plan_message = Message(room_id=room.room_id, sender_id=ceo.agent_id, sender_kind="agent",
                                intent="chair", text=f"CEO work plan\n{workflow_text}\n\nSuccess criteria\n{goal_text}",
                                metadata={"project_id": project.project_id, "kind": "plan", "provider": plan.get("_provider", ""), "model": plan.get("_model", "")})
-        self.db.save_message(plan_message, project_id=project.project_id)
+        if not self.db.save_message_if_project_active(plan_message, project.project_id):
+            raise asyncio.CancelledError("Project was cancelled before its plan could be saved")
         await self._emit("room.message", room_id=room.room_id, project_id=project.project_id,
                          agent_id=ceo.agent_id, message="CEO assigned work and success criteria",
                          payload={"message_id": plan_message.message_id})
@@ -780,7 +811,7 @@ keep each task description under 20 words. Return valid JSON without comments.
             decisions.append(decision)
 
         project.status = ProjectStatus.RUNNING
-        self.db.save_project(project)
+        self._save_project_or_cancel(project)
         await self._emit("project.staffed", project_id=project.project_id,
                          message=f"Team: {', '.join(project.team)}",
                          payload={"tasks": [t.task_id for t in tasks],
@@ -1044,7 +1075,8 @@ keep each task description under 20 words. Return valid JSON without comments.
                 summary=f"Approve the resolution of '{decision.topic}': {decision.resolution[:280]}",
                 requested_by="ceo", payload={"decision_id": decision.decision_id},
             )
-            self.db.save_approval(approval)
+            if not self.db.save_approval(approval):
+                raise asyncio.CancelledError("Project was cancelled before its approval could be requested")
             await self._emit("approval.requested", project_id=project.project_id, agent_id="ceo",
                              room_id=room.room_id, message=f"Founder approval needed: {decision.topic}"[:200],
                              payload={"approval_id": approval.approval_id, "action": "publish"})
@@ -1108,7 +1140,8 @@ keep each task description under 20 words. Return valid JSON without comments.
             version=(existing or {}).get("version", 0) + 1,
             citations=(outcome.message.metadata or {}).get("citations", []),
         )
-        self.db.save_artifact(artifact)
+        if not self.db.save_artifact_if_project_active(artifact):
+            raise asyncio.CancelledError("Project was cancelled before its artifact could be saved")
         self._write_artifact_file(artifact)
         owner_task.status = TaskStatus.WAITING_FOR_REVIEW
         owner_task.result = outcome.message.text[:2000]
@@ -1264,13 +1297,13 @@ keep each task description under 20 words. Return valid JSON without comments.
         project.final_report = self._build_report(project, plan, tasks, decisions, artifact_row or {}, budget, stop_reason)
         project.usage = budget.snapshot()
         project.updated_at = now_ts()
-        self.db.save_project(project)
+        self._save_project_or_cancel(project)
 
         # evolution: let each participant learn from the run
         if self.settings.evolution_enabled:
             evolved = await self.evolution.evolve_team(project, room.room_id, decisions, tasks)
             project.evolved_agents = evolved
-            self.db.save_project(project)
+            self._save_project_or_cancel(project)
 
         await self._emit("project.finished", project_id=project.project_id,
                          message=f"Project finished: {project.status} ({stop_reason})",

@@ -125,6 +125,27 @@ async def test_private_thread_message_file_and_import_are_deduplicated(linked):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(('mode', 'expected'), [
+    ('response', 'Workspace request rejected (HTTP 500)'),
+    ('timeout', 'Workspace connection failed (ReadTimeout)'),
+])
+async def test_bridge_failure_does_not_expose_response_or_exception_details(company, mode, expected):
+    marker = 'private-workspace-detail-must-not-leak'
+
+    def handler(request):
+        if mode == 'timeout':
+            raise httpx.ReadTimeout(marker, request=request)
+        return httpx.Response(500, text=marker)
+
+    bridge = WorkspaceBridge(company['settings'], company['service'].db)
+    async with httpx.AsyncClient(base_url='http://workspace.test', transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(WorkspaceBridgeError) as error:
+            await bridge._request(client, 'GET', '/v1/discover')
+    assert str(error.value) == expected
+    assert marker not in str(error.value)
+
+
+@pytest.mark.asyncio
 async def test_retry_after_lost_ack_does_not_duplicate(linked):
     bridge, upstream, service, project, room = linked
     service.db.save_message(Message(room_id=room.room_id, sender_id="ceo", text="One message"), project.project_id)
