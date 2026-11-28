@@ -289,17 +289,36 @@ class KnowledgeBase:
     ) -> List[Citation]:
         if not query.strip():
             return []
-        search_scopes = list(scopes or ["shared"])
+        if scopes:
+            search_scopes = list(scopes)
+        elif agent_id:
+            # an agent's own scopes + shared
+            agent = get_db().get_agent(agent_id) or {}
+            search_scopes = list(agent.get("knowledge_scopes") or []) + ["shared"]
+        else:
+            # admin / founder search without a scope sees the whole company
+            search_scopes = [d.scope for d in self.list_docs()] or ["shared"]
         if agent_id and "shared" not in search_scopes:
             search_scopes.append("shared")
+        search_scopes = sorted(set(search_scopes))
         rows = self.db.list_chunks(search_scopes)
         docs = {d.doc_id: d for d in self.list_docs()}
         if not rows:
             return []
         q_vec = self.embedder.embed(query)
         q_tokens = set(_tokenize(query))
+        # inverse document frequency so a rare term ("break-even") outranks a common one
+        doc_freq = {}
+        chunk_tokens = [set(_tokenize(row["content"])) for row in rows]
+        for tokens in chunk_tokens:
+            for token in tokens:
+                doc_freq[token] = doc_freq.get(token, 0) + 1
+        total = max(1, len(rows))
+        idf = {t: math.log(1 + total / (1 + doc_freq.get(t, 0))) for t in q_tokens}
+        weights = {t: max(idf[t], 0.05) for t in q_tokens}
+        weight_sum = sum(weights.values()) or 1.0
         results: List[Tuple[float, Dict[str, Any]]] = []
-        for row in rows:
+        for row, tokens in zip(rows, chunk_tokens):
             doc = docs.get(row["doc_id"])
             if doc is None:
                 continue
@@ -312,8 +331,7 @@ class KnowledgeBase:
             if len(vec) != len(q_vec):
                 continue
             cos = sum(a * b for a, b in zip(q_vec, vec))
-            chunk_tokens = set(_tokenize(row["content"]))
-            lexical = len(q_tokens & chunk_tokens) / (len(q_tokens) or 1)
+            lexical = sum(weights[t] for t in q_tokens & tokens) / weight_sum
             score = 0.6 * max(0.0, cos) + 0.4 * lexical
             if score >= min_score:
                 results.append((score, row))
