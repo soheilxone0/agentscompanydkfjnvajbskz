@@ -7,7 +7,9 @@ The brief required OpenAgents to be the **base**, not an inspiration. This is ex
 - Repo: `https://github.com/openagents-org/openagents` (Apache-2.0)
 - Version verified locally: **`openagents 0.9.3.post20`** (`pip install "openagents[sdk]"`)
 - Installed and run with the official CLI: `openagents --no-banner network start <workspace>`
-- Studio served by the network itself (`/studio`) — no npm build required since 0.7.x.
+- Studio is launched with the official CLI: `openagents studio --host localhost --port 8700
+  --studio-port 8050` (frontend on :8050, connected to the network on :8700). The first launch
+  installs the studio package (`npm install` + webpack dev server), so it needs network access once.
 
 ## 2. What is taken from OpenAgents (not reimplemented)
 
@@ -80,7 +82,16 @@ Two notes from that run (kept honest):
 
 ## 5. Studio
 
-With the workspace running, open <http://localhost:8700/studio/>, connect agents
+```bash
+openagents --no-banner network start ./openagents_workspace     # network + API on :8700
+openagents studio --host localhost --port 8700 --studio-port 8050 --no-browser   # Studio UI
+# → http://localhost:8050
+```
+
+The network's own HTTP app meanwhile serves a small company page on <http://localhost:8700/> with
+the live company state, and `/company/*` endpoints as shown above.
+
+With Studio open, connect agents
 (`openagents agent start ./openagents_workspace/agents/ceo.yaml`), and talk to your staff there.
 The same agents remain visible in the company console, because the bridge mirrors channel traffic
 and exposes the company state over the network's HTTP app.

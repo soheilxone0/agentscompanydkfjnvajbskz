@@ -55,21 +55,21 @@ export COMPANY_LLM_API_KEY=ollama                          # ignored by local se
 python -m ai_company.server
 ```
 
-Codex of the stack:
+Layout of the repository:
 
-```
-ai_company/
-  core/        config, sqlite persistence, event bus, LLM layer, knowledge/RAG, security, collaboration engine
-  org/         roster (the 13 seed definitions), directory (CRUD), evolution (self-improvement)
-  runtime/     company service (orchestration façade) + OpenAgents bridge
-  api/         FastAPI app (REST + SSE live feed)
-  ui/          founder console (vanilla JS, no build step)
-agents/        the living YAML definition of every agent (rewritten as they evolve)
-knowledge/seed per-scope knowledge of the company (RAG corpus)
-integrations/openagents/network/mods/company_bridge/   the OpenAgents network mod + agent adapter
-tests/         30 tests, including the full acceptance scenario
-docs/          architecture, operations, self-hosting, licences, test report
-```
+| Path | Contents |
+|---|---|
+| `ai_company/core/` | config, sqlite persistence, event bus, LLM layer, knowledge/RAG, security, collaboration engine |
+| `ai_company/org/` | roster (the 13 seed definitions), directory (CRUD), evolution (self-improvement) |
+| `ai_company/runtime/` | company service (orchestration façade) + OpenAgents bridge |
+| `ai_company/api/` | FastAPI app (REST + SSE live feed) |
+| `ai_company/ui/` | founder console (vanilla JS, no build step) |
+| `agents/` | the living YAML definition of every agent (rewritten as they evolve) |
+| `knowledge/seed/` | per-scope knowledge of the company (RAG corpus) |
+| `integrations/openagents/network/mods/company_bridge/` | OpenAgents network mod + agent adapter |
+| `scripts/demo_company.py` | runs the acceptance scenario in a terminal |
+| `tests/` | 30 tests, including the full acceptance scenario |
+| `docs/` | architecture, operations, self-hosting, licences, test report |
 
 ---
 

@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional
 
 import yaml
 
+from ..core.config import get_settings
 from ..core.db import Database, get_db
 from ..models import AgentProfile, AgentStatus, CompanyProfile, ModelConfig, Skill, now_ts
 from .roster import DEPARTMENTS, ROLE_LABELS, build_roster
@@ -39,7 +40,7 @@ class AgentDirectory:
         """Wipe and recreate the founding roster (keeps projects/messages)."""
         roster = build_roster()
         for agent in roster:
-            self.db.save_agent(agent)
+            self.save(agent)
         if not self.db.get_company():
             company = CompanyProfile()
             self.db.save_company(company)
@@ -99,9 +100,19 @@ class AgentDirectory:
 
     # -------------------------------------------------------------------- write
     def save(self, agent: AgentProfile) -> AgentProfile:
+        """Persist to the database and mirror the definition to ``agents/<id>.yaml``."""
         agent.updated_at = now_ts()
         self.db.save_agent(agent)
+        self._write_yaml(agent)
         return agent
+
+    def _write_yaml(self, agent: AgentProfile) -> None:
+        try:
+            path = Path(get_settings().yaml_agents_dir) / f"{agent.agent_id}.yaml"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(self.to_yaml(agent), encoding="utf-8")
+        except Exception as exc:  # never fail a save because the disk is read-only
+            logger.warning("could not mirror %s.yaml: %s", agent.agent_id, exc)
 
     def create(
         self,

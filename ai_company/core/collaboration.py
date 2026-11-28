@@ -633,7 +633,12 @@ Produce a JSON plan:
     # -------------------------------------------------------------- stances
     async def _collect_stances(self, project: Project, room: Room, decision: Decision,
                                team_ids: List[str], round_no: int, budget: BudgetState) -> None:
-        voters = [a for a in team_ids if a != "ceo"][:5]
+        # every specialist votes: a decision needs the whole team's view, and the
+        # review roles must always be heard (they are the ones who object)
+        ordered = [a for a in team_ids if a != "ceo"]
+        reviewers = [a for a in ordered if a in {"qa_reviewer", "financial_analyst", "legal_risk"}]
+        rest = [a for a in ordered if a not in reviewers]
+        voters = (rest + reviewers)[:6]
         for agent_id in voters:
             if budget.check():
                 return
@@ -653,13 +658,19 @@ Produce a JSON plan:
                                               round_no=round_no, budget=budget, purpose="turn")
             except GuardrailError:
                 return
+            # keep the rationale short: the substantive argument, not the whole message
+            rationale_lines = [
+                ln.strip().lstrip("-").strip()
+                for ln in outcome.message.text.splitlines()
+                if len(ln.strip()) > 30 and not ln.strip().lower().startswith(("i will not sign off", "concretely"))
+            ]
             decision.stances[agent_id] = {
                 "stance": outcome.stance,
-                "rationale": outcome.message.text[:400],
+                "rationale": " ".join(rationale_lines)[:400] or outcome.message.text[:400],
                 "confidence": outcome.confidence,
             }
             if outcome.stance == "object" and not decision.options:
-                decision.options.append(outcome.message.text[:160])
+                decision.options.append((rationale_lines[0] if rationale_lines else outcome.message.text)[:160])
             decision.updated_at = now_ts()
             self.db.save_decision(decision)
 

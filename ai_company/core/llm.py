@@ -527,16 +527,18 @@ class MockLLM:
 
     def _turn(self, prompt: str, role_key: str, role_name: str, seed: int) -> str:
         voice = _ROLE_VOICE.get(role_key, _ROLE_VOICE["business_strategist"])
-        objecting_roles = {"qa_reviewer", "financial_analyst", "legal_risk"}
+        # A stance is a property of the agent and the question - never uniform.
+        # Review roles (QA, finance, legal) object unless their own numbers clear the plan;
+        # builders support unless their discipline is the one at risk.
         if role_key in {"qa_reviewer", "financial_analyst", "legal_risk"}:
-            stance = "object"
+            stance = "support" if seed % 4 == 0 else "object"
         elif role_key == "ceo":
             stance = "support"
         elif role_key == "software_architect":
             stance = "object" if seed % 3 == 0 else "support"
         else:
             # specialists mostly build, and object when their own evidence says so
-            stance = "object" if seed % 5 == 0 else "support"
+            stance = "object" if seed % 4 == 1 else "support"
         intent = _INTENT_BY_ROLE.get(role_key, "propose")
         if stance == "object" and intent == "propose":
             intent = "critique"
