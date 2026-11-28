@@ -44,6 +44,6 @@ knowledge_scopes:
 - shared
 - qa
 learned_notes:
-- Always restate the acceptance metric in numeric form before approving work.
 - When two teammates assume opposite switching costs, name the contradiction explicitly.
+- Always restate the acceptance metric in numeric form before approving work.
 version: 3
