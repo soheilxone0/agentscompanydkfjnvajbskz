@@ -266,6 +266,11 @@ def test_exception_reason_handles_context_multiple_addresses_and_fixed_values():
         exceptions = (ConnectionRefusedError(errno.ECONNREFUSED, "private one"),
                       OSError(errno.ENETUNREACH, "private two"))
     assert exception_reason(Multiple("private message")) == "multiple_errors"
+    # Windows async ConnectEx is reported as ConnectionRefusedError with
+    # errno 22 and WinError 1225, not the common Winsock errno 10061.
+    assert exception_reason(ConnectionRefusedError(errno.EINVAL, "private Windows message")) == "connection_refused"
+    assert exception_reason(ConnectionResetError(errno.EINVAL, "private Windows message")) == "connection_reset"
+    assert exception_reason(PermissionError(errno.EINVAL, "private Windows message")) == "connection_denied"
     assert exception_reason(OSError(876543, "private OS message")) == "unknown"
 
 

@@ -86,15 +86,17 @@ def exception_reason(exc: BaseException | None) -> str:
             reasons.add("dns_temporary" if current.errno in {socket.EAI_AGAIN, 11002} else "dns_failed")
         elif isinstance(current, OSError):
             number = getattr(current, "winerror", None) or current.errno
-            if number in {errno.ECONNREFUSED, 10061}:
+            # Windows asyncio/ConnectEx can raise ConnectionRefusedError with
+            # errno EINVAL and winerror 1225, rather than WSAECONNREFUSED.
+            if isinstance(current, ConnectionRefusedError) or number in {errno.ECONNREFUSED, 10061, 1225}:
                 reasons.add("connection_refused")
             elif number in {errno.ENETUNREACH, 10051}:
                 reasons.add("network_unreachable")
             elif number in {errno.EHOSTUNREACH, 10065}:
                 reasons.add("host_unreachable")
-            elif number in {errno.EACCES, errno.EPERM, 10013}:
+            elif isinstance(current, PermissionError) or number in {errno.EACCES, errno.EPERM, 10013}:
                 reasons.add("connection_denied")
-            elif number in {errno.ECONNRESET, 10054}:
+            elif isinstance(current, ConnectionResetError) or number in {errno.ECONNRESET, 10054}:
                 reasons.add("connection_reset")
         for related in (current.__cause__, current.__context__):
             if related is not None:

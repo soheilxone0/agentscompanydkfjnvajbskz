@@ -217,9 +217,10 @@ const headers = {'X-Founder-Token': token};
     await page.fill('#model-form [name=api_key]','local-refusal-key');
     discovered=page.waitForResponse(r=>r.url().endsWith('/api/model/discover')&&r.request().method()==='POST');
     await page.click('#discover-models');assert.equal((await discovered).status(),502);
-    await page.waitForFunction(()=>document.querySelector('#model-form [data-network-status]')?.textContent.includes('رد شده است'));
+    await page.waitForFunction(()=>{try{return JSON.parse(document.querySelector('#model-form [data-network-report]').value).source==='model_discovery';}catch{return false;}});
     networkReportText=await page.inputValue('#model-form [data-network-report]');networkReport=JSON.parse(networkReportText);
     assert.equal(networkReport.source,'model_discovery');assert.equal(networkReport.diagnostics.failure_reason,'connection_refused');
+    assert((await page.locator('#model-form [data-network-status]').innerText()).includes('رد شده است'));
     assert(!networkReportText.includes('local-refusal-key')&&!networkReportText.includes('127.0.0.1'));
     await page.fill('#model-url',localUrl);await page.fill('#model-form [name=api_key]','  Bearer local-tokenrouter-key  ');
     // A slow, older discovery error must not replace a newer keyless report.
