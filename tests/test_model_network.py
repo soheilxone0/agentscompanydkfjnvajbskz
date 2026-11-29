@@ -190,6 +190,12 @@ def test_proxy_preview_save_and_agent_inheritance_reach_real_local_tls_server(cl
             checked = client.post("/api/model/connection-check", headers=headers,
                                   json={k: v for k, v in preview.items() if k != "api_key"})
             assert checked.status_code == 200 and checked.json()["upstream_status"] == 401
+            d = checked.json()["diagnostics"]
+            assert (d["peer"], d["tcp"], d["proxy"], d["tls"], d["http"], d["http_status"]) == (
+                "proxy", "ok", "ok", "ok", "response", 401)
+            assert d["dns_probe"] == {"scope": "proxy", "result": "ip_literal", "families": ["ipv4"]}
+            assert d["proxy_http_status"] == (200 if scheme == "http" else None)
+            assert "tls-test-key" not in checked.text and route not in checked.text and base_url not in checked.text
             assert TLSModel.received[-1] == ("/v1/models", "")
             listed = client.post("/api/model/discover", headers=headers, json=preview)
             assert listed.status_code == 200 and listed.json()["models"][0]["id"] == "tls/test-model"
@@ -226,11 +232,18 @@ def test_proxy_preview_save_and_agent_inheritance_reach_real_local_tls_server(cl
             json={"provider": "tokenrouter-com", "base_url": base_url,
                   "network_route": f"http://127.0.0.1:{tunnel.port}", "api_key": "tls-test-key"})
         assert failed.status_code == 502
+        d = failed.json()["diagnostics"]
+        assert (d["peer"], d["tcp"], d["proxy"], d["tls"], d["http"], d["failure_reason"]) == (
+            "proxy", "error", "not_reached", "not_reached", "not_reached", "connection_refused")
+        assert "tls-test-key" not in failed.text and base_url not in failed.text
         assert len(TLSModel.received) == count
         # Direct mode also respects the explicitly supplied TLS test CA.
         checked = client.post("/api/model/connection-check", headers=headers,
             json={"provider": "tokenrouter-com", "base_url": base_url, "network_route": "direct"})
         assert checked.status_code == 200 and checked.json()["upstream_status"] == 401
+        d = checked.json()["diagnostics"]
+        assert (d["peer"], d["tcp"], d["proxy"], d["tls"], d["http"]) == (
+            "destination", "ok", "not_used", "ok", "response")
     finally:
         if not proxy_closed:
             tunnel.close()

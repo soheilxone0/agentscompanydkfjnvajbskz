@@ -2,6 +2,7 @@
 'use strict';
 const assert = require('node:assert/strict');
 const http = require('node:http');
+const net = require('node:net');
 const {chromium} = require('playwright-core');
 const base = process.env.COMPANY_UI_URL || 'http://127.0.0.1:8088';
 const token = process.env.COMPANY_FOUNDER_TOKEN;
@@ -67,8 +68,23 @@ const headers = {'X-Founder-Token': token};
     assert.equal(observed.at(-1).auth,'');
     await page.waitForFunction(()=>document.querySelector('#model-form [data-network-status]')?.textContent.includes('HTTP 200'));
     assert((await page.locator('#model-form [data-network-status]').innerText()).includes('اعتبار کلید یا مدل را تأیید نمی‌کند'));
+    let networkReportText=await page.inputValue('#model-form [data-network-report]'),networkReport=JSON.parse(networkReportText);
+    assert.equal(networkReport.source,'keyless_check');assert.equal(networkReport.route,'direct');
+    assert.equal(networkReport.diagnostics.peer,'destination');assert.equal(networkReport.diagnostics.tcp,'ok');
+    assert.equal(networkReport.diagnostics.http,'response');assert.equal(networkReport.http_status,200);
+    assert(!networkReportText.includes('local-arena-test-key')&&!networkReportText.includes(localUrl)&&!networkReportText.includes('127.0.0.1'));
+    await page.click('#model-form [data-network-copy]');
+    assert((await page.locator('#model-form [data-network-copy-status]').innerText()).includes('کپی'));
     assert.equal(await page.inputValue('#model-form [name=api_key]'),'local-arena-test-key');
+    // The browser comparison opens exactly the API path, not the provider's
+    // home page, and does not copy the form key into the navigation.
+    const popupPromise=page.waitForEvent('popup');
+    await page.click('#model-form [data-browser-check]');
+    const popup=await popupPromise;await popup.waitForLoadState('domcontentloaded');
+    assert.equal(popup.url(),localUrl+'/models');assert.equal(observed.at(-1).auth,'');
+    await popup.close();
     await page.selectOption('#model-form [name=network_mode]','proxy');
+    assert.equal(await page.isHidden('#model-form [data-network-report-wrap]'),true);
     await page.fill('#model-form [name=network_proxy]','http://user:proxy-password@127.0.0.1:1234');
     check=page.waitForResponse(r=>r.url().endsWith('/api/model/connection-check')&&r.request().method()==='POST');
     await page.click('#model-form [data-network-check]');assert.equal((await check).status(),400);
@@ -175,11 +191,52 @@ const headers = {'X-Founder-Token': token};
     await page.fill('#model-url',localUrl);
     await page.fill('#model-form [name=api_key]','  Bearer local-tokenrouter-key  ');
     await page.route('**/api/model/discover',route=>route.fulfill({status:502,contentType:'application/json',
-      body:JSON.stringify({detail:'Model list request timed out',code:'timeout',phase:'connect',upstream_status:null})}));
+      body:JSON.stringify({detail:'Model list request timed out',code:'timeout',phase:'connect',upstream_status:null,
+        diagnostics:{peer:'destination',dns_probe:{scope:'destination',result:'ok',families:['ipv4','local-tokenrouter-key']},
+          tcp:'timeout',proxy:'not_used',tls:'not_reached',http:'not_reached',failure_reason:'unknown',trace_observed:true,
+          elapsed_ms:25000,windows_proxy:{platform:'windows',available:true,pac_configured:true,auto_detect:true,manual_proxy:false},
+          malicious_extra:'local-tokenrouter-key'}})}));
     discovered=page.waitForResponse(r=>r.url().endsWith('/api/model/discover')&&r.request().method()==='POST');
     await page.click('#discover-models');assert.equal((await discovered).status(),502);
     await page.waitForFunction(()=>document.querySelector('#model-discovery-status')?.textContent.includes('timeout/connect'));
     assert((await page.locator('#model-discovery-status').innerText()).includes('بررسی اتصال بدون کلید'));
+    assert(await page.locator('#model-form .model-network').evaluate(el=>el.open));
+    await page.waitForFunction(()=>document.querySelector('#model-form [data-network-status]')?.textContent.includes('timeout/connect'));
+    const networkText=await page.locator('#model-form [data-network-status]').innerText();
+    assert(networkText.includes('DNS و TCP')&&networkText.includes('PAC/WPAD')&&networkText.includes('نمی‌توان'));
+    networkReportText=await page.inputValue('#model-form [data-network-report]');networkReport=JSON.parse(networkReportText);
+    assert.equal(networkReport.source,'model_discovery');assert.equal(networkReport.diagnostics.tcp,'timeout');
+    assert.deepEqual(networkReport.diagnostics.dns_probe.families,['ipv4']);
+    assert(!networkReportText.includes('local-tokenrouter-key')&&!networkReportText.includes('malicious_extra'));
+    await page.unroute('**/api/model/discover');
+    // Real loopback refusal through the application produces a report of the
+    // actual credentialed request; neither the URL nor synthetic key appears.
+    const unused=net.createServer();await new Promise(resolve=>unused.listen(0,'127.0.0.1',resolve));
+    const closedPort=unused.address().port;await new Promise(resolve=>unused.close(resolve));
+    await page.fill('#model-url',`http://127.0.0.1:${closedPort}/v1`);
+    await page.fill('#model-form [name=api_key]','local-refusal-key');
+    discovered=page.waitForResponse(r=>r.url().endsWith('/api/model/discover')&&r.request().method()==='POST');
+    await page.click('#discover-models');assert.equal((await discovered).status(),502);
+    await page.waitForFunction(()=>document.querySelector('#model-form [data-network-status]')?.textContent.includes('رد شده است'));
+    networkReportText=await page.inputValue('#model-form [data-network-report]');networkReport=JSON.parse(networkReportText);
+    assert.equal(networkReport.source,'model_discovery');assert.equal(networkReport.diagnostics.failure_reason,'connection_refused');
+    assert(!networkReportText.includes('local-refusal-key')&&!networkReportText.includes('127.0.0.1'));
+    await page.fill('#model-url',localUrl);await page.fill('#model-form [name=api_key]','  Bearer local-tokenrouter-key  ');
+    // A slow, older discovery error must not replace a newer keyless report.
+    let slowStarted;const slowBegan=new Promise(resolve=>{slowStarted=resolve;});
+    const slowRelease=new Promise(resolve=>{releaseOld=resolve;});
+    await page.route('**/api/model/discover',async route=>{
+      slowStarted();await slowRelease;
+      await route.fulfill({status:502,contentType:'application/json',body:JSON.stringify({detail:'timed out',code:'timeout',phase:'connect',
+        diagnostics:{peer:'destination',tcp:'timeout',trace_observed:true}})});
+    });
+    const slowResponse=page.waitForResponse(r=>r.url().endsWith('/api/model/discover')&&r.request().method()==='POST');
+    await page.click('#discover-models');await slowBegan;
+    check=page.waitForResponse(r=>r.url().endsWith('/api/model/connection-check')&&r.request().method()==='POST');
+    await page.click('#model-form [data-network-check]');assert.equal((await check).status(),200);
+    await page.waitForFunction(()=>{try{return JSON.parse(document.querySelector('#model-form [data-network-report]').value).source==='keyless_check';}catch{return false;}});
+    releaseOld();await slowResponse;await page.waitForTimeout(100);
+    assert.equal(JSON.parse(await page.inputValue('#model-form [data-network-report]')).source,'keyless_check');
     await page.unroute('**/api/model/discover');
     discovered=page.waitForResponse(r=>r.url().endsWith('/api/model/discover')&&r.request().method()==='POST');
     await page.click('#discover-models');
@@ -222,6 +279,9 @@ const headers = {'X-Founder-Token': token};
     await page.click('#agent-form [data-network-check]');
     assert.equal((await check).status(),200);assert.equal(observed.at(-1).auth,'');
     await page.waitForFunction(()=>document.querySelector('#agent-form [data-network-status]')?.textContent.includes('HTTP 200'));
+    // An inherited blank URL cannot be guessed for the browser comparison.
+    await page.click('#agent-form [data-browser-check]');
+    assert((await page.locator('#agent-form [data-network-status]').innerText()).includes('نشانی پایهٔ همین حساب را صریح'));
     discovered=page.waitForResponse(r=>r.url().endsWith('/api/model/discover')&&r.request().method()==='POST');
     await page.click('#agent-discover');assert.equal((await discovered).status(),200);
     await page.waitForSelector('#agent-discovered option[value="local/tokenrouter-test"]',{state:'attached'});
@@ -434,6 +494,11 @@ const headers = {'X-Founder-Token': token};
     await mobile.selectOption('#model-discovered','local/tokenrouter-test');
     assert.equal(await mobile.inputValue('#model-name'),'local/tokenrouter-test');
     assert(observed.some(r=>r.method==='GET'&&r.auth==='Bearer mobile-local-key'));
+    await mobile.click('#model-form .model-network summary');
+    const mobileCheck=mobile.waitForResponse(r=>r.url().endsWith('/api/model/connection-check')&&r.request().method()==='POST');
+    await mobile.click('#model-form [data-network-check]');assert.equal((await mobileCheck).status(),200);
+    await mobile.waitForFunction(()=>document.querySelector('#model-form [data-network-status]')?.textContent.includes('HTTP 200'));
+    assert.equal(JSON.parse(await mobile.inputValue('#model-form [data-network-report]')).source,'keyless_check');
     assert.equal(await mobile.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, 'mobile model view overflow');
     assert.deepEqual(errors, []);
     await mobile.close();

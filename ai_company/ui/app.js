@@ -53,6 +53,7 @@ async function api(path, options={}) {
     error.code = typeof data?.code === 'string' ? data.code : '';
     error.phase = typeof data?.phase === 'string' ? data.phase : '';
     error.upstreamStatus = Number.isInteger(data?.upstream_status) ? data.upstream_status : null;
+    error.diagnostics = data?.diagnostics && typeof data.diagnostics === 'object' ? data.diagnostics : null;
     throw error;
   }
   return data;
@@ -321,7 +322,7 @@ function discoveryErrorMessage(error){
       :'درخواست فهرست پذیرفته نشد؛ آدرس و دسترسی حساب را بررسی کنید.';
     message=`HTTP ${upstream} از مقصد یا واسط دریافت شد. ${advice}`;
   }else if(code==='simulator')message='مدل آزمایشی فهرست واقعی ندارد؛ ارائه‌دهندهٔ واقعی را انتخاب کنید.';
-  else if(code==='timeout')message=(error?.phase==='connect'?'زمان اتصال تمام شد.':error?.phase==='read'?'زمان انتظار پاسخ تمام شد.':error?.phase==='write'?'زمان ارسال درخواست تمام شد.':error?.phase==='pool'?'زمان انتظار برای اتصال آزاد تمام شد.':'زمان انتظار دریافت فهرست تمام شد.')+' از بخش «بررسی اتصال بدون کلید» مسیر مستقیم یا پراکسی محلی را امتحان کنید.';
+  else if(code==='timeout')message=(error?.phase==='connect'?'زمان اتصال تمام شد.':error?.phase==='read'?'زمان انتظار پاسخ تمام شد.':error?.phase==='write'?'زمان ارسال درخواست تمام شد.':error?.phase==='pool'?'زمان انتظار برای اتصال آزاد تمام شد.':error?.phase==='overall'?'مهلت کلی درخواست تمام شد.':'زمان انتظار دریافت فهرست تمام شد.')+' از بخش «بررسی اتصال بدون کلید» مسیر مستقیم یا پراکسی محلی را امتحان کنید.';
   else if(code==='dns_error')message='نام دامنه پیدا نشد؛ آدرس، DNS و اتصال اینترنت را بررسی کنید.';
   else if(code==='tls_error')message='اتصال امن TLS برقرار نشد؛ ساعت سیستم، گواهی‌ها و پراکسی مورداعتماد را بررسی کنید.';
   else if(code==='proxy_error')message='ارتباط با پراکسی برقرار نشد؛ تنظیمات شبکه و پراکسی سیستم را بررسی کنید.';
@@ -337,29 +338,130 @@ function discoveryErrorMessage(error){
   else if(!error?.status)message='مرورگر به برنامه متصل نشد؛ پنجرهٔ راوینکا و اتصال محلی را بررسی کنید.';
   else message='دریافت فهرست ناموفق بود؛ آدرس، کلید و اتصال را بررسی کنید.';
   const known=['upstream_http','simulator','timeout','dns_error','tls_error','proxy_error','connection_error','response_too_large','invalid_response'];
-  if(known.includes(code))message+=` شناسهٔ خطا: ${code}${code==='upstream_http'&&Number.isInteger(upstream)?'/'+upstream:code==='timeout'&&['connect','read','write','pool'].includes(error?.phase)?'/'+error.phase:''}.`;
+  if(known.includes(code))message+=` شناسهٔ خطا: ${code}${code==='upstream_http'&&Number.isInteger(upstream)?'/'+upstream:code==='timeout'&&['connect','read','write','pool','overall'].includes(error?.phase)?'/'+error.phase:''}.`;
   if(error?.status===502)message+=' کد 502 در کنسول مرورگر پاسخ محلی راوینکاست و به‌تنهایی کد سرویس نیست.';
   return message+' اگر کمک خواستید، فقط دامنه و شناسهٔ خطا را بفرستید؛ کلید را نفرستید.';
 }
 function modelNetworkFields(agent=false){
   return `<details class="model-network"><summary>بررسی اتصال بدون کلید و تنظیم پراکسی</summary>
     <p class="hint">این بررسی به نشانی همین فرم، بدون کلید API یا نام مدل درخواست می‌فرستد. دریافت هر پاسخ HTTP فقط مسیر را نشان می‌دهد، نه اعتبار کلید یا دسترسی مدل.</p>
-    <label>مسیر اتصال مدل<select name="network_mode">${agent?'<option value="inherit">استفاده از مسیر مشترک</option>':''}<option value="auto">خودکار · تنظیمات سیستم</option><option value="direct">مستقیم · بدون پراکسی</option><option value="proxy">پراکسی محلی HTTP یا SOCKS5</option></select></label>
+    <label>مسیر اتصال مدل<select name="network_mode">${agent?'<option value="inherit">استفاده از مسیر مشترک</option>':''}<option value="auto">خودکار · محیط و پراکسی دستی سیستم، نه PAC</option><option value="direct">مستقیم · بدون پراکسی برنامه</option><option value="proxy">پراکسی محلی HTTP یا SOCKS5</option></select></label>
     <label data-network-proxy-wrap hidden>آدرس پراکسی محلی<input name="network_proxy" dir="ltr" autocomplete="off" placeholder="http://127.0.0.1:7890 یا socks5://127.0.0.1:10808"></label>
     <p class="hint">پورت‌های بالا فقط نمونه‌اند؛ پورت واقعی را از برنامهٔ VPN یا پراکسی خود بردارید. فقط پراکسی محلی بدون نام کاربری و رمز پشتیبانی می‌شود. به پراکسی انتخاب‌شده اعتماد کنید. این مسیر برای دریافت فهرست و، پس از ذخیره، برای فراخوانی مدل به کار می‌رود.</p>
-    <button type="button" class="secondary-btn" data-network-check>بررسی اتصال بدون کلید</button><div class="hint" data-network-status role="status" aria-live="polite">ابتدا ارائه‌دهنده و آدرس پایه را انتخاب کنید.</div></details>`;
+    <div class="button-row"><button type="button" class="secondary-btn" data-network-check>بررسی مرحله‌ای بدون کلید</button><button type="button" class="secondary-btn" data-browser-check>باز کردن همین API در مرورگر</button></div>
+    <p class="hint">بازکردن API در مرورگر ممکن است کوکی‌های همان سایت را ارسال کند. محتوای صفحه یا تصویر آن را نفرستید؛ فقط بگویید صفحه باز می‌شود یا خطا می‌دهد.</p>
+    <div class="hint network-status" data-network-status role="status" aria-live="polite">ابتدا ارائه‌دهنده و آدرس پایه را انتخاب کنید.</div>
+    <div data-network-report-wrap hidden><label>گزارش قابل ارسال بدون کلید، نشانی یا متن پاسخ<textarea data-network-report readonly rows="7" dir="ltr"></textarea></label><button type="button" class="secondary-btn" data-network-copy>کپی گزارش</button><p class="hint" data-network-copy-status>در صورت نیاز این گزارش را انتخاب و کپی کنید.</p></div></details>`;
 }
 function selectedModelNetworkRoute(form){
   const mode=form.elements.namedItem('network_mode').value;
   return mode==='proxy'?form.elements.namedItem('network_proxy').value.trim():mode;
 }
+function safeNetworkReport(result,mode,source){
+  const d=result?.diagnostics||{},dns=d.dns_probe||{},w=d.windows_proxy||{};
+  const one=(value,choices)=>choices.includes(value)?value:'unknown';
+  const status=value=>one(value,['ok','timeout','error','not_used','not_reached','not_required','forward_proxy','in_progress']);
+  const httpStatus=value=>Number.isInteger(value)&&value>=100&&value<=599?value:null;
+  return {version:1,source:one(source,['keyless_check','model_discovery']),route:one(mode,['auto','direct','proxy','inherit']),
+    code:one(result?.code,['http_response','timeout','dns_error','tls_error','proxy_error','connection_error']),
+    phase:one(result?.phase,['connect','read','write','pool','overall']),http_status:httpStatus(result?.upstream_status),
+    diagnostics:{peer:one(d.peer,['destination','proxy']),dns_probe:{scope:one(dns.scope,['destination','proxy']),
+      result:one(dns.result,['ok','timeout','error','ip_literal','not_observed']),
+      families:Array.isArray(dns.families)?dns.families.filter(x=>x==='ipv4'||x==='ipv6'):[]},
+      tcp:status(d.tcp),proxy:status(d.proxy),proxy_http_status:httpStatus(d.proxy_http_status),tls:status(d.tls),
+      http:one(d.http,['response','timeout','error','not_reached','in_progress']),http_status:httpStatus(d.http_status),
+      http_body:one(d.http_body,['ok','timeout','error','in_progress','not_observed']),
+      failure_reason:one(d.failure_reason,['dns_failed','dns_temporary','certificate_not_yet_valid','certificate_expired',
+        'certificate_hostname_mismatch','certificate_untrusted','certificate_invalid','tls_failure','connection_refused',
+        'network_unreachable','host_unreachable','connection_denied','connection_reset','multiple_errors']),
+      elapsed_ms:Number.isInteger(d.elapsed_ms)&&d.elapsed_ms>=0&&d.elapsed_ms<=3600000?d.elapsed_ms:null,
+      trace_observed:d.trace_observed===true,
+      windows_proxy:{platform:one(w.platform,['windows','other']),available:w.available===true,
+        auto_detect:w.available===true&&typeof w.auto_detect==='boolean'?w.auto_detect:null,
+        pac_configured:w.available===true&&typeof w.pac_configured==='boolean'?w.pac_configured:null,
+        manual_proxy:w.available===true&&typeof w.manual_proxy==='boolean'?w.manual_proxy:null}}};
+}
+function networkReportText(report){
+  const d=report.diagnostics,dns=d.dns_probe;
+  const state={ok:'موفق',timeout:'مهلت تمام شد',error:'ناموفق',unknown:'نامشخص',not_reached:'به این مرحله نرسید',not_used:'استفاده نشد',not_required:'برای HTTP لازم نیست',forward_proxy:'پراکسی HTTP واسط',in_progress:'ناتمام',not_observed:'خوانده نشد'};
+  const routes={auto:'خودکار',direct:'مستقیم',proxy:'پراکسی محلی',inherit:'مسیر مشترک',unknown:'نامشخص'};
+  const peer=d.peer==='destination'?'همان مقصد انتخاب‌شده؛ VPN یا واسط شفاف همچنان ممکن است':d.peer==='proxy'?'پراکسی':'نامشخص';
+  const resolution=dns.result==='ip_literal'?'آدرس عددی بود و DNS لازم نبود':dns.result==='not_observed'||dns.result==='unknown'?'بررسی نشد':`${state[dns.result]||'نامشخص'}${dns.families.length?' ('+dns.families.join(', ')+')':''}`;
+  const httpStatus=report.http_status||d.http_status;
+  let text=`گزارش ${report.source==='model_discovery'?'درخواست واقعی فهرست':'بررسی بدون کلید'} · مسیر انتخاب‌شده: ${routes[report.route]}.`;
+  if(report.code!=='http_response')text+=` شناسه: ${report.code}${report.phase!=='unknown'?'/'+report.phase:''}.`;
+  if(d.elapsed_ms!==null)text+=` مدت تقریبی: ${(d.elapsed_ms/1000).toFixed(1)} ثانیه.`;
+  text+=`\nنخستین نقطهٔ اتصال برنامه: ${peer}.\nDNS مستقلِ ${dns.scope==='proxy'?'پراکسی':dns.scope==='destination'?'مقصد':'مسیر'}: ${resolution}. این آزمایش پس از درخواست است و لزوماً نتیجهٔ لحظهٔ خطا نیست.\nمرحلهٔ اتصال (DNS و TCP): ${state[d.tcp]||'نامشخص'} · پراکسی/تونل: ${state[d.proxy]||'نامشخص'}${d.proxy_http_status?' (HTTP '+d.proxy_http_status+')':''} · TLS مقصد: ${state[d.tls]||'نامشخص'}.\nHTTP: ${httpStatus?'پاسخ HTTP '+httpStatus+' از مقصد یا واسط':state[d.http]||'نامشخص'}.`;
+  if(d.http_body==='timeout'||d.http_body==='error')text+=` بدنهٔ پاسخ: ${state[d.http_body]}.`;
+  const reason={dns_failed:'خطای سیستم به شکست حل نام اشاره دارد؛ نشانی و DNS همان نقطهٔ اتصال را بررسی کنید.',dns_temporary:'خطای موقتی حل نام از سیستم دریافت شد؛ DNS و شبکه را بررسی کنید.',
+    certificate_not_yet_valid:'گواهی هنوز معتبر نیست؛ ساعت سیستم و گواهی را بررسی کنید.',certificate_expired:'گواهی منقضی شده است؛ ساعت سیستم و گواهی را بررسی کنید.',
+    certificate_hostname_mismatch:'نام گواهی با میزبان TLS مطابقت ندارد؛ نشانی و پراکسی را بررسی کنید.',certificate_untrusted:'گواهی برای برنامه قابل اعتماد نیست؛ گواهی، CA و پراکسی مورداعتماد را بررسی کنید. تأیید TLS را خاموش نکنید.',
+    certificate_invalid:'اعتبارسنجی گواهی شکست خورد؛ ساعت، گواهی و پراکسی را بررسی کنید.',tls_failure:'برقراری TLS در مسیر شکست خورد؛ ساعت، گواهی و پراکسی را بررسی کنید.',
+    connection_refused:'سیستم گزارش داد اتصال به نخستین نقطه رد شده است؛ نشانی و پورت آن را بررسی کنید. برای پراکسی محلی، از روشن بودن VPN/پراکسی مطمئن شوید.',
+    network_unreachable:'سیستم شبکهٔ مقصد نخستین اتصال را در دسترس گزارش نکرد.',host_unreachable:'سیستم میزبان نخستین اتصال را در دسترس گزارش نکرد.',
+    connection_denied:'سیستم اجازهٔ برقراری اتصال را نداد؛ مجوزها و سیاست شبکه را بررسی کنید.',connection_reset:'اتصال توسط یکی از طرف‌ها قطع شد؛ علت قطع مشخص نیست.',
+    multiple_errors:'تلاش‌های اتصال خطاهای متفاوتی داشتند؛ یک علت واحد از این گزارش مشخص نیست.'};
+  if(reason[d.failure_reason])text+='\n'+reason[d.failure_reason];
+  else if(d.tcp==='timeout'&&dns.result==='ip_literal')text+='\nآدرس نخستین نقطه عددی است؛ TCP به آن در مهلت برقرار نشد.';
+  else if(d.tcp==='timeout')text+='\nمهلت همان مرحله‌ای تمام شد که هم DNS و هم TCP را شامل می‌شود؛ از این گزارش به‌تنهایی نمی‌توان آن دو را قطعی جدا کرد.';
+  else if(d.proxy==='timeout')text+='\nاتصال اولیه برقرار شد ولی مرحلهٔ پراکسی/تونل کامل نشد؛ تنظیمات و پورت پراکسی را بررسی کنید.';
+  else if(d.tls==='timeout')text+='\nاتصال اولیه برقرار شد ولی دست‌دهی TLS مقصد در مهلت کامل نشد.';
+  else if(d.http==='timeout')text+='\nپیش از دریافت هدر HTTP، مهلت ارسال یا انتظار پاسخ تمام شد.';
+  if(d.proxy_http_status===407)text+='\nپراکسی برای تونل احراز هویت خواسته است؛ گزینهٔ پراکسی دستی برنامه فقط پراکسی محلیِ بدون رمز را می‌پذیرد.';
+  if(d.windows_proxy.platform==='windows'){
+    const w=d.windows_proxy;
+    text+=w.available?`\nتنظیمات ویندوز: پراکسی دستی ${w.manual_proxy?'ثبت‌شده':'ثبت‌نشده'}، آدرس PAC ${w.pac_configured?'ثبت‌شده':'ثبت‌نشده'}، تشخیص خودکار ${w.auto_detect?'فعال':'غیرفعال'}.`: `\nخواندن تنظیمات پراکسی ویندوز ممکن نبود.`;
+    if(w.pac_configured||w.auto_detect)text+=' حالت خودکار راوینکا PAC/WPAD را اجرا نمی‌کند؛ مرورگر ممکن است مسیر دیگری داشته باشد، اما این به‌تنهایی علت خطا را ثابت نمی‌کند.';
+  }
+  if(!d.trace_observed)text+='\nجزئیات مراحل از انتقال دریافت نشد؛ علت دقیق نامشخص است.';
+  if(httpStatus)text+='\nدریافت پاسخ HTTP اعتبار کلید یا مدل را تأیید نمی‌کند؛ 401 در بررسی بدون کلید می‌تواند طبیعی باشد.';
+  else text+='\nمرحلهٔ گزارش‌شده لزوماً مشخص نمی‌کند فایروال، VPN، DNS یا سرویس کدام مقصر است.';
+  return text;
+}
 function setupModelNetwork(form,agentId){
   const mode=form.elements.namedItem('network_mode'),proxy=form.elements.namedItem('network_proxy');
   const wrap=$('[data-network-proxy-wrap]',form),status=$('[data-network-status]',form),button=$('[data-network-check]',form);
   const provider=form.elements.namedItem('provider'),url=form.elements.namedItem('base_url');
+  const reportWrap=$('[data-network-report-wrap]',form),reportBox=$('[data-network-report]',form),copyStatus=$('[data-network-copy-status]',form);
   let version=0;
-  function invalidate(){version++;status.classList.remove('discovery-error');status.textContent='برای بررسی مسیر فعلی، دکمهٔ بررسی اتصال بدون کلید را بزنید.';}
+  function invalidate(){version++;status.classList.remove('discovery-error');status.textContent='برای بررسی مسیر فعلی، دکمهٔ بررسی مرحله‌ای بدون کلید را بزنید.';reportWrap.hidden=true;reportBox.value='';}
   function display(){const visible=mode.value==='proxy';wrap.hidden=!visible;proxy.required=visible;}
+  function showReport(result,source){
+    if(!result?.diagnostics)return;
+    const report=safeNetworkReport(result,mode.value,source);
+    status.textContent=networkReportText(report);status.classList.toggle('discovery-error',report.code!=='http_response');
+    reportBox.value=JSON.stringify(report,null,2);reportWrap.hidden=false;
+    copyStatus.textContent='در صورت نیاز این گزارش را انتخاب و کپی کنید.';
+    form.querySelector('.model-network').open=true;
+  }
+  form.addEventListener('model-network-invalidate',invalidate);
+  form.addEventListener('model-network-diagnostic-begin',event=>{
+    event.detail.version=++version;reportWrap.hidden=true;reportBox.value='';
+    status.classList.remove('discovery-error');status.textContent='گزارش قبلی پاک شد؛ درخواست فهرست در حال انجام است.';
+  });
+  form.addEventListener('model-network-diagnostic',event=>{
+    if(event.detail.version===version)showReport(event.detail.result,'model_discovery');
+  });
+  form.addEventListener('model-network-diagnostic-finish',event=>{
+    if(event.detail.version===version)status.textContent=event.detail.ok?'درخواست فهرست پایان یافت؛ برای بررسی بدون کلید دکمهٔ مربوط را بزنید.':'برای این خطا گزارش مرحله‌ای موجود نیست؛ بررسی بدون کلید را امتحان کنید.';
+  });
+  $('[data-network-copy]',form).addEventListener('click',async()=>{
+    try{await navigator.clipboard.writeText(reportBox.value);copyStatus.textContent='گزارش کپی شد.';}
+    catch{reportBox.focus();reportBox.select();copyStatus.textContent='متن گزارش انتخاب شد؛ با Ctrl+C کپی کنید.';}
+  });
+  $('[data-browser-check]',form).addEventListener('click',()=>{
+    const base=url.value.trim();
+    // A blank field can inherit a saved or environment URL. Do not guess the
+    // effective endpoint and accidentally compare a different service.
+    if(!base){status.textContent='برای مقایسهٔ دقیق، نشانی پایهٔ همین حساب را صریح در فرم وارد کنید.';return;}
+    try{
+      const target=new URL(base);
+      if(!['http:','https:'].includes(target.protocol)||target.username||target.password||target.search||target.hash)throw new Error('invalid URL');
+      target.pathname=target.pathname.replace(/\/+$/,'')+'/models';
+      window.open(target.href,'_blank','noopener,noreferrer');
+      status.textContent='صفحهٔ همین API در مرورگر باز شد. نتیجه را با گزارش برنامه مقایسه کنید؛ محتوای صفحه را نفرستید.';
+    }catch{status.classList.add('discovery-error');status.textContent='نشانی پایه معتبر نیست؛ نشانی HTTP یا HTTPS بدون نام کاربری، رمز، query یا fragment وارد کنید.';}
+  });
   function setRoute(route){
     route=route||'inherit';
     mode.value=['inherit','auto','direct'].includes(route)?(route==='inherit'&&!agentId?'auto':route):'proxy';
@@ -369,11 +471,13 @@ function setupModelNetwork(form,agentId){
   provider.addEventListener('change',invalidate);url.addEventListener('input',invalidate);
   button.addEventListener('click',async()=>{
     const current=++version,body={agent_id:agentId,provider:provider.value,base_url:url.value.trim()||null,network_route:selectedModelNetworkRoute(form)};
-    status.classList.remove('discovery-error');status.textContent='در حال بررسی مسیر بدون ارسال کلید؛ ممکن است بیش از ۱۵ ثانیه طول بکشد...';
+    reportWrap.hidden=true;reportBox.value='';
+    status.classList.remove('discovery-error');status.textContent='در حال بررسی مسیر بدون ارسال کلید؛ ممکن است بیش از ۲۰ ثانیه طول بکشد...';
     try{const result=await api('/api/model/connection-check',{method:'POST',body:json(body)});
       if(current!==version||!form.isConnected)return;
-      if(result.reached){status.textContent=`پاسخ HTTP ${result.upstream_status} از مقصد یا واسط دریافت شد. این بررسی بدون کلید بود؛ حتی 401 در این مرحله ممکن است طبیعی باشد و اعتبار کلید یا مدل را تأیید نمی‌کند. اکنون کلید را وارد کنید و فهرست را بگیرید.`;}
-      else{const error={code:result.code,phase:result.phase};status.classList.add('discovery-error');status.textContent=discoveryErrorMessage(error);}
+      if(result.diagnostics)showReport(result,'keyless_check');
+      else if(result.reached){status.textContent=`پاسخ HTTP ${result.upstream_status} از مقصد یا واسط دریافت شد. این بررسی بدون کلید بود و اعتبار کلید یا مدل را تأیید نمی‌کند.`;}
+      else{status.classList.add('discovery-error');status.textContent=discoveryErrorMessage(result);}
     }catch(err){if(current!==version||!form.isConnected)return;status.classList.add('discovery-error');status.textContent=discoveryErrorMessage(err);}
   });
   display();
@@ -385,7 +489,7 @@ function setupModelDiscovery(form,agentId,button,select,status,freeOnly){
   const model=form.elements.namedItem('model');
   let version=0, selectedModel='', keyClearedForDestination=false;
   function invalidate(message='اطلاعات تغییر کرد؛ برای دیدن مدل‌های این مقصد، فهرست را دوباره بگیرید.'){
-    version++;
+    version++;form.dispatchEvent(new Event('model-network-invalidate'));
     if(selectedModel && model.value===selectedModel)model.value='';
     selectedModel='';select.innerHTML='<option value="">ابتدا فهرست را دریافت کنید</option>';
     status.classList.remove('discovery-error');status.textContent=message;
@@ -413,6 +517,7 @@ function setupModelDiscovery(form,agentId,button,select,status,freeOnly){
     const body={agent_id:agentId,provider:provider.value,base_url:url.value.trim()||null,
       network_route:selectedModelNetworkRoute(form),clear_api_key:clearKey.checked,free_only:freeOnly.checked};
     if(key.value)body.api_key=key.value;
+    const networkTicket={};form.dispatchEvent(new CustomEvent('model-network-diagnostic-begin',{detail:networkTicket}));
     if(selectedModel&&model.value===selectedModel)model.value='';selectedModel='';
     select.innerHTML='<option value="">در حال دریافت...</option>';status.classList.remove('discovery-error');
     status.textContent='در حال دریافت با ارائه‌دهنده و کلید همین فرم...';
@@ -421,8 +526,12 @@ function setupModelDiscovery(form,agentId,button,select,status,freeOnly){
       const models=data.models||[];
       select.innerHTML='<option value="">یک مدل انتخاب کنید</option>'+models.map(m=>`<option value="${esc(m.id)}">${esc(m.id)}${m.free_listed?' · قیمت فهرست‌شده صفر':''}</option>`).join('');
       status.textContent=`${number(models.length)} مدل پیدا شد${data.truncated||data.has_more?'؛ فهرست ممکن است کامل نباشد':''}. ${models.length?'مدل را انتخاب و تنظیمات را ذخیره کنید.':'دسترسی حساب و آدرس را بررسی کنید.'} ${body.free_only?'فیلتر قیمت صفر فقط فهرست رسمی OpenRouter را بررسی می‌کند؛ برای Arena و دیگر سرویس‌ها خاموش باشد.':'قیمت‌ها و سهمیه را در سایت ارائه‌دهنده بررسی کنید.'}`;
+      form.dispatchEvent(new CustomEvent('model-network-diagnostic-finish',{detail:{...networkTicket,ok:true}}));
     }catch(err){if(current!==version||!form.isConnected)return;select.innerHTML='<option value="">فهرست در دسترس نیست</option>';
-      status.classList.add('discovery-error');status.textContent=discoveryErrorMessage(err);toast(status.textContent,true);}
+      status.classList.add('discovery-error');status.textContent=discoveryErrorMessage(err);
+      if(err.diagnostics)form.dispatchEvent(new CustomEvent('model-network-diagnostic',{detail:{...networkTicket,result:{code:err.code,phase:err.phase,upstream_status:err.upstreamStatus,diagnostics:err.diagnostics}}}));
+      else form.dispatchEvent(new CustomEvent('model-network-diagnostic-finish',{detail:{...networkTicket,ok:false}}));
+      toast(status.textContent,true);}
   });
   return {invalidate};
 }

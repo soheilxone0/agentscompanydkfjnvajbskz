@@ -248,6 +248,8 @@ Recommend missing roles only; do not claim they have been hired. The founder mus
             content = {"detail": str(exc), "code": exc.code, "upstream_status": exc.upstream_status}
             if exc.phase:
                 content["phase"] = exc.phase
+            if exc.diagnostics:
+                content["diagnostics"] = exc.diagnostics
             return JSONResponse(status_code=502, headers={"Cache-Control": "no-store"}, content=content)
         except (DirectoryError, ValueError, VaultError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc

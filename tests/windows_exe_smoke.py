@@ -116,7 +116,7 @@ def local_tls_model(root: Path) -> tuple[ThreadingHTTPServer, Path]:
 
 
 def request(base: str, path: str, *, method: str = "GET", token: str = "", payload=None,
-            data: bytes | None = None, content_type: str | None = None, expected: int = 200):
+            data: bytes | None = None, content_type: str | None = None, expected: int = 200, timeout: int = 10):
     headers = {}
     if token:
         headers["X-Founder-Token"] = token
@@ -127,7 +127,7 @@ def request(base: str, path: str, *, method: str = "GET", token: str = "", paylo
         headers["Content-Type"] = content_type
     req = Request(base + path, data=data, headers=headers, method=method)
     try:
-        with OPENER.open(req, timeout=10) as response:
+        with OPENER.open(req, timeout=timeout) as response:
             status, raw, kind = response.status, response.read(), response.headers.get("Content-Type", "")
     except HTTPError as error:
         status, raw, kind = error.code, error.read(), error.headers.get("Content-Type", "")
@@ -377,6 +377,11 @@ def run(executable: Path | None) -> None:
                             "api_key": "  Bearer tls-test-key  "}
                 failure = request(base, "/api/model/discover", method="POST", token=token, payload=tls_body, expected=502)
                 assert failure["code"] == "tls_error" and "tls-test-key" not in json.dumps(failure)
+                diagnostic = failure["diagnostics"]
+                assert (diagnostic["peer"], diagnostic["tcp"], diagnostic["tls"], diagnostic["http"]) == (
+                    "destination", "ok", "error", "not_reached"), diagnostic
+                assert diagnostic["failure_reason"] == "certificate_untrusted", diagnostic
+                assert diagnostic["windows_proxy"]["platform"] == ("windows" if os.name == "nt" else "other")
                 assert not TLSModel.received
                 stop(process)
                 env["SSL_CERT_FILE"] = str(test_ca)
@@ -396,6 +401,13 @@ def run(executable: Path | None) -> None:
                     check = request(base, "/api/model/connection-check", method="POST", token=token,
                                     payload={**clean_body, "network_route": route})
                     assert check["reached"] and check["upstream_status"] == 401, check
+                    d = check["diagnostics"]
+                    assert (d["peer"], d["tcp"], d["proxy"], d["tls"], d["http"], d["http_status"]) == (
+                        "destination" if scheme == "direct" else "proxy", "ok",
+                        "not_used" if scheme == "direct" else "ok", "ok", "response", 401), d
+                    assert d["dns_probe"]["result"] == "ip_literal" and d["trace_observed"]
+                    assert d["proxy_http_status"] == (200 if scheme == "http" else None)
+                    assert route not in json.dumps(d) and tls_body["base_url"] not in json.dumps(d)
                     assert TLSModel.received[-1] == ("/v1/models", ""), "diagnostic must not send a key"
                     listed = request(base, "/api/model/discover", method="POST", token=token,
                                      payload={**tls_body, "network_route": route})
@@ -408,7 +420,33 @@ def run(executable: Path | None) -> None:
                     assert TLSModel.received[-1] == ("/v1/chat/completions", "Bearer tls-test-key")
                 assert sum(item[0] == "http" for item in proxy_stub.requests) >= 3
                 assert sum(item[0] == "socks5" for item in proxy_stub.requests) >= 3
-                print("PASS: TLS, keyless diagnostics, discovery and chat through local HTTP/SOCKS5 tunnels.")
+                # A bound but non-listening port reliably refuses locally; the
+                # app must identify the proxy as the failed first peer.
+                with socket.socket() as closed_proxy:
+                    closed_proxy.bind(("127.0.0.1", 0))
+                    port = closed_proxy.getsockname()[1]
+                    refused = request(base, "/api/model/discover", method="POST", token=token, expected=502,
+                                      payload={**tls_body, "network_route": f"http://127.0.0.1:{port}"})
+                    d = refused["diagnostics"]
+                    assert (d["peer"], d["tcp"], d["proxy"], d["tls"], d["http"]) == (
+                        "proxy", "error", "not_reached", "not_reached", "not_reached"), d
+                    assert d["failure_reason"] == "connection_refused" and "tls-test-key" not in json.dumps(refused)
+                # A SOCKS listener that never responds must not hang the frozen
+                # app indefinitely (some httpcore SOCKS reads lack a deadline).
+                from model_proxy_stubs import SilentProxyServer
+                silent = SilentProxyServer()
+                try:
+                    count = len(TLSModel.received)
+                    stalled = request(base, "/api/model/connection-check", method="POST", token=token, timeout=30,
+                                      payload={**clean_body, "network_route": f"socks5://127.0.0.1:{silent.port}"})
+                    d = stalled["diagnostics"]
+                    assert stalled["code"] == "timeout" and not stalled["reached"], stalled
+                    assert (d["peer"], d["tcp"], d["proxy"], d["tls"], d["http"]) == (
+                        "proxy", "ok", "timeout", "not_reached", "not_reached"), d
+                    assert silent.greetings == [b"\x05\x01\x00"] and len(TLSModel.received) == count
+                finally:
+                    silent.close()
+                print("PASS: stage diagnostics, bounded SOCKS stall, TLS and discovery/chat through local HTTP/SOCKS5 tunnels.")
                 stop(process)
                 # Confirm the packaged SDK is discoverable when Workspace is
                 # enabled; no live Workspace server or credentials are used.

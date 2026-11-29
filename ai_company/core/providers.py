@@ -7,6 +7,7 @@ A provider's model list and prices are untrusted and can change.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import socket
@@ -43,6 +44,11 @@ PRESETS: List[Dict[str, str]] = [
 ]
 _PRESETS = {p["id"]: p for p in PRESETS}
 
+# HTTPX has per-operation deadlines, but some SOCKS handshake implementations
+# have no internal timeout. Bound the whole operation as well.
+_CONNECTION_CHECK_OVERALL_SECONDS = 20.0
+_MODEL_DISCOVERY_OVERALL_SECONDS = 90.0
+
 
 def default_base_url(provider: str) -> str:
     if provider.lower() == "local":
@@ -73,11 +79,12 @@ class DiscoveryError(ValueError):
     """Sanitized model-list error with a shareable, non-secret category."""
 
     def __init__(self, message: str, *, code: str = "unknown", upstream_status: int | None = None,
-                 phase: str | None = None):
+                 phase: str | None = None, diagnostics: dict | None = None):
         super().__init__(message)
         self.code = code
         self.upstream_status = upstream_status
         self.phase = phase
+        self.diagnostics = diagnostics
 
 
 def _timeout_phase(exc: httpx.TimeoutException) -> str:
@@ -94,8 +101,15 @@ def _timeout_phase(exc: httpx.TimeoutException) -> str:
 
 def _connection_error_code(exc: Exception) -> str:
     """Classify best-effort without returning URLs or exception text to users."""
+    from .network_diagnostics import exception_reason
+
     if isinstance(exc, httpx.ProxyError):
         return "proxy_error"
+    reason = exception_reason(exc)
+    if reason.startswith("certificate_") or reason == "tls_failure":
+        return "tls_error"
+    if reason in {"dns_failed", "dns_temporary"}:
+        return "dns_error"
     if isinstance(exc, ssl.SSLError):
         return "tls_error"
     if isinstance(exc, (ValueError, ImportError)) and any(word in str(exc).lower() for word in ("proxy", "socks")):
@@ -129,21 +143,34 @@ async def check_model_connection(base_url: str, network_route: str) -> Dict[str,
     Redirects, response bodies and exceptions are never exposed or followed.
     """
     from .model_network import model_http_options
+    from .network_diagnostics import ModelNetworkTrace
 
     started = time.monotonic()
+    trace = ModelNetworkTrace(base_url, network_route)
     result: Dict[str, Any] = {"reached": False, "code": "connection_error", "phase": None,
                               "upstream_status": None}
-    try:
+    async def request() -> None:
         # A short diagnostic is distinct from the longer authenticated listing.
         async with httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=15.0), follow_redirects=False,
                                      **model_http_options(network_route)) as client:
             async with client.stream("GET", base_url.rstrip("/") + "/models",
-                                     headers={"Accept": "application/json"}) as response:
+                                     headers={"Accept": "application/json"},
+                                     extensions={"trace": trace.record}) as response:
                 result.update(reached=True, code="http_response", upstream_status=response.status_code)
+    observed_error: BaseException | None = None
+    try:
+        await asyncio.wait_for(request(), timeout=_CONNECTION_CHECK_OVERALL_SECONDS)
+    except asyncio.TimeoutError as exc:
+        observed_error = exc
+        result.update(code="timeout", phase="overall")
     except httpx.TimeoutException as exc:
+        observed_error = exc
         result.update(code="timeout", phase=_timeout_phase(exc))
     except (httpx.HTTPError, httpx.InvalidURL, ValueError, ImportError, OSError) as exc:
+        observed_error = exc
         result["code"] = _connection_error_code(exc)
+    result["diagnostics"] = await trace.report(result["code"], result["phase"],
+                                                received_http=result["reached"], error=observed_error)
     result["elapsed_ms"] = int((time.monotonic() - started) * 1000)
     return result
 
@@ -165,16 +192,20 @@ async def discover_models(llm: Any, *, free_only: bool = False) -> Dict[str, Any
         headers.update({"x-api-key": key, "anthropic-version": "2023-06-01"})
     elif key:
         headers["Authorization"] = f"Bearer {key}"
+    from .network_diagnostics import ModelNetworkTrace
+    route = getattr(llm, "network_route", "auto")
+    trace = ModelNetworkTrace(base_url, route)
     body = bytearray()
-    try:
+    async def request() -> None:
         from .model_network import model_http_options
         from .traffic import async_hooks
         # Separate connection and response timeouts, rather than failing a slow
         # catalog after the old fixed 20-second deadline.
         async with httpx.AsyncClient(timeout=httpx.Timeout(45.0, connect=25.0), follow_redirects=False,
                                      event_hooks=async_hooks("model_discovery", getattr(llm, "db", None)),
-                                     **model_http_options(getattr(llm, "network_route", "auto"))) as client:
-            async with client.stream("GET", base_url + "/models", headers=headers) as response:
+                                     **model_http_options(route)) as client:
+            async with client.stream("GET", base_url + "/models", headers=headers,
+                                     extensions={"trace": trace.record}) as response:
                 if response.status_code != 200:
                     raise DiscoveryError(f"Model list returned HTTP {response.status_code}",
                                          code="upstream_http", upstream_status=response.status_code)
@@ -182,14 +213,26 @@ async def discover_models(llm: Any, *, free_only: bool = False) -> Dict[str, Any
                     body.extend(chunk)
                     if len(body) > 4_000_000:
                         raise DiscoveryError("Model list is too large", code="response_too_large")
+    try:
+        await asyncio.wait_for(request(), timeout=_MODEL_DISCOVERY_OVERALL_SECONDS)
     except DiscoveryError:
         raise
+    except asyncio.TimeoutError as exc:
+        report = await trace.report("timeout", "overall", error=exc)
+        raise DiscoveryError("Model list request timed out", code="timeout", phase="overall",
+                             upstream_status=trace.http_status, diagnostics=report) from exc
     except httpx.TimeoutException as exc:
-        raise DiscoveryError("Model list request timed out", code="timeout", phase=_timeout_phase(exc)) from exc
+        phase = _timeout_phase(exc)
+        report = await trace.report("timeout", phase, error=exc)
+        raise DiscoveryError("Model list request timed out", code="timeout", phase=phase,
+                             upstream_status=trace.http_status, diagnostics=report) from exc
     except httpx.DecodingError as exc:
         raise DiscoveryError("Provider did not return a valid model list", code="invalid_response") from exc
     except (httpx.HTTPError, httpx.InvalidURL, ValueError, ImportError, OSError) as exc:
-        raise DiscoveryError("Model list connection failed", code=_connection_error_code(exc)) from exc
+        code = _connection_error_code(exc)
+        report = await trace.report(code, None, error=exc)
+        raise DiscoveryError("Model list connection failed", code=code, upstream_status=trace.http_status,
+                             diagnostics=report) from exc
     try:
         payload = json.loads(body)
     except (ValueError, UnicodeDecodeError, RecursionError) as exc:

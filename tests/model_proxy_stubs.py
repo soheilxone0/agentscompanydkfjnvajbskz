@@ -105,3 +105,34 @@ class TunnelServer(socketserver.ThreadingTCPServer):
     def close(self) -> None:
         self.shutdown()
         self.server_close()
+
+
+class SilentProxyHandler(socketserver.BaseRequestHandler):
+    def handle(self) -> None:
+        self.request.settimeout(5)
+        try:
+            # Accept the SOCKS greeting, but never answer or connect outward.
+            self.server.greetings.append(self.request.recv(1024))
+            self.server.release.wait(30)
+        except OSError:
+            pass
+
+
+class SilentProxyServer(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(self):
+        super().__init__(("127.0.0.1", 0), SilentProxyHandler)
+        self.release = threading.Event()
+        self.greetings: list[bytes] = []
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    @property
+    def port(self) -> int:
+        return self.server_address[1]
+
+    def close(self) -> None:
+        self.release.set()
+        self.shutdown()
+        self.server_close()
