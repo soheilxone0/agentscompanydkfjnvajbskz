@@ -119,6 +119,10 @@ def exercise(report_path: str | None) -> None:
     assert raw.returncode == 0, f"Independent Windows OS probe failed:\n{raw.stdout}\n{raw.stderr}"
     capabilities = json.loads(raw.stdout)
     print("Independent Windows Job OS probe:", capabilities, flush=True)
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        print("::notice title=Windows Job OS capabilities::"
+              f"assignment={capabilities['assignment_supported']}, CPU={capabilities['cpu_supported']}, "
+              f"memory={capabilities['memory_supported']}; errors are in the workflow log", flush=True)
     if report_path:
         Path(report_path).write_text(json.dumps(capabilities), encoding="utf-8")
 

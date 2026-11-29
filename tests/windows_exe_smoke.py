@@ -227,6 +227,9 @@ def run(executable: Path | None) -> None:
                 if not resources["hard"]["cpu"]["active"]:
                     assert resources["hard"]["message"], "Hard-limit failure must be visible after restart"
                 print("Resource CPU hard cap after restart:", "active" if resources["hard"]["cpu"]["active"] else "unavailable", resources["hard"]["backend"])
+                if os.environ.get("GITHUB_ACTIONS") == "true":
+                    print("::notice title=Frozen EXE resource restart::"
+                          f"CPU hard cap active={resources['hard']['cpu']['active']}; backend={resources['hard']['backend']}")
                 request(base, "/api/resources/limits", method="PUT", token=token, payload={})
                 model_test = request(base, "/api/model/test", method="POST", token=token, payload={})
                 assert model_test["ok"] and model_test["response"] == "local stub replied"

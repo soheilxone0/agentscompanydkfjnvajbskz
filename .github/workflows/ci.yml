@@ -29,7 +29,13 @@ jobs:
       - name: Run the test suite (offline mock model)
         env:
           COMPANY_LLM_PROVIDER: mock
-        run: python -m pytest tests -q
+        run: |
+          status=0
+          python -m pytest tests -q --junitxml="$RUNNER_TEMP/ravinqa-pytest.xml" || status=$?
+          if [ "$status" -ne 0 ]; then
+            python scripts/ci_test_annotations.py "$RUNNER_TEMP/ravinqa-pytest.xml" || true
+          fi
+          exit "$status"
 
       - name: Smoke-test the API
         env:

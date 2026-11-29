@@ -2,7 +2,7 @@
 
 ## Company regression suite
 
-Executed in the local Python 3.11 virtualenv after the readiness, resource and accounting changes:
+Executed in the local Python 3.11 virtualenv at commit `96d2b83`, after the readiness, resource and accounting changes (the two later CI-annotation tests were also run separately):
 
 ```text
 $ .venv/bin/pytest -q --disable-warnings --tb=short
@@ -25,7 +25,7 @@ The offline tests exercise role-specific readiness, failure/staleness/retry, pro
 
 On this Linux host, tests created **new, empty, exclusively delegated cgroup v2 leaves** and only ran disposable processes within them. `tests/linux_cgroup_smoke.py` observed actual CPU throttling and a disposable child OOM under a real RAM cap, then removed those caps. `tests/linux_cgroup_restart_smoke.py` started two mock servers in the leaf using the same disposable SQLite data, saved 40% CPU / 768 MiB, verified reapplication after restart, then restored the unlimited local controls. `tests/linux_cgroup_recovery_smoke.py` additionally installed pre-existing local limits, terminated children immediately before and after a journaled kernel write, restarted to recover/restore the originals, and confirmed external control changes were reported and not overwritten. These are real local kernel controls, not proof about all kernels, hierarchical ancestors, production workloads or GB10. The tests require explicit disposable confirmation and privileged setup; never run them on a shared group.
 
-`tests/windows_job_smoke.py` runs a separate raw Win32 capability probe before testing the implementation: unexpected failures fail CI, and an unavailable dimension is accepted only when the independent probe demonstrates the documented CPU policy error or parent-assignment denial. Where available it checks Job membership, CPU readback/sampling, committed-memory allocation denial and removal. The frozen EXE restart smoke requires CPU reapplication if the independent probe succeeded. Check the **specific updated Windows workflow run** for actual results; these Windows tests cannot be executed on Linux and an older release does not contain the new feature.
+`tests/windows_job_smoke.py` runs a separate raw Win32 capability probe before testing the implementation: unexpected failures fail CI, and an unavailable dimension is accepted only when the independent probe demonstrates the documented CPU policy error or parent-assignment denial. Where available it checks Job membership, CPU readback/sampling, committed-memory allocation denial and removal. The frozen EXE restart smoke requires CPU reapplication if the independent probe succeeded. The Windows build/release [run 46271770716](https://github.com/soheilxone0/agentscompanydkfjnvajbskz/actions/runs/46271770716) succeeded at `96d2b83`; its logs determine which dimensions the host supported. Later runs also publish capability and restart status as job annotations. These Windows tests cannot be executed on Linux; an older release does not contain the new feature.
 
 ## Windows desktop packaging
 
