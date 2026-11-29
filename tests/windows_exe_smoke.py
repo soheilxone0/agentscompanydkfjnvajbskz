@@ -10,6 +10,8 @@ import io
 import ipaddress
 import json
 import os
+import re
+import traceback
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import shutil
@@ -26,6 +28,27 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 ROOT = Path(__file__).resolve().parents[1]
 OPENER = build_opener(ProxyHandler({}))
+
+
+def checkpoint(stage: str) -> None:
+    # Fixed checkpoint labels make CI failures diagnosable when Actions' raw
+    # log-download host is inaccessible. Never put tokens or URLs here.
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        print(f"::notice title=Windows smoke checkpoint::{stage}", flush=True)
+
+
+def annotate_failure(exc: Exception) -> None:
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    frames = [frame for frame in traceback.extract_tb(exc.__traceback__)
+              if Path(frame.filename).name == "windows_exe_smoke.py"]
+    location = f"windows_exe_smoke.py:{frames[-1].lineno}" if frames else "unknown"
+    browser = re.findall(r"(browser_[a-zA-Z0-9_-]+\.cjs):(\d+)(?::\d+)?", str(exc))[:3]
+    browser_locations = ", ".join(f"{name}:{line}" for name, line in browser)
+    suffix = f"; browser {browser_locations}" if browser_locations else ""
+    # Do not put the exception message, browser output, or test token in an
+    # annotation. The line number points to the failing assertion instead.
+    print(f"::error title=Windows smoke failed::{type(exc).__name__} at {location}{suffix}", flush=True)
 
 
 class StubModel(BaseHTTPRequestHandler):
@@ -364,13 +387,16 @@ def run(executable: Path | None) -> None:
                 if os.environ.get("RAVINQA_BROWSER_SMOKE") == "1":
                     browser_env = dict(os.environ, COMPANY_UI_URL=base, COMPANY_FOUNDER_TOKEN=token)
                     for script in ("browser_document_workflow.cjs", "browser_readiness_usage.cjs"):
+                        checkpoint(f"starting {script}")
                         browser = subprocess.run(["node", str(ROOT / "tests" / script)],
                                                  cwd=ROOT, env=browser_env, capture_output=True, text=True, timeout=120)
                         assert browser.returncode == 0, browser.stdout + browser.stderr
+                        checkpoint(f"passed {script}")
                         print(browser.stdout.strip())
                 # Verify that the actual launcher enforces TLS, reports an
                 # untrusted certificate safely, and accepts the same local
                 # endpoint only after an explicitly trusted test CA is set.
+                checkpoint("starting untrusted certificate diagnostic")
                 TLSModel.received.clear()
                 tls_stub, test_ca = local_tls_model(root)
                 tls_body = {"provider": "tokenrouter-com", "base_url": f"https://127.0.0.1:{tls_stub.server_port}/v1",
@@ -383,6 +409,7 @@ def run(executable: Path | None) -> None:
                 assert diagnostic["failure_reason"] == "certificate_untrusted", diagnostic
                 assert diagnostic["windows_proxy"]["platform"] == ("windows" if os.name == "nt" else "other")
                 assert not TLSModel.received
+                checkpoint("passed untrusted certificate diagnostic")
                 stop(process)
                 env["SSL_CERT_FILE"] = str(test_ca)
                 process = start()
@@ -397,6 +424,7 @@ def run(executable: Path | None) -> None:
                 proxy_stub = TunnelServer(tls_stub.server_port)
                 clean_body = {"provider": "tokenrouter-com", "base_url": tls_body["base_url"]}
                 for scheme in ("direct", "http", "socks5"):
+                    checkpoint(f"starting {scheme} route")
                     route = scheme if scheme == "direct" else f"{scheme}://127.0.0.1:{proxy_stub.port}"
                     check = request(base, "/api/model/connection-check", method="POST", token=token,
                                     payload={**clean_body, "network_route": route})
@@ -418,10 +446,12 @@ def run(executable: Path | None) -> None:
                     tested = request(base, "/api/model/test", method="POST", token=token, payload={})
                     assert tested["ok"] and tested["response"] == "local tls reply", tested
                     assert TLSModel.received[-1] == ("/v1/chat/completions", "Bearer tls-test-key")
+                    checkpoint(f"passed {scheme} route")
                 assert sum(item[0] == "http" for item in proxy_stub.requests) >= 3
                 assert sum(item[0] == "socks5" for item in proxy_stub.requests) >= 3
                 # A bound but non-listening port reliably refuses locally; the
                 # app must identify the proxy as the failed first peer.
+                checkpoint("starting refused proxy diagnostic")
                 with socket.socket() as closed_proxy:
                     closed_proxy.bind(("127.0.0.1", 0))
                     port = closed_proxy.getsockname()[1]
@@ -431,9 +461,11 @@ def run(executable: Path | None) -> None:
                     assert (d["peer"], d["tcp"], d["proxy"], d["tls"], d["http"]) == (
                         "proxy", "error", "not_reached", "not_reached", "not_reached"), d
                     assert d["failure_reason"] == "connection_refused" and "tls-test-key" not in json.dumps(refused)
+                checkpoint("passed refused proxy diagnostic")
                 # A SOCKS listener that never responds must not hang the frozen
                 # app indefinitely (some httpcore SOCKS reads lack a deadline).
                 from model_proxy_stubs import SilentProxyServer
+                checkpoint("starting stalled SOCKS diagnostic")
                 silent = SilentProxyServer()
                 try:
                     count = len(TLSModel.received)
@@ -446,6 +478,7 @@ def run(executable: Path | None) -> None:
                     assert silent.greetings == [b"\x05\x01\x00"] and len(TLSModel.received) == count
                 finally:
                     silent.close()
+                checkpoint("passed stalled SOCKS diagnostic")
                 print("PASS: stage diagnostics, bounded SOCKS stall, TLS and discovery/chat through local HTTP/SOCKS5 tunnels.")
                 stop(process)
                 # Confirm the packaged SDK is discoverable when Workspace is
@@ -490,7 +523,11 @@ def main() -> None:
     target = None if sys.argv[1] == "--source" else Path(sys.argv[1]).resolve()
     if target is not None and not target.is_file():
         raise SystemExit("Executable not found")
-    run(target)
+    try:
+        run(target)
+    except Exception as exc:
+        annotate_failure(exc)
+        raise
 
 
 if __name__ == "__main__":

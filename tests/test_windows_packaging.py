@@ -32,3 +32,16 @@ def test_windows_release_contains_only_intended_files_and_valid_checksums(tmp_pa
     for line in (dest / "SHA256SUMS.txt").read_text(encoding="ascii").splitlines():
         expected, name = line.split("  ", 1)
         assert hashlib.sha256((dest / name).read_bytes()).hexdigest() == expected
+
+
+def test_windows_smoke_annotation_never_includes_exception_text(monkeypatch, capsys):
+    from windows_exe_smoke import annotate_failure
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    try:
+        raise AssertionError("synthetic-secret\n    at /private/browser_readiness_usage.cjs:123:45")
+    except AssertionError as exc:
+        annotate_failure(exc)
+    text = capsys.readouterr().out
+    assert "::error title=Windows smoke failed::" in text
+    assert "browser_readiness_usage.cjs:123" in text
+    assert "synthetic-secret" not in text and "/private/" not in text
