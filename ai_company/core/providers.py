@@ -88,7 +88,9 @@ async def discover_models(llm: Any, *, free_only: bool = False) -> Dict[str, Any
         headers["Authorization"] = f"Bearer {key}"
     body = bytearray()
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(20.0), follow_redirects=False) as client:
+        from .traffic import async_hooks
+        async with httpx.AsyncClient(timeout=httpx.Timeout(20.0), follow_redirects=False,
+                                     event_hooks=async_hooks("model_discovery", getattr(llm, "db", None))) as client:
             async with client.stream("GET", base_url + "/models", headers=headers) as response:
                 if response.status_code != 200:
                     raise DiscoveryError(f"Model list returned HTTP {response.status_code}")

@@ -156,6 +156,8 @@ def create_app() -> FastAPI:
             logger.warning("Founder token appears weak; replace it with a long random secret before deployment")
         if settings.openagents_mirror_messages:
             logger.warning("Legacy shared-room project mirroring is disabled: it cannot isolate projects")
+        # Reapply persisted limits after a restart; the API reports any failure.
+        await asyncio.to_thread(service.resources.apply_saved)
 
     @app.on_event("startup")
     async def start_workspace_mirror():
@@ -473,6 +475,32 @@ def create_app() -> FastAPI:
             "attempts": service.db.list_evolution_attempts(agent_id=agent_id),
         }
 
+    @app.get("/api/agents/{agent_id}/readiness", tags=["agents", "readiness"])
+    async def agent_readiness(agent_id: str) -> Dict[str, Any]:
+        try:
+            agent = service.directory.get(agent_id)
+        except DirectoryError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {**service.engine.readiness.status(agent), "history": service.engine.readiness.history(agent_id),
+                "note": "Model-scored readiness is not independent certification or proof of expertise."}
+
+    @app.post("/api/agents/{agent_id}/readiness/retry", tags=["agents", "readiness"])
+    async def retry_readiness(agent_id: str, x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+        service.auth.require_founder_or_session(x_founder_token)
+        from ..core.collaboration import BudgetState
+        from ..org.readiness import ReadinessError
+        try:
+            service.directory.get(agent_id)
+            budget = BudgetState(max_rounds=1, max_turns=max(0, min(2, settings.max_turns)),
+                                 max_seconds=max(0, min(120, settings.max_seconds)),
+                                 max_tokens=max(0, min(30000, settings.max_tokens_budget)))
+            assessment = await service.engine.readiness.ensure(agent_id, budget=budget, force=True)
+        except DirectoryError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ReadinessError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return {"assessment": assessment, "usage": budget.snapshot()}
+
     @app.post("/api/agents/{agent_id}/rollback/{evolution_id}", tags=["agents", "evolution"])
     async def rollback(agent_id: str, evolution_id: str,
                        x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
@@ -511,6 +539,7 @@ def create_app() -> FastAPI:
                                    x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
         """One authenticated submission authorizes virtual staffing and starts work."""
         service.auth.require_founder_or_session(x_founder_token)
+        await service.resources.wait_for_capacity()
         from ..core.knowledge import KnowledgeError, _extract_text, _extract_pdf_pages
         from ..models import Artifact, ProjectStatus
         from ..runtime.workspace_agents import MODE, configuration_error
@@ -572,9 +601,13 @@ def create_app() -> FastAPI:
         project.brief = ("Full extracted text indexed as project knowledge; initial goal is a labelled excerpt."
                          if long_document else "Founder document; full extracted text is the project goal and project-scoped knowledge.")
         try:
-            doc, chunks = await asyncio.to_thread(
-                service.knowledge.prepare_document, title=title, text=text, scope=f"project:{project.project_id}",
-                source="founder_document", kind=Path(safe_name).suffix.lstrip(".").lower(), tags=["ceo-intake"], pages=pages)
+            # Indexing precedes the project run and is not part of its model
+            # budget. Attribute any instrumented embedding HTTP to this intake.
+            from ..core.traffic import traffic_scope
+            with traffic_scope(project_id=project.project_id, kind="ceo_intake_index"):
+                doc, chunks = await asyncio.to_thread(
+                    service.knowledge.prepare_document, title=title, text=text, scope=f"project:{project.project_id}",
+                    source="founder_document", kind=Path(safe_name).suffix.lstrip(".").lower(), tags=["ceo-intake"], pages=pages)
             artifact = Artifact(project_id=project.project_id, key="founder_document", title=f"Founder document · {title}",
                                 content=text, author="founder")
             project.metadata["ceo_intake"] = {
@@ -793,6 +826,7 @@ def create_app() -> FastAPI:
     async def knowledge_text(payload: KnowledgeText,
                              x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
         service.auth.require_founder_or_session(x_founder_token)
+        await service.resources.wait_for_capacity()
         from ..core.knowledge import KnowledgeError
         try:
             doc = await asyncio.to_thread(service.knowledge.add_document,
@@ -812,6 +846,7 @@ def create_app() -> FastAPI:
                                title: Optional[str] = Form(default=None),
                                x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
         service.auth.require_founder_or_session(x_founder_token)
+        await service.resources.wait_for_capacity()
         import uuid
         from ..core.knowledge import KnowledgeError
         safe_name = Path((file.filename or "upload.txt").replace("\\", "/")).name[:180] or "upload.txt"
@@ -852,6 +887,7 @@ def create_app() -> FastAPI:
     async def knowledge_search(q: str, scope: Optional[str] = None,
                                agent_id: Optional[str] = None, project_id: Optional[str] = None,
                                top_k: int = 5) -> Dict[str, Any]:
+        await service.resources.wait_for_capacity()
         scopes = [scope] if scope else None
         hits = await asyncio.to_thread(service.knowledge.search, q, scopes=scopes, agent_id=agent_id,
                                        project_id=project_id, top_k=max(1, min(top_k, 50)))
@@ -880,6 +916,7 @@ def create_app() -> FastAPI:
           {"knowledge_bases": [{"name", "documents": [...]}]}     (WeKnora export)
         """
         service.auth.require_founder_or_session(x_founder_token)
+        await service.resources.wait_for_capacity()
         from ..core.knowledge import KnowledgeError
         docs: List[Dict[str, Any]] = []
         if isinstance(payload.get("documents"), list):
@@ -926,7 +963,8 @@ def create_app() -> FastAPI:
     @app.post("/api/knowledge/seed", tags=["knowledge"])
     async def knowledge_seed(x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
         service.auth.require_founder_or_session(x_founder_token)
-        count = service.knowledge.seed_from_repo()
+        await service.resources.wait_for_capacity()
+        count = await asyncio.to_thread(service.knowledge.seed_from_repo)
         return {"ingested": count, "stats": service.knowledge.stats()}
 
     # ---------------------------------------------------------------- evolution

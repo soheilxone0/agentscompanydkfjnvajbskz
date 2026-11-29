@@ -67,7 +67,9 @@ class Settings:
     embedding_api_key: str = field(default_factory=lambda: _env_str("COMPANY_EMBEDDING_API_KEY", ""))
     embedding_dim: int = field(default_factory=lambda: _env_int("COMPANY_EMBEDDING_DIM", 512))
     max_rounds: int = field(default_factory=lambda: _env_int("COMPANY_MAX_ROUNDS", 6))
-    max_turns: int = field(default_factory=lambda: _env_int("COMPANY_MAX_TURNS", 48))
+    # Cold role assessments cost up to two model calls per participant within
+    # this same cap; leave room for actual collaboration as well.
+    max_turns: int = field(default_factory=lambda: _env_int("COMPANY_MAX_TURNS", 80))
     max_seconds: int = field(default_factory=lambda: _env_int("COMPANY_MAX_SECONDS", 900))
     max_tokens_budget: int = field(default_factory=lambda: _env_int("COMPANY_MAX_TOKENS", 240_000))
     max_upload_bytes: int = field(default_factory=lambda: max(1024, min(50 * 1024 * 1024, _env_int("COMPANY_MAX_UPLOAD_BYTES", 20 * 1024 * 1024))))

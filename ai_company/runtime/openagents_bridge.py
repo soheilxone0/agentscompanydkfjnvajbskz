@@ -265,7 +265,8 @@ class OpenAgentsBridge:
         """
         base = self.settings.openagents_base_url.rstrip("/")
         try:
-            async with httpx.AsyncClient(timeout=15.0) as client:
+            from ..core.traffic import async_hooks
+            async with httpx.AsyncClient(timeout=15.0, event_hooks=async_hooks("openagents_bridge", getattr(self.service, "db", None))) as client:
                 resp = await client.post(
                     f"{base}/company/announce",
                     headers={"X-Company-Bridge-Token": self.settings.openagents_bridge_token},

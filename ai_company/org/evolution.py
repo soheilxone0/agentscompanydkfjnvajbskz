@@ -66,7 +66,13 @@ class EvolutionEngine:
         self.directory = directory or AgentDirectory(db=self.db)
         self.bus = bus
         self.tracker = tracker or get_tracker()  # retained for compatibility; never used as project evidence
+        if knowledge is None:
+            from ..core.knowledge import KnowledgeBase
+            knowledge = KnowledgeBase(db=self.db, settings=self.settings)
         self.knowledge = knowledge
+        from .readiness import ReadinessEngine
+        self.readiness = ReadinessEngine(db=self.db, directory=self.directory,
+                                         knowledge=self.knowledge, settings=self.settings)
         self.write_yaml = write_yaml
         self.yaml_dir = yaml_dir or self.settings.yaml_agents_dir
 
@@ -101,7 +107,7 @@ class EvolutionEngine:
                         (self.db.dump(attempt), status, attempt.project_id, attempt.agent_id, attempt.project_id))
 
     def _apply(self, baseline: AgentProfile, attempt: EvolutionAttempt, changes: List[Dict[str, str]],
-               strategies: List[str], run_id: Optional[str]) -> Optional[EvolutionRecord]:
+               strategies: List[str], run_id: Optional[str], readiness_id: str) -> Optional[EvolutionRecord]:
         with self.db.transaction() as conn:
             project = conn.execute("SELECT data,status FROM projects WHERE project_id=?", (attempt.project_id,)).fetchone()
             if not project or project["status"] == "cancelled":
@@ -117,6 +123,11 @@ class EvolutionEngine:
             current = AgentProfile(**json.loads(row["data"]))
             if current.status != AgentStatus.ACTIVE or _configuration(current) != _configuration(baseline):
                 return None  # founder or another project changed the profile during the model call
+            from .readiness import ReadinessError
+            try:
+                self.readiness.assert_ready(current.agent_id, readiness_id)
+            except ReadinessError:
+                return None
             before = list(current.learning_strategies)
             current.learning_strategies = list(strategies)
             current.version += 1
@@ -127,6 +138,7 @@ class EvolutionEngine:
                 lessons=[STRATEGIES[c["strategy_id"]] for c in changes if c["action"] == "add"],
                 before_state={"learning_strategies": before}, after_state={"learning_strategies": list(strategies)},
                 strategy_changes=changes, evidence_message_ids=list(dict.fromkeys(c["evidence_message_id"] for c in changes)),
+                actor_id=current.agent_id, mechanism="self_reflection",
                 provider=attempt.provider, model=attempt.model, simulated=attempt.simulated, project_id=attempt.project_id,
             )
             attempt.status, attempt.reason, attempt.updated_at = "applied", "", now_ts()
@@ -202,6 +214,21 @@ class EvolutionEngine:
     async def evolve_agent(self, agent: AgentProfile, project: Project, messages: List[Dict[str, Any]], *,
                            budget, checkpoint: Optional[Callable[[], None]], run_id: Optional[str],
                            reflector: Optional[Reflector]) -> tuple[Optional[EvolutionRecord], str]:
+        from .readiness import ReadinessError
+
+        def guard():
+            rows = self.db.query("SELECT status FROM projects WHERE project_id=?", (project.project_id,))
+            if not rows or rows[0]["status"] == "cancelled":
+                raise asyncio.CancelledError("Project cancelled before reflection")
+            if run_id and not self.db.query("SELECT 1 FROM workspace_agent_runs WHERE project_id=? AND run_id=? AND state='running'",
+                                            (project.project_id, run_id)):
+                raise ReflectionStopped("Workspace reflection stopped")
+
+        try:
+            ready = await self.readiness.ensure(agent.agent_id, budget=budget, project_id=project.project_id,
+                                                checkpoint=checkpoint, guard=guard)
+        except ReadinessError as exc:
+            return None, f"readiness gate: {exc}"
         baseline = self.directory.get(agent.agent_id)
         evidence = [{"message_id": str(m["message_id"]), "intent": str(m.get("intent") or ""),
                      "text": str(m.get("text") or "")[:600]} for m in messages[-6:]]
@@ -218,6 +245,7 @@ class EvolutionEngine:
         if not self._reserve(attempt, run_id):
             return None, "attempt limit reached, already attempted, or agent inactive"
         try:
+            self.readiness.assert_ready(agent.agent_id, ready["assessment_id"])
             if reflector:
                 result = await reflector(agent.agent_id, prompt)
                 raw = result.get("raw", "")
@@ -237,12 +265,15 @@ class EvolutionEngine:
                 if checkpoint:
                     checkpoint()
                 timeout = min(self.settings.evolution_timeout, max(0.001, budget.max_seconds - budget.elapsed() - 0.25))
+                def preflight():
+                    guard()
+                    self.readiness.assert_ready(agent.agent_id, ready["assessment_id"])
                 response = await asyncio.wait_for(call_llm(
                     llm, [{"role": "system", "content": baseline.system_prompt}, {"role": "user", "content": prompt}],
                     temperature=0.3, max_tokens=min(400, config.max_tokens or self.settings.llm_max_tokens,
                                                     max(1, remaining - input_upper)),
                     json_mode=True, agent_id=agent.agent_id, project_id=project.project_id,
-                    kind="reflection", retries=0), timeout=timeout)
+                    kind="reflection", retries=0, preflight=preflight), timeout=timeout)
                 budget.tokens += response.tokens_in + response.tokens_out
                 if checkpoint:
                     checkpoint()
@@ -259,7 +290,7 @@ class EvolutionEngine:
             if state != "applied":
                 self._finish_attempt(attempt, state, "no valid change" if state == "no_change" else "invalid strategy or evidence")
                 return None, state
-            record = self._apply(baseline, attempt, changes, strategies, run_id)
+            record = self._apply(baseline, attempt, changes, strategies, run_id, ready["assessment_id"])
             if not record:
                 self._finish_attempt(attempt, "conflict", "agent profile changed while reflecting")
                 return None, "profile changed while reflecting"
@@ -291,11 +322,18 @@ class EvolutionEngine:
 
     async def evolve_team(self, project: Project, room_id: Optional[str], decisions: Sequence[Decision],
                           tasks: Sequence[Task], *, budget, checkpoint: Optional[Callable[[], None]] = None,
-                          run_id: Optional[str] = None, reflector: Optional[Reflector] = None) -> Dict[str, Any]:
+                          run_id: Optional[str] = None, reflector: Optional[Reflector] = None,
+                          manage: bool = False) -> Dict[str, Any]:
         summary: Dict[str, Any] = {"enabled": bool(self.settings.evolution_enabled), "updated": [],
-                                   "attempted": [], "skipped": []}
+                                   "self_updated": [], "attempted": [], "skipped": []}
         if not self.settings.evolution_enabled:
             return summary
+        if manage:
+            from .management import ManagementEngine
+            management = await ManagementEngine(self).review(project, budget=budget, checkpoint=checkpoint,
+                                                            run_id=run_id, reflector=reflector)
+            summary["management"] = management
+            summary["updated"].extend(management["updated"])
         participants = list(dict.fromkeys(a for a in project.team if a != "system"))
         # Prioritize people who have waited longest, so a small remaining budget
         # does not permanently favor the CEO or the first member of the team.
@@ -336,7 +374,9 @@ class EvolutionEngine:
             else:
                 summary["attempted"].append(agent_id)
             if record:
-                summary["updated"].append(agent_id)
+                summary["self_updated"].append(agent_id)
+                if agent_id not in summary["updated"]:
+                    summary["updated"].append(agent_id)
         return summary
 
     def _persist_yaml(self, agent: AgentProfile) -> None:

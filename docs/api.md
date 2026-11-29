@@ -16,6 +16,7 @@ Base URL `http://localhost:8088`; interactive OpenAPI documentation at `/docs`. 
 | PATCH | `/api/agents/{id}/settings` | Model, credential, creativity, instruction, goals |
 | POST | `/api/agents/{id}/pause`, `/resume`, `/rollback/{evolution_id}` | Lifecycle |
 | GET | `/api/agents/{id}/yaml`, `/evolution` | Profile export and history |
+| GET/POST | `/api/agents/{id}/readiness`, `/api/agents/{id}/readiness/retry` | Current model-scored readiness and history / explicit bounded retry |
 
 ## Projects
 
@@ -43,7 +44,8 @@ Base URL `http://localhost:8088`; interactive OpenAPI documentation at `/docs`. 
 | POST | `/api/native-apps/blender/install`, `/api/native-apps/blender/prepare` | Explicitly confirmed pinned Blender install, or agent's bounded scene proposal |
 | GET/POST | `/api/native-apps/jobs`, `/api/native-apps/jobs/{id}`, `/api/native-apps/jobs/{id}/run` | Native job history and explicit one-time execution confirmation |
 | GET | `/api/native-apps/jobs/{id}/files/{filename}` | Authenticated download of allowlisted finished Blender outputs |
-| GET | `/api/usage/agents` | Per-agent tokens and known-cost subtotal |
+| GET | `/api/usage/agents`, `/api/usage/overview` | Recorded per-agent/total chat tokens, known-cost subtotal and partial HTTP-body traffic |
+| GET/PUT | `/api/resources`, `/api/resources/limits` | Process-tree resource snapshot and persistent founder-selected policy |
 | GET/POST | `/api/knowledge`, `/api/knowledge/text`, `/upload`, `/search`, `/import`, `/seed` | Ingest and retrieve; see [knowledge](knowledge.md) |
 | DELETE | `/api/knowledge/{id}` | Delete a knowledge record |
 | GET/POST | `/api/integrations` | Founder-configured, read-only HTTP sources; SSRF-capable |
@@ -81,7 +83,11 @@ Model messages may include `metadata.output_truncated` (`true`, `false`, or `nul
 
 Workspace projects record `revision_exact_text_changed` when there is a second version: a textual difference does not establish a meaningful revision, and identical versions are explicitly flagged.
 
-Project usage aggregates all **recorded** attempts; `records` is limited to the latest 200 and `records_truncated` marks pagination. `unknown_cost_calls` and `incomplete_calls` are warnings, not zero-cost claims: interruptions and old records can have unknown billable usage, and unrecorded calls cannot be ruled out. See [models](models.md). API errors use `{"detail":"…"}`. A quality gate passing or a `completed` status is not proof that the full real-agent acceptance scenario occurred.
+Project reports include readiness links and attempts, `management_attempt`, per-agent recorded usage and a limited set of outputs, plus attributed HTTP traffic. A readiness pass is a model judgment, not certification; failures/errors/interruption require explicit retry. Project assessments share the work budget; see [readiness](readiness.md). The CEO may select bounded, evidence-linked catalogue changes for eligible reporting subordinates; see [self-improvement](self-improvement.md).
+
+Project usage aggregates all **recorded** attempts; `records` is limited to the latest 200 and `records_truncated` marks pagination. `unknown_cost_calls` and `incomplete_calls` are warnings, not zero-cost claims: interruptions and old records can have unknown billable usage, and unrecorded calls cannot be ruled out. HTTP figures cover only instrumented bodies, not total network use or a bill. See [models](models.md) and [operations](operations.md#limits-and-monitoring). API errors use `{"detail":"…"}`. A quality gate passing or a `completed` status is not proof that the full real-agent acceptance scenario occurred.
+
+`PUT /api/resources/limits` accepts `cpu_percent` (1–100), either `memory_mib` (at least 128) or `memory_percent` (1–100), `hard_enabled`, `disk_min_free_mib`, `network_24h_mib`, and optional `project_max_rounds`, `project_max_turns`, `project_max_tokens`, `project_max_seconds`. Omitted/null thresholds are cleared; `{}` removes additional thresholds and project defaults. Settings are persisted and application of hard limits is attempted on startup. A 200 response **does not mean a hard limit was applied**: check `hard.cpu.active`, `hard.memory.active` and `hard.message`. `blocked`/`blocked_reasons` describe cooperative admission, not guaranteed OS enforcement. CPU/RAM cover the Ravinqa process tree only; independent services remain outside. See [operations](operations.md#resource-settings-and-scope) for OS delegation, risks and scope.
 
 ## Local departmental workflow and document study
 

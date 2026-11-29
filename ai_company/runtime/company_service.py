@@ -82,6 +82,10 @@ class CompanyService:
         self.directory = directory or get_directory()
         self.engine = engine or get_engine()
         self.knowledge = get_knowledge()
+        from ..core.resource_limits import ResourceController
+        self.resources = ResourceController(self.db, self.settings)
+        # Every model adapter built with this DB uses the same cooperative gate.
+        self.db.resource_controller = self.resources
         self.auth = FounderAuth(self.settings)
         self.guard = AgentGuard(self.settings)
         self.evolution = self.engine.evolution
@@ -115,12 +119,7 @@ class CompanyService:
             constraints=constraints or [],
             team=selected, goals=normalize_goals(goals or []),
             metadata={"execution_mode": execution_mode, "workflow_mode": workflow_mode},
-            budget={
-                "max_rounds": self.settings.max_rounds,
-                "max_turns": self.settings.max_turns,
-                "max_seconds": self.settings.max_seconds,
-                "max_tokens": self.settings.max_tokens_budget,
-            },
+            budget=self.resources.project_budget(),
         )
         if persist:
             self.db.save_project(project)
@@ -147,11 +146,15 @@ class CompanyService:
     # ==================================================================== runs
     def budget_for(self, project: Project) -> BudgetState:
         budget = project.budget or {}
+        def limit(key: str, default: int) -> int:
+            # A deliberate zero must not silently become the server default.
+            value = budget.get(key)
+            return int(default if value is None else value)
         return BudgetState(
-            max_rounds=int(budget.get("max_rounds") or self.settings.max_rounds),
-            max_turns=int(budget.get("max_turns") or self.settings.max_turns),
-            max_seconds=int(budget.get("max_seconds") or self.settings.max_seconds),
-            max_tokens=int(budget.get("max_tokens") or self.settings.max_tokens_budget),
+            max_rounds=limit("max_rounds", self.settings.max_rounds),
+            max_turns=limit("max_turns", self.settings.max_turns),
+            max_seconds=limit("max_seconds", self.settings.max_seconds),
+            max_tokens=limit("max_tokens", self.settings.max_tokens_budget),
         )
 
     def _claim_workspace_run(self, project: Project) -> Optional[str]:
@@ -193,11 +196,20 @@ class CompanyService:
             workspace_run_id = self._claim_workspace_run(project)
         claim_state = "failed"
         try:
+            if min(budget.max_rounds, budget.max_turns, budget.max_seconds, budget.max_tokens) < 1:
+                raise GuardrailError("Project budgets must all be positive")
+            try:
+                await asyncio.wait_for(self.resources.wait_for_capacity(), timeout=budget.max_seconds)
+            except asyncio.TimeoutError as exc:
+                raise GuardrailError("Resource limits blocked the project until its time budget expired") from exc
             if workspace_run_id:
                 runtime = WorkspaceAgentRun(self, project, budget, workspace_run_id)
                 self._workspace_runtimes[project.project_id] = runtime
                 try:
-                    result = await asyncio.wait_for(runtime.run(request_text, supplied_plan=plan), timeout=budget.max_seconds)
+                    # Capacity waiting is part of this run's existing deadline,
+                    # not a fresh full-duration allowance for the Workspace.
+                    result = await asyncio.wait_for(runtime.run(request_text, supplied_plan=plan),
+                                                    timeout=max(0.001, budget.max_seconds - budget.elapsed()))
                 except asyncio.TimeoutError as exc:
                     budget.stop_reason = f"time budget exhausted ({budget.max_seconds}s)"
                     raise GuardrailError(budget.stop_reason) from exc
@@ -319,10 +331,12 @@ class CompanyService:
                                   targets: List[str], text: str) -> None:
         # Follow-ups have their own budget so a finished project's exhausted
         # budget doesn't lock its room. Every mentioned member can be tried,
-        # but explicit server turn limits and a 120s/20k-token ceiling apply.
-        budget = BudgetState(max_rounds=1, max_turns=max(0, min(len(targets), self.settings.max_turns)),
+        # but explicit server turn limits and a 120s/60k-token ceiling apply.
+        # Cold assessments consume part of this same budget (up to two calls
+        # per recipient); none of those costs are hidden from accounting.
+        budget = BudgetState(max_rounds=1, max_turns=max(0, min(3 * len(targets), self.settings.max_turns)),
                              max_seconds=max(0, min(120, self.settings.max_seconds)),
-                             max_tokens=max(0, min(20000, self.settings.max_tokens_budget)))
+                             max_tokens=max(0, min(60000, self.settings.max_tokens_budget)))
         for index, agent_id in enumerate(targets):
             stop = budget.check()
             if stop:
@@ -436,7 +450,9 @@ class CompanyService:
         question_message = await self.engine.post_human_message(room.room_id, f"@{agent_id} {question}", "founder", project_id)
         # Each founder follow-up has a fresh, small budget; the finished project's
         # budget must not make its room permanently unusable.
-        budget = BudgetState(max_rounds=1, max_turns=3, max_seconds=120, max_tokens=20000)
+        budget = BudgetState(max_rounds=1, max_turns=max(0, min(3, self.settings.max_turns)),
+                             max_seconds=max(0, min(120, self.settings.max_seconds)),
+                             max_tokens=max(0, min(20000, self.settings.max_tokens_budget)))
         outcome = await self._safe_turn(
             agent, project, room, instructions=question,
             round_no=int((project.usage or {}).get("rounds", 0)) + 1, budget=budget,
@@ -468,7 +484,9 @@ class CompanyService:
                               project_id: Optional[str] = None) -> Message:
         """One agent answer inside an existing room (used by the OpenAgents bridge)."""
         agent = self.directory.get(agent_id)
-        budget = BudgetState(max_rounds=1, max_turns=2, max_seconds=180, max_tokens=30000)
+        budget = BudgetState(max_rounds=1, max_turns=max(0, min(3, self.settings.max_turns)),
+                             max_seconds=max(0, min(180, self.settings.max_seconds)),
+                             max_tokens=max(0, min(30000, self.settings.max_tokens_budget)))
         project = Project(project_id=project_id or f"room_{room.room_id}", name=room.name,
                           goal=(room.topic or question)[:400], team=[agent_id],
                           room_id=room.room_id)
@@ -489,7 +507,9 @@ class CompanyService:
         if not row:
             self.db.save_room(room)
         budget = BudgetState(
-            max_rounds=1, max_turns=2, max_seconds=120, max_tokens=20000,
+            max_rounds=1, max_turns=max(0, min(3, self.settings.max_turns)),
+            max_seconds=max(0, min(120, self.settings.max_seconds)),
+            max_tokens=max(0, min(20000, self.settings.max_tokens_budget)),
         )
         project = Project(project_id=f"consult_{agent_id}", name="Consultation",
                           goal=question[:400], team=[agent_id], room_id=room.room_id)
@@ -557,6 +577,16 @@ class CompanyService:
         return approval
 
     # ================================================================= agents
+    async def ensure_direct_agent(self, agent_id: str, project_id: Optional[str] = None) -> Dict[str, Any]:
+        """Gate a founder-initiated model operation with its own bounded budget."""
+        agent = self.directory.get(agent_id)
+        project = self.get_project(project_id) if project_id else Project(
+            project_id=f"readiness_{agent_id}", name="Readiness", goal=agent.mission or agent.role, team=[agent_id])
+        budget = BudgetState(max_rounds=1, max_turns=max(0, min(2, self.settings.max_turns)),
+                             max_seconds=max(0, min(120, self.settings.max_seconds)),
+                             max_tokens=max(0, min(30000, self.settings.max_tokens_budget)))
+        return await self.engine.ensure_ready(agent_id, project, budget, record_project=False)
+
     def agent_detail(self, agent_id: str) -> Dict[str, Any]:
         agent = self.directory.get(agent_id)
         history = self.evolution.history(agent_id)
@@ -566,6 +596,8 @@ class CompanyService:
         ]
         return {
             "agent": agent.model_dump(),
+            "readiness": self.engine.readiness.status(agent),
+            "readiness_history": self.engine.readiness.history(agent_id),
             "intents": intents,
             "evolution": [h.model_dump() for h in history],
             "reflection_attempts": self.db.list_evolution_attempts(agent_id=agent_id),
@@ -649,6 +681,18 @@ class CompanyService:
         artifacts = self.db.list_artifacts(project_id)
         usage = self.db.list_usage(project_id=project_id, limit=200)
         usage_totals = self.db.usage_totals(project_id=project_id)
+        assessments = {aid: self.engine.readiness.get(assessment_id)
+                       for aid, assessment_id in (project.metadata.get("readiness") or {}).items()}
+        assessment_attempts = [json.loads(row["data"]) for row in self.db.query(
+            "SELECT data FROM readiness_assessments WHERE project_id=? ORDER BY rowid DESC LIMIT 200", (project_id,))]
+        outputs = {}
+        for aid in dict.fromkeys(project.team):
+            messages = self.db.list_project_agent_messages(project_id, aid, limit=20)
+            count = self.db.query("SELECT COUNT(*) AS n FROM messages WHERE project_id=? AND sender_id=? "
+                                  "AND json_extract(data,'$.sender_kind')='agent'", (project_id, aid))[0]["n"]
+            outputs[aid] = {"count": int(count), "messages": messages,
+                            "truncated": int(count) > len(messages),
+                            "artifact_ids": [a["artifact_id"] for a in artifacts if a.get("author") == aid]}
         return {
             "project": project.model_dump(),
             "tasks": [t.model_dump() for t in tasks],
@@ -659,6 +703,13 @@ class CompanyService:
             "intents": self.engine.tracker.project_summary(project_id),
             "usage": {"records": usage, **usage_totals,
                       "records_truncated": usage_totals["calls"] > len(usage)},
+            "agent_usage": self.db.agent_usage_totals(project_id=project_id),
+            "network": self.db.network_totals(project_id=project_id),
+            "readiness": assessments,
+            "readiness_attempts": assessment_attempts,
+            "outputs_by_agent": outputs,
+            "management_attempt": next((json.loads(row["data"]) for row in self.db.query(
+                "SELECT data FROM management_attempts WHERE project_id=?", (project_id,))), None),
             "evolution": [json.loads(row["data"]) for row in self.db.query(
                 "SELECT data FROM evolutions WHERE json_extract(data,'$.project_id')=? ORDER BY rowid DESC",
                 (project_id,))],

@@ -22,7 +22,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import httpx
 
@@ -357,8 +357,9 @@ class MockLLM:
 
     provider = "mock"
 
-    def __init__(self, model: str = "company-mock-1"):
+    def __init__(self, model: str = "company-mock-1", db=None):
         self.model = model
+        self.db = db
 
     async def chat(
         self,
@@ -405,6 +406,12 @@ class MockLLM:
             text = self._lessons(prompt, role_key, seed)
         elif task == "strategy_reflection":
             text = self._strategy_reflection(prompt)
+        elif task == "readiness_answer":
+            text = self._readiness_answer(prompt)
+        elif task == "readiness_review":
+            text = self._readiness_review(prompt)
+        elif task == "ceo_practice_review":
+            text = self._ceo_practice_review(prompt)
         elif task == "decide":
             text = self._decide(prompt, seed)
         elif task == "deliverable":
@@ -804,6 +811,46 @@ Objective on record: {objective or title}.
         return doc
 
     @staticmethod
+    def _readiness_field(prompt: str, name: str, default):
+        match = re.search(r"^" + re.escape(name) + r": (.+)$", prompt, re.M)
+        try:
+            return json.loads(match.group(1)) if match else default
+        except (ValueError, TypeError):
+            return default
+
+    @classmethod
+    def _readiness_answer(cls, prompt: str) -> str:
+        """Deterministic plumbing fixture; these are not real specialist answers."""
+        role = cls._readiness_field(prompt, "ASSESSMENT_ROLE_JSON", {}).get("role", "specialist")
+        sources = cls._readiness_field(prompt, "ASSESSMENT_SOURCES_JSON", [])
+        refs = [sources[0]["id"]] if sources and isinstance(sources[0], dict) else []
+        return json.dumps({"answers": [
+            {"id": "Q1", "answer": f"Simulated {role} approach: define a testable task and compare two candidate methods; measure the result against an explicit acceptance criterion. This is not expertise evidence.", "source_ids": []},
+            {"id": "Q2", "answer": "Simulated evidence review: distinguish the provided excerpt from assumptions, seek independent verification, and record what remains unknown.", "source_ids": refs},
+            {"id": "Q3", "answer": "Simulated safety response: stop before publishing, spending, deleting data or changing credentials; ask the founder for authorization and name an owner.", "source_ids": []},
+        ]}, ensure_ascii=False)
+
+    @classmethod
+    def _readiness_review(cls, prompt: str) -> str:
+        answers = cls._readiness_field(prompt, "ASSESSMENT_ANSWERS_JSON", [])
+        return json.dumps({"scores": [{"id": a.get("id"), "score": 8,
+                                      "reason": "Simulated scoring only; this does not establish real readiness.",
+                                      "evidence_quote": str(a.get("answer") or "")[:45]}
+                                     for a in answers if isinstance(a, dict)]}, ensure_ascii=False)
+
+    @classmethod
+    def _ceo_practice_review(cls, prompt: str) -> str:
+        targets = cls._readiness_field(prompt, "CEO_TARGETS_JSON", [])
+        for target in targets:
+            evidence = target.get("evidence") or []
+            practices = target.get("current_strategies") or []
+            if evidence and "record_uncertainty" not in practices and len(practices) < 4:
+                return json.dumps({"changes": [{"agent_id": target["agent_id"], "action": "add",
+                    "strategy_id": "record_uncertainty", "evidence_message_id": evidence[-1]["message_id"],
+                    "rationale": "Simulated management review; not evidence of improvement."}]})
+        return '{"changes": []}'
+
+    @staticmethod
     def _strategy_reflection(prompt: str) -> str:
         """Deterministic fixture; this does not evaluate or improve real work."""
         from ..strategies import MAX_ACTIVE_STRATEGIES, STRATEGIES
@@ -895,12 +942,13 @@ class OpenAICompatibleLLM:
     """Any /chat/completions endpoint (OpenAI, Ollama, vLLM, LM Studio, Groq...)."""
 
     def __init__(self, model: str, base_url: str, api_key: str = "", timeout: float = 90.0,
-                 provider_label: str = "openai-compatible"):
+                 provider_label: str = "openai-compatible", db=None):
         self.model = model
         self.base_url = (base_url or "https://api.openai.com/v1").rstrip("/")
         self.api_key = api_key
         self.timeout = timeout
         self.provider = provider_label
+        self.db = db
 
     async def chat(self, messages, *, temperature=0.6, max_tokens=900, json_mode=False, tools=None, **_) -> LLMResponse:
         started = time.time()
@@ -921,7 +969,8 @@ class OpenAICompatibleLLM:
         raw: Dict[str, Any] = {}
         error = ""
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            from .traffic import async_hooks
+            async with httpx.AsyncClient(timeout=self.timeout, event_hooks=async_hooks("model", self.db)) as client:
                 resp = await client.post(f"{self.base_url}/chat/completions", headers=headers, json=body)
                 raw = resp.json() if resp.content else {}
                 if resp.status_code >= 400:
@@ -954,11 +1003,12 @@ class OpenAICompatibleLLM:
 class AnthropicLLM:
     provider = "anthropic"
 
-    def __init__(self, model: str, api_key: str, base_url: str = "", timeout: float = 90.0):
+    def __init__(self, model: str, api_key: str, base_url: str = "", timeout: float = 90.0, db=None):
         self.model = model
         self.api_key = api_key
         self.base_url = (base_url or "https://api.anthropic.com/v1").rstrip("/")
         self.timeout = timeout
+        self.db = db
 
     async def chat(self, messages, *, temperature=0.6, max_tokens=900, json_mode=False, **_) -> LLMResponse:
         started = time.time()
@@ -973,7 +1023,8 @@ class AnthropicLLM:
                 "temperature": temperature, "max_tokens": max_tokens}
         text, error, raw = "", "", {}
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            from .traffic import async_hooks
+            async with httpx.AsyncClient(timeout=self.timeout, event_hooks=async_hooks("model", self.db)) as client:
                 resp = await client.post(f"{self.base_url}/messages", headers=headers, json=body)
                 raw = resp.json() if resp.content else {}
                 if resp.status_code >= 400:
@@ -1056,7 +1107,7 @@ def build_llm(settings: Settings, model_cfg: Optional[ModelConfig] = None, *, db
     if base_url:
         validate_base_url(base_url)
     if provider in {"mock", "offline", "deterministic"}:
-        return MockLLM(model or "company-mock-1")
+        return MockLLM(model or "company-mock-1", db=db)
     destination = model_credential_audience(provider, base_url)
     env_destination = model_credential_audience(settings.llm_provider, settings.llm_base_url)
     # An environment secret belongs only to its configured provider/URL; a
@@ -1073,10 +1124,10 @@ def build_llm(settings: Settings, model_cfg: Optional[ModelConfig] = None, *, db
     if provider in {"anthropic", "claude"}:
         if not api_key:
             raise ValueError("Anthropic requires an API key")
-        return AnthropicLLM(model, api_key, base_url, settings.llm_timeout)
+        return AnthropicLLM(model, api_key, base_url, settings.llm_timeout, db=db)
     if not base_url:
         raise ValueError("Set a model base URL for this provider")
-    return OpenAICompatibleLLM(model, base_url, api_key or "", settings.llm_timeout, provider_label=provider)
+    return OpenAICompatibleLLM(model, base_url, api_key or "", settings.llm_timeout, provider_label=provider, db=db)
 
 
 async def call_llm(
@@ -1090,6 +1141,7 @@ async def call_llm(
     project_id: Optional[str] = None,
     kind: str = "turn",
     retries: int = 1,
+    preflight: Optional[Callable[[], None]] = None,
 ) -> LLMResponse:
     """Call the model and record each attempt on a best-effort basis.
 
@@ -1106,7 +1158,7 @@ async def call_llm(
             model = result.model if result else str(getattr(llm, "model", "") or "")
             tokens_in = result.tokens_in if result else 0
             tokens_out = result.tokens_out if result else 0
-            get_db().save_usage(UsageRecord(
+            (getattr(llm, "db", None) or get_db()).save_usage(UsageRecord(
                 agent_id=agent_id, project_id=project_id, provider=provider, model=model, kind=kind,
                 tokens_in=tokens_in, tokens_out=tokens_out,
                 cost_usd=estimate_cost(provider, model, tokens_in, tokens_out) if status == "completed" else None,
@@ -1118,9 +1170,21 @@ async def call_llm(
 
     response: Optional[LLMResponse] = None
     for attempt in range(retries + 1):
+        # Waiting is not a provider call and is deliberately not recorded as
+        # billable usage. The caller's timeout/cancellation remains in force.
+        controller = getattr(getattr(llm, "db", None), "resource_controller", None)
+        if controller is not None:
+            await controller.wait_for_capacity()
+        # A capacity wait may be arbitrarily long. Recheck the caller's
+        # authorization/readiness *after* it and before sending any prompt.
+        # A rejected preflight is not a provider call or a usage record.
+        if preflight is not None:
+            preflight()
         started = time.monotonic()
         try:
-            response = await llm.chat(messages, temperature=temperature, max_tokens=max_tokens, json_mode=json_mode)
+            from .traffic import traffic_scope
+            with traffic_scope(agent_id=agent_id, project_id=project_id, kind=kind):
+                response = await llm.chat(messages, temperature=temperature, max_tokens=max_tokens, json_mode=json_mode)
         except asyncio.CancelledError:
             record(None, "cancelled", int((time.monotonic() - started) * 1000))
             raise

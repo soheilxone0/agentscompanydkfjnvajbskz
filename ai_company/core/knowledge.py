@@ -105,17 +105,19 @@ class HashingEmbedder:
 class OpenAIEmbedder:
     name = "openai"
 
-    def __init__(self, model: str, base_url: str, api_key: str, timeout: float = 60.0):
+    def __init__(self, model: str, base_url: str, api_key: str, timeout: float = 60.0, db=None):
         self.model = model
         self.base_url = (base_url or "https://api.openai.com/v1").rstrip("/")
         self.api_key = api_key
         self.timeout = timeout
+        self.db = db
 
     def embed(self, text: str) -> List[float]:
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
-        with httpx.Client(timeout=self.timeout) as client:
+        from .traffic import sync_hooks
+        with httpx.Client(timeout=self.timeout, event_hooks=sync_hooks("embeddings", self.db)) as client:
             resp = client.post(f"{self.base_url}/embeddings", headers=headers,
                                json={"model": self.model, "input": text[:8000]})
             resp.raise_for_status()
@@ -123,7 +125,7 @@ class OpenAIEmbedder:
         return list(data["data"][0]["embedding"])
 
 
-def build_embedder(settings: Settings):
+def build_embedder(settings: Settings, db=None):
     provider = (settings.embedding_provider or "").lower()
     if provider == "hashing":
         return HashingEmbedder(settings.embedding_dim)
@@ -149,7 +151,7 @@ def build_embedder(settings: Settings):
     env_routable = bool(settings.llm_base_url) or llm_provider in {"openai", "ollama", "local"}
     if not key and compatible and env_routable and embedding_target == llm_target:
         key = settings.llm_api_key
-    return OpenAIEmbedder(settings.embedding_model, url, key)
+    return OpenAIEmbedder(settings.embedding_model, url, key, db=db)
 
 
 # ------------------------------------------------------------------- extraction
@@ -242,7 +244,7 @@ class KnowledgeBase:
     def __init__(self, db: Optional[Database] = None, settings: Optional[Settings] = None):
         self.db = db or get_db()
         self.settings = settings or get_settings()
-        self.embedder = build_embedder(self.settings)
+        self.embedder = build_embedder(self.settings, db=self.db)
 
     # ------------------------------------------------------------------ ingest
     def prepare_document(self, *, title: str, text: str, scope: str, source: str = "",
@@ -361,6 +363,9 @@ class KnowledgeBase:
         top_k: int = 5,
         min_score: float = 0.05,
         project_id: Optional[str] = None,
+        *,
+        traffic_project_id: Optional[str] = None,
+        traffic_kind: str = "knowledge_retrieval",
     ) -> List[Citation]:
         if not query.strip():
             return []
@@ -390,7 +395,13 @@ class KnowledgeBase:
         docs = {d.doc_id: d for d in self.list_docs()}
         if not rows:
             return []
-        q_vec = self.embedder.embed(query)
+        from .traffic import traffic_scope
+        # Meter attribution is independent of the project_id used above for
+        # access control. Readiness deliberately searches only global/agent
+        # sources, even when a project's budget pays for the retrieval.
+        billed_project = traffic_project_id if traffic_project_id is not None else project_id
+        with traffic_scope(agent_id=agent_id, project_id=billed_project, kind=traffic_kind):
+            q_vec = self.embedder.embed(query)
         q_tokens = set(_tokenize(query))
         # inverse document frequency so a rare term ("break-even") outranks a common one
         doc_freq = {}
@@ -432,8 +443,11 @@ class KnowledgeBase:
 
     def answer_context(self, query: str, scopes: Optional[List[str]] = None,
                        agent_id: Optional[str] = None, top_k: int = 4,
-                       project_id: Optional[str] = None) -> Dict[str, Any]:
-        citations = self.search(query, scopes=scopes, agent_id=agent_id, top_k=top_k, project_id=project_id)
+                       project_id: Optional[str] = None, *,
+                       traffic_project_id: Optional[str] = None,
+                       traffic_kind: str = "knowledge_retrieval") -> Dict[str, Any]:
+        citations = self.search(query, scopes=scopes, agent_id=agent_id, top_k=top_k, project_id=project_id,
+                                traffic_project_id=traffic_project_id, traffic_kind=traffic_kind)
         if not citations:
             return {"text": "", "citations": []}
         text = "\n\n".join(

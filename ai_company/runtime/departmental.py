@@ -298,7 +298,8 @@ class DepartmentalRun:
         await self.engine._emit("project.started", project_id=self.project.project_id,
                                 message="Departmental project planning started")
         ceo = self.directory.get_ceo()
-        plan = plan or await self.engine.plan_project(self.project, founder_request, self.budget)
+        await self.engine.ensure_ready(ceo.agent_id, self.project, self.budget, checkpoint=self.checkpoint)
+        plan = plan or await self.engine.plan_project(self.project, founder_request, self.budget, checkpoint=self.checkpoint)
         if not self.project.goals:
             self.project.goals = normalize_goals(plan.get("success_criteria") or ["Address the founder request"])
         team = list(dict.fromkeys(plan.get("team") or []))
@@ -311,6 +312,9 @@ class DepartmentalRun:
                 policy_added.append(aid)
         self._agent("qa_reviewer")  # no pass-through without a quality controller
         self.project.team = list(dict.fromkeys([ceo.agent_id] + team))
+        self.checkpoint()
+        for aid in self.project.team:
+            await self.engine.ensure_ready(aid, self.project, self.budget, checkpoint=self.checkpoint)
         self.project.metadata.update({"ceo_proposed_team": list(plan.get("_ceo_proposed_team") or []),
             "team_selection_source": plan.get("_selection_source", "supplied"),
             "team_supplemented_by_policy": list(dict.fromkeys((plan.get("_supplemented_team") or []) + policy_added)),
@@ -385,7 +389,7 @@ class DepartmentalRun:
         # a recorded change is not proof of improvement.
         try:
             reflection = await self.engine.evolution.evolve_team(self.project, self.board.room_id, [],
-                list(self.stage_tasks.values()), budget=self.budget, checkpoint=self.checkpoint)
+                list(self.stage_tasks.values()), budget=self.budget, checkpoint=self.checkpoint, manage=True)
             self.project.metadata["reflection"] = reflection
             self.project.evolved_agents = reflection["updated"]
         except Exception:

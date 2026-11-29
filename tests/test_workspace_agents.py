@@ -49,6 +49,28 @@ def runtime(company):
     return agent_run
 
 
+@pytest.mark.asyncio
+async def test_workspace_capacity_wait_uses_the_same_run_deadline(company, monkeypatch):
+    from ai_company.runtime.company_service import ProjectExecutionError
+    configure(company)
+    service = company["service"]
+    project = service.create_project(goal="Deadline test", execution_mode=MODE)
+    project.budget["max_seconds"] = 1
+    service.db.save_project(project)
+    async def capacity():
+        await asyncio.sleep(0.7)
+    async def slow_run(self, request_text, supplied_plan=None):
+        await asyncio.sleep(0.6)
+        return self.project
+    monkeypatch.setattr(service.resources, "wait_for_capacity", capacity)
+    monkeypatch.setattr(WorkspaceAgentRun, "run", slow_run)
+    with pytest.raises(ProjectExecutionError, match="time budget exhausted"):
+        await service.run_project_async(project)
+    stored = service.get_project(project.project_id)
+    assert stored.status == ProjectStatus.FAILED
+    assert stored.usage["seconds"] < 2.5 and stored.usage["max_seconds"] == 1
+
+
 def test_signature_binds_source_content_channel_recipient_and_round(company):
     run = runtime(company)
     envelope = {"run_id": run.run_id, "project_id": run.project.project_id, "channel": run.channel,
@@ -227,6 +249,38 @@ class FakeSdk:
 
 
 @pytest.mark.asyncio
+async def test_failed_readiness_stops_workspace_before_join_or_messages(company, monkeypatch):
+    pytest.importorskip("openagents.client.workspace_client")
+    import openagents.client.workspace_client as sdk_module
+    import ai_company.org.readiness as readiness_module
+    from ai_company.core.llm import LLMResponse, MockLLM
+    from ai_company.runtime.company_service import ProjectExecutionError
+    configure(company)
+    world = FakeOnm()
+    sdk = FakeSdk(world)
+    monkeypatch.setattr(sdk_module, "WorkspaceClient", lambda endpoint: sdk)
+    monkeypatch.setattr(WorkspaceBridge, "_client", lambda self: httpx.AsyncClient(
+        transport=httpx.MockTransport(world.handler), base_url="http://workspace.test"))
+    original = readiness_module.call_llm
+    async def fail_researcher(llm, messages, **kwargs):
+        if kwargs.get("agent_id") == "researcher" and kwargs.get("kind") == "readiness_review":
+            data = json.loads(MockLLM._readiness_review(messages[-1]["content"]))
+            data["scores"][0]["score"] = 2
+            return LLMResponse(text=json.dumps(data), provider="mock", model="test", tokens_in=10, tokens_out=10)
+        return await original(llm, messages, **kwargs)
+    monkeypatch.setattr(readiness_module, "call_llm", fail_researcher)
+    service = company["service"]
+    project = service.create_project(goal="Test failed specialist gate", execution_mode=MODE)
+    plan = {"team": ["researcher"], "tasks": [{"role": "researcher", "title": "Research"}]}
+    with pytest.raises(ProjectExecutionError, match="did not pass"):
+        await service.run_project_async(project, plan=plan)
+    assert sdk.joined == [] and world.events == []
+    report = service.project_report(project.project_id)
+    assert report["project"]["status"] == "failed" and not report["tasks"]
+    assert any(a["agent_id"] == "researcher" and a["status"] == "failed" for a in report["readiness_attempts"])
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("first_review_mode", ["contradictory", "ungrounded"])
 @pytest.mark.parametrize("revision_changed", [True, False])
 @pytest.mark.parametrize("truncation_stage", ["none", "artifact", "review", "summary", "review_input",
@@ -303,6 +357,12 @@ async def test_workers_exchange_targeted_events_record_and_rereview(company, mon
             "_selection_source": "ceo", "_ceo_proposed_team": members[:3],
             "_supplemented_team": members[3:]}
     service = company["service"]
+    # This suite isolates the Workspace event/review protocol with a tight
+    # 20-turn work budget. Run the real simulated cold assessments beforehand.
+    warmup = BudgetState(max_turns=2 * (len(members) + 1), max_seconds=60, max_tokens=200000)
+    for aid in ["ceo", *members]:
+        await service.engine.readiness.ensure(aid, budget=warmup)
+    assert warmup.turns == 2 * (len(members) + 1)
     project = service.create_project(goal="Design an online business", goals=["Evidence quality"], execution_mode=MODE)
     project.budget = {"max_rounds": 3, "max_turns": 20, "max_seconds": 15, "max_tokens": 200000}
     service.db.save_project(project)
@@ -567,7 +627,16 @@ def test_one_document_creates_workers_and_reflects_through_workspace_events(clie
     reflections = [e for e in world.events if (e.get("metadata", {}).get("company_runtime") or {}).get("phase") == "reflection"]
     assert reflections and any(e["source"] == "openagents:company-" + project["metadata"]["workspace_runtime"]["run_id"][:8] + "-coordinator" for e in reflections)
     assert report["evolution"] and all(r["simulated"] for r in report["evolution"])
-    assert project["usage"]["turns"] <= project["budget"]["max_turns"]
+    # Cold assessments and real simulated Workspace work share the SAME cap.
+    assert project["status"] == "completed"
+    assert project["usage"]["turns"] == report["usage"]["calls"] <= project["budget"]["max_turns"]
+    for agent_id in project["team"]:
+        assert report["readiness"][agent_id]["status"] == "passed"
+        kinds = [row["kind"] for row in report["usage"]["records"] if row["agent_id"] == agent_id]
+        # Bounded practice changes can make a prior assessment stale and
+        # legitimately trigger another assessment later in the same run.
+        assert kinds.count("readiness_answer") == kinds.count("readiness_review") >= 1
+        assert any(kind.startswith("workspace_") for kind in kinds)
     for record in report["evolution"]:
         for message_id in record["evidence_message_ids"]:
             message = company["service"].db.get_message(message_id)

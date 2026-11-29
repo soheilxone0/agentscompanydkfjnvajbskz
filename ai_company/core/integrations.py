@@ -43,7 +43,8 @@ class Integrations:
         if key:
             headers["Authorization"] = "Bearer " + key
         try:
-            async with httpx.AsyncClient(timeout=8, follow_redirects=False) as client:
+            from .traffic import async_hooks
+            async with httpx.AsyncClient(timeout=8, follow_redirects=False, event_hooks=async_hooks("integrations", self.db)) as client:
                 async with client.stream("GET", app.url, headers=headers) as response:
                     if response.status_code != 200:
                         return {"ok": False, "error": f"HTTP {response.status_code}", "text": ""}
@@ -60,11 +61,13 @@ class Integrations:
             # Do not echo a URL, request headers or a server exception containing a secret.
             return {"ok": False, "error": f"Connection failed ({type(exc).__name__})", "text": ""}
 
-    async def context_for_agent(self, agent_id: str) -> List[Dict[str, Any]]:
+    async def context_for_agent(self, agent_id: str, project_id: str | None = None) -> List[Dict[str, Any]]:
+        from .traffic import traffic_scope
         apps = [AppConnection(**row) for row in self.db.list_integrations()]
         results = []
         for app in apps:
             if app.enabled and agent_id in app.allowed_agents:
-                result = await self.read(app)
+                with traffic_scope(agent_id=agent_id, project_id=project_id, kind="integration"):
+                    result = await self.read(app)
                 results.append({"app_id": app.app_id, "name": app.name, **result})
         return results

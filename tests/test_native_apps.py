@@ -162,6 +162,130 @@ def test_prepared_job_is_not_run_if_feature_disabled_or_project_cancelled(client
     assert not (company["settings"].data_dir / "native-jobs").exists()
 
 
+def test_cancel_during_native_readiness_returns_conflict_without_job(client, company, tmp_path, monkeypatch):
+    import asyncio
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    import ai_company.org.readiness as readiness_module
+    original = readiness_module.call_llm
+    entered, release = threading.Event(), threading.Event()
+    async def delayed(llm, messages, **kwargs):
+        if kwargs.get("kind") == "readiness_answer":
+            entered.set()
+            await asyncio.to_thread(release.wait, 5)
+        return await original(llm, messages, **kwargs)
+    monkeypatch.setattr(readiness_module, "call_llm", delayed)
+    headers = enable(company)
+    binary = fake_blender(tmp_path / "blender")
+    p = project(company)
+    assert client.put("/api/native-apps/blender", headers=headers,
+                      json={"executable_path": str(binary), "allowed_agents": ["developer"]}).status_code == 200
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(client.post, "/api/native-apps/blender/prepare", headers=headers,
+                              json={"agent_id": "developer", "project_id": p.project_id, "brief": "A scene"})
+        assert entered.wait(5)
+        assert client.post(f"/api/projects/{p.project_id}/cancel", headers=headers).status_code == 200
+        release.set()
+        result = pending.result(timeout=10)
+    assert result.status_code == 409 and "cancelled" in result.text
+    assert client.get("/api/native-apps/jobs", headers=headers).json()["jobs"] == []
+
+
+@pytest.mark.parametrize("change", ["revoke", "cancel", "mission"])
+def test_change_during_proposal_capacity_wait_stops_model_call(client, company, tmp_path, monkeypatch, change):
+    import asyncio
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    headers = enable(company)
+    binary = fake_blender(tmp_path / "blender")
+    p = project(company)
+    register = lambda agents: client.put("/api/native-apps/blender", headers=headers,
+                                         json={"executable_path": str(binary), "allowed_agents": agents})
+    assert register(["developer"]).status_code == 200
+    assert client.post("/api/agents/developer/readiness/retry", headers=headers).status_code == 200
+    before = company["service"].db.usage_totals()["calls"]
+    entered, release = threading.Event(), threading.Event()
+    async def wait():
+        entered.set()
+        await asyncio.to_thread(release.wait, 5)
+    monkeypatch.setattr(company["service"].resources, "wait_for_capacity", wait)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(client.post, "/api/native-apps/blender/prepare", headers=headers,
+                              json={"agent_id": "developer", "project_id": p.project_id, "brief": "A scene"})
+        try:
+            assert entered.wait(5)
+            if change == "revoke":
+                assert register([]).status_code == 200
+            elif change == "cancel":
+                assert client.post(f"/api/projects/{p.project_id}/cancel", headers=headers).status_code == 200
+            else:
+                assert client.patch("/api/agents/developer", headers=headers, json={"mission": "Changed mission"}).status_code == 200
+        finally:
+            release.set()
+        result = pending.result(timeout=10)
+    assert result.status_code in {403, 409}
+    assert company["service"].db.usage_totals()["calls"] == before
+    assert client.get("/api/native-apps/jobs", headers=headers).json()["jobs"] == []
+
+
+@pytest.mark.parametrize("change", ["revoke", "cancel", "mission"])
+def test_change_during_executable_hash_stops_process_launch(client, company, tmp_path, monkeypatch, change):
+    import threading
+    import ai_company.core.native_apps as module
+    headers = enable(company)
+    binary = fake_blender(tmp_path / "blender")
+    p = project(company)
+    register = lambda agents: client.put("/api/native-apps/blender", headers=headers,
+                                         json={"executable_path": str(binary), "allowed_agents": agents})
+    assert register(["developer"]).status_code == 200
+    prepared = client.post("/api/native-apps/blender/prepare", headers=headers,
+                           json={"agent_id": "developer", "project_id": p.project_id, "brief": "A scene"})
+    jid = prepared.json()["job"]["job_id"]
+    entered, release = threading.Event(), threading.Event()
+    original = module.file_sha256
+    def delayed(path):
+        if not entered.is_set():
+            entered.set()
+            release.wait(5)
+        return original(path)
+    monkeypatch.setattr(module, "file_sha256", delayed)
+    try:
+        assert client.post(f"/api/native-apps/jobs/{jid}/run", headers=headers, json={"confirmed": True}).status_code == 200
+        assert entered.wait(5)
+        if change == "revoke":
+            assert register([]).status_code == 200
+        elif change == "cancel":
+            assert client.post(f"/api/projects/{p.project_id}/cancel", headers=headers).status_code == 200
+        else:
+            assert client.patch("/api/agents/developer", headers=headers, json={"mission": "A changed mission"}).status_code == 200
+    finally:
+        release.set()
+    finished = wait_job(client, headers, jid)
+    assert finished["status"] == "failed", finished
+    assert not (company["settings"].data_dir / "native-jobs" / jid).exists()
+
+
+def test_stale_readiness_cannot_claim_a_prepared_scene(client, company, tmp_path):
+    from ai_company.core.native_apps import NativeError
+    headers = enable(company)
+    binary = fake_blender(tmp_path / "blender")
+    p = project(company)
+    assert client.put("/api/native-apps/blender", headers=headers,
+                      json={"executable_path": str(binary), "allowed_agents": ["developer"]}).status_code == 200
+    prepared = client.post("/api/native-apps/blender/prepare", headers=headers,
+                           json={"agent_id": "developer", "project_id": p.project_id, "brief": "A scene"})
+    assert prepared.status_code == 200
+    jid = prepared.json()["job"]["job_id"]
+    company["service"].directory.update("developer", {"mission": "Changed after preparation"})
+    manager = client.app.state.native_manager
+    with pytest.raises(NativeError, match="readiness changed"):
+        manager.claim_scene(jid)
+    assert manager.job(jid)["status"] == "prepared"
+    # The founder-confirmed path automatically reassesses before claiming.
+    result = client.post(f"/api/native-apps/jobs/{jid}/run", headers=headers, json={"confirmed": True})
+    assert result.status_code == 200 and wait_job(client, headers, jid)["status"] == "completed"
+
+
 def test_only_one_blender_scene_can_run_at_a_time(client, company, tmp_path):
     headers = enable(company)
     binary = fake_blender(tmp_path / "blender")
@@ -297,6 +421,49 @@ def test_pinned_install_verifies_and_extracts_but_does_not_grant_agents(client, 
     assert job["manager_review"]["simulated"] is True  # not a real security review
     assert Path(job["installed_path"]).read_bytes() == b"#!/bin/sh\nexit 0\n"
     assert company["service"].db.query("SELECT * FROM native_apps") == []  # explicit registration/grant still required
+
+
+@pytest.mark.parametrize("change", ["pause_ceo", "disable_native"])
+def test_install_rechecks_authorization_after_download_capacity_wait(client, company, tmp_path, monkeypatch, change):
+    import asyncio
+    import hashlib
+    import threading
+    import ai_company.core.native_installer as installer
+    headers = enable(company)
+    archive = tmp_path / "test.tar.xz"
+    tiny_archive(archive)
+    content = archive.read_bytes()
+    spec = {"file": "test.tar.xz", "root": "blender-test", "executable": "blender", "format": "tar.xz",
+            "sha256": hashlib.sha256(content).hexdigest()}
+    monkeypatch.setattr(installer, "supported_install", lambda: {"supported": True, "system": "linux",
+                                                                    "architecture": "x86_64", "version": "test"})
+    monkeypatch.setitem(installer.ARCHIVES, ("linux", "x86_64"), spec)
+    assert client.post("/api/agents/ceo/readiness/retry", headers=headers).status_code == 200
+    entered, release, calls = threading.Event(), threading.Event(), 0
+    async def wait():
+        nonlocal calls
+        calls += 1
+        if calls == 3:  # review, initial install admission, then post-download admission
+            entered.set()
+            await asyncio.to_thread(release.wait, 5)
+    async def download(_spec, target, **_kwargs):
+        target.write_bytes(content)  # synthetic archive; no outbound network
+    monkeypatch.setattr(company["service"].resources, "wait_for_capacity", wait)
+    monkeypatch.setattr(installer, "_download", download)
+    response = client.post("/api/native-apps/blender/install", headers=headers, json={"confirmed": True})
+    assert response.status_code == 200, response.text
+    jid = response.json()["job"]["job_id"]
+    try:
+        assert entered.wait(5)
+        if change == "pause_ceo":
+            assert client.post("/api/agents/ceo/pause", headers=headers).status_code == 200
+        else:
+            company["settings"].native_apps_enabled = False
+    finally:
+        release.set()
+    job = wait_job(client, headers, jid)
+    assert job["status"] == "failed", job
+    assert not (company["settings"].data_dir / "native-apps" / "blender-test").exists()
 
 
 def test_bad_checksum_and_unsafe_archive_do_not_escape(client, company, tmp_path, monkeypatch):

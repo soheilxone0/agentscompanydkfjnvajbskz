@@ -127,6 +127,54 @@ async def test_same_count_index_replacement_never_mixes_study_versions(company):
 
 
 @pytest.mark.asyncio
+async def test_study_rechecks_each_batch_after_resource_wait(company, monkeypatch):
+    import asyncio
+    manager, study, _doc = make_private_study(company)
+    service = company["service"]
+    await service.ensure_direct_agent("researcher")
+    before = service.db.usage_totals()["calls"]
+    entered, release, gates = asyncio.Event(), asyncio.Event(), 0
+    async def wait():
+        nonlocal gates
+        gates += 1
+        if gates == 2:  # the second batch cannot bypass the centralized gate
+            entered.set()
+            await release.wait()
+    monkeypatch.setattr(service.resources, "wait_for_capacity", wait)
+    manager.start(study["study_id"], 3)
+    await asyncio.wait_for(entered.wait(), 5)
+    partial = manager.get(study["study_id"])
+    assert partial["cursor"] > 0 and len(partial["results"]) == 1
+    company["directory"].update("researcher", {"mission": "Changed mission during capacity wait"})
+    release.set()
+    result = await finish_task(manager, study["study_id"])
+    assert result["status"] == "paused" and result["cursor"] == partial["cursor"]
+    assert len(result["results"]) == 1 and service.db.usage_totals()["calls"] == before + 1
+    assert "readiness" in result["last_error"].lower()
+
+
+@pytest.mark.asyncio
+async def test_study_does_not_commit_after_agent_changes_during_model_call(company, monkeypatch):
+    import asyncio
+    import ai_company.core.document_study as module
+    from ai_company.core.llm import LLMResponse
+    manager, study, _doc = make_private_study(company)
+    entered, release = asyncio.Event(), asyncio.Event()
+    async def slow(*args, **kwargs):
+        entered.set()
+        await release.wait()
+        return LLMResponse(text="A simulated batch", provider="mock", model="mock", tokens_in=2, tokens_out=2)
+    monkeypatch.setattr(module, "call_llm", slow)
+    manager.start(study["study_id"], 1)
+    await asyncio.wait_for(entered.wait(), 5)
+    company["directory"].update("researcher", {"mission": "Changed while model was responding"})
+    release.set()
+    result = await finish_task(manager, study["study_id"])
+    assert result["status"] == "paused" and result["cursor"] == 0 and not result["results"]
+    assert "readiness" in result["last_error"].lower()
+
+
+@pytest.mark.asyncio
 async def test_index_change_during_model_call_does_not_commit_batch(company, monkeypatch):
     import asyncio
     import ai_company.core.document_study as module

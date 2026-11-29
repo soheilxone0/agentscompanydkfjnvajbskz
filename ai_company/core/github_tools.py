@@ -43,10 +43,12 @@ def _summary(row: Dict[str, Any]) -> Dict[str, Any]:
             "archived": bool(row.get("archived"))}
 
 
-async def _get(path: str, *, params: Dict[str, Any] | None = None, max_bytes: int = 1_000_000) -> Dict[str, Any]:
+async def _get(path: str, *, params: Dict[str, Any] | None = None, max_bytes: int = 1_000_000, db=None) -> Dict[str, Any]:
     data = bytearray()
     try:
+        from .traffic import async_hooks
         async with httpx.AsyncClient(timeout=httpx.Timeout(15.0), follow_redirects=False,
+                event_hooks=async_hooks("github_discovery", db),
                 headers={"Accept": "application/vnd.github+json", "User-Agent": "Ravinqa-tool-discovery"}) as client:
             async with client.stream("GET", API + path, params=params) as response:
                 if response.status_code != 200:
@@ -70,7 +72,7 @@ async def _get(path: str, *, params: Dict[str, Any] | None = None, max_bytes: in
     return result
 
 
-async def search_repositories(query: str) -> Dict[str, Any]:
+async def search_repositories(query: str, *, db=None) -> Dict[str, Any]:
     # Limit the query to words, not GitHub's arbitrary search qualifiers. The
     # frontend tells the founder that the query is sent to GitHub.
     clean = re.sub(r"[^\w\s.+-]", " ", query, flags=re.UNICODE)
@@ -81,7 +83,7 @@ async def search_repositories(query: str) -> Dict[str, Any]:
     data = await _get("/search/repositories", params={
         "q": f"{clean} in:name,description archived:false pushed:>={since}",
         "sort": "stars", "order": "desc", "per_page": 12,
-    })
+    }, db=db)
     rows = data.get("items")
     if not isinstance(rows, list):
         raise GitHubDiscoveryError("GitHub did not return a repository list")
@@ -98,13 +100,13 @@ async def search_repositories(query: str) -> Dict[str, Any]:
             "note": "Recently pushed and popular are search signals, not proof of safety, quality or suitability."}
 
 
-async def inspect_repository(repo: str) -> Dict[str, Any]:
+async def inspect_repository(repo: str, *, db=None) -> Dict[str, Any]:
     repo = validate_repo(repo)
-    meta = await _get("/repos/" + repo)
+    meta = await _get("/repos/" + repo, db=db)
     summary = _summary(meta)
     if summary["repo"].casefold() != repo.casefold():
         raise GitHubDiscoveryError("GitHub returned a different repository")
-    readme = await _get("/repos/" + repo + "/readme", max_bytes=1_500_000)
+    readme = await _get("/repos/" + repo + "/readme", max_bytes=1_500_000, db=db)
     content = readme.get("content")
     if readme.get("encoding") != "base64" or not isinstance(content, str):
         raise GitHubDiscoveryError("GitHub did not return a readable README")

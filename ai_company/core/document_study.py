@@ -13,8 +13,8 @@ import logging
 import uuid
 from typing import Any, Dict, List, Optional
 
-from ..models import AgentStatus, new_id, now_ts
-from .collaboration import BudgetState
+from ..models import AgentStatus, Project, new_id, now_ts
+from .collaboration import BudgetState, GuardrailError
 from .llm import build_llm, call_llm, model_output_truncated, safe_model_error
 
 logger = logging.getLogger(__name__)
@@ -189,10 +189,21 @@ class DocumentStudy:
                          (status, json.dumps(study, ensure_ascii=False), study["updated_at"], study_id))
 
     async def _run(self, study_id: str, run_id: str, max_calls: int) -> None:
-        budget = BudgetState(max_rounds=1, max_turns=max_calls, max_seconds=self.settings.max_seconds,
-                             max_tokens=self.settings.max_tokens_budget)
+        # The requested number of study batches stays separate, but the same
+        # bounded run also pays for up to two readiness model calls.
+        budget = BudgetState(max_rounds=1, max_turns=min(self.settings.max_turns, max_calls + 2),
+                             max_seconds=self.settings.max_seconds, max_tokens=self.settings.max_tokens_budget)
         status, error = "paused", ""
+        # Resolve this at run time as the collaboration module can be reloaded
+        # independently by embedded hosts and the test harness.
+        from .collaboration import GuardrailError
         try:
+            initial = self.get(study_id, include_batches=False)
+            _, agent = self._authorize(initial["doc_id"], initial["agent_id"], initial.get("project_id") or "")
+            project = (self.service.get_project(initial["project_id"]) if initial.get("project_id") else
+                       Project(project_id=f"study_{study_id}", name="Document study", goal=agent.mission or agent.role,
+                               team=[agent.agent_id]))
+            ready = await self.service.engine.ensure_ready(agent.agent_id, project, budget, record_project=False)
             for _ in range(max_calls):
                 # Snapshot the exact version and next chunks under one SQLite
                 # write lock. No transaction stays open across a model call.
@@ -236,12 +247,30 @@ class DocumentStudy:
                 if remaining <= 0:
                     error = "Token budget insufficient for the next batch"
                     break
+                from ..org.readiness import ReadinessError
+                try:
+                    self.service.engine.readiness.assert_ready(agent.agent_id, ready["assessment_id"])
+                except ReadinessError as exc:
+                    raise StudyError(str(exc)) from None
+                def preflight():
+                    with self.db.transaction() as conn:
+                        row = conn.execute("SELECT data,status FROM document_studies WHERE study_id=?", (study_id,)).fetchone()
+                        current_data = json.loads(row["data"]) if row else {}
+                        if (not row or row["status"] != "running" or current_data.get("run_id") != run_id
+                                or current_data.get("cursor") != study["cursor"]):
+                            raise StudyError("Study ownership changed before the model call")
+                        self._authorize(study["doc_id"], study["agent_id"], study.get("project_id") or "")
+                        self._assert_index(conn, study)
+                        try:
+                            self.service.engine.readiness.assert_ready(agent.agent_id, ready["assessment_id"])
+                        except ReadinessError as exc:
+                            raise StudyError(str(exc)) from None
                 budget.turns += 1
                 response = await asyncio.wait_for(call_llm(llm,
                     [{"role": "system", "content": agent.system_prompt}, {"role": "user", "content": prompt}],
                     max_tokens=min(cfg.max_tokens or self.settings.llm_max_tokens, remaining), json_mode=False,
                     agent_id=agent.agent_id, project_id=study.get("project_id") or None,
-                    kind="document_study", retries=0), timeout=max(0.001, min(self.settings.llm_timeout,
+                    kind="document_study", retries=0, preflight=preflight), timeout=max(0.001, min(self.settings.llm_timeout,
                                                                                  budget.max_seconds - budget.elapsed())))
                 budget.tokens += response.tokens_in + response.tokens_out
                 if response.error:
@@ -263,6 +292,10 @@ class DocumentStudy:
                         raise StudyError("Study ownership changed; batch was not committed")
                     self._authorize(study["doc_id"], study["agent_id"], study.get("project_id") or "")
                     self._assert_index(conn, study)
+                    try:
+                        self.service.engine.readiness.assert_ready(agent.agent_id, ready["assessment_id"])
+                    except ReadinessError as exc:
+                        raise StudyError(str(exc)) from None
                     conn.execute("INSERT INTO document_study_batches(study_id,batch_index,data) VALUES(?,?,?)",
                                  (study_id, batch["batch_index"], json.dumps(batch, ensure_ascii=False)))
                     current_data.update(cursor=batch["end_chunk"], batches=batch["batch_index"] + 1,
@@ -278,7 +311,7 @@ class DocumentStudy:
             raise
         except asyncio.TimeoutError:
             error = "Model study timed out; the last batch was not advanced"
-        except StudyError as exc:
+        except (StudyError, GuardrailError) as exc:
             error = str(exc)
         except Exception as exc:
             logger.warning("Document study failed (%s)", type(exc).__name__)

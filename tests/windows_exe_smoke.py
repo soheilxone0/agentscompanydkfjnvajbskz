@@ -208,15 +208,35 @@ def run(executable: Path | None) -> None:
                         payload={"provider": "openai-compatible", "model": "stub-model", "base_url": model_url,
                                  "api_key": "not-a-real-api-key"})
                 assert (home / "data" / ".vault.key").is_file()
+                # Save a safe CPU cap and restart the real launcher. Startup must
+                # retry application rather than merely reload the JSON policy.
+                limited = request(base, "/api/resources/limits", method="PUT", token=token,
+                                  payload={"cpu_percent": 75, "hard_enabled": True})
+                assert limited["limits"]["cpu_percent"] == 75
                 stop(process)
                 process = start()
                 wait_ready(process, base)
                 assert token_file.read_text(encoding="ascii").strip() == token
                 assert request(base, "/api/agents/windows_tester", token=token)["agent"]["mission"] == "Founder edited mission"
                 assert request(base, "/api/model/shared", token=token)["has_shared_key"]
+                resources = request(base, "/api/resources", token=token)
+                assert resources["limits"]["cpu_percent"] == 75 and resources["hard"]["backend"] != "not_initialized"
+                if os.environ.get("RAVINQA_EXPECT_WINDOWS_CPU_HARD") == "1":
+                    assert resources["hard"]["cpu"]["active"], (
+                        "Frozen launcher failed to reapply a CPU cap even though the independent OS probe succeeded", resources["hard"])
+                if not resources["hard"]["cpu"]["active"]:
+                    assert resources["hard"]["message"], "Hard-limit failure must be visible after restart"
+                print("Resource CPU hard cap after restart:", "active" if resources["hard"]["cpu"]["active"] else "unavailable", resources["hard"]["backend"])
+                request(base, "/api/resources/limits", method="PUT", token=token, payload={})
                 model_test = request(base, "/api/model/test", method="POST", token=token, payload={})
                 assert model_test["ok"] and model_test["response"] == "local stub replied"
                 assert StubModel.received[-1] == ("/v1/chat/completions", "Bearer not-a-real-api-key")
+                overview = request(base, "/api/usage/overview", token=token)
+                assert overview["tokens"]["tokens_in"] >= 5 and overview["tokens"]["tokens_out"] >= 4
+                assert overview["network"]["transfers"] >= 1 and overview["network"]["received_bytes"] > 0
+                assert "not-a-real-api-key" not in json.dumps(overview)
+                resources = request(base, "/api/resources", token=token)
+                assert resources["sample"]["rss_bytes"] > 0 and resources["sample"]["logical_cpus"] >= 1
                 request(base, "/api/model/shared", method="PUT", token=token,
                         payload={"provider": "mock", "model": "company-mock-1", "clear_api_key": True})
                 assert request(base, "/api/config")["simulated"] is True
@@ -257,6 +277,10 @@ def run(executable: Path | None) -> None:
                 assert metadata.get("ceo_staffing", {}).get("simulated") is True, metadata
                 assert metadata["ceo_staffing"]["created"] or metadata["ceo_staffing"]["reused"], metadata
                 assert metadata["reflection"]["updated"] and report["evolution"], metadata
+                assert report["readiness"]["ceo"]["status"] == "passed"
+                assert all(report["readiness"][aid]["status"] == "passed" for aid in report["project"]["team"])
+                assert report["management_attempt"]["status"] in {"applied", "no_change", "invalid"}
+                assert report["outputs_by_agent"] and report["agent_usage"]
                 record = report["evolution"][0]
                 assert record["simulated"] is True
                 rolled = request(base, f"/api/agents/{record['agent_id']}/rollback/{record['evolution_id']}",
@@ -264,10 +288,11 @@ def run(executable: Path | None) -> None:
                 assert rolled["agent"]["learning_strategies"] == record["before_state"]["learning_strategies"]
                 if os.environ.get("RAVINQA_BROWSER_SMOKE") == "1":
                     browser_env = dict(os.environ, COMPANY_UI_URL=base, COMPANY_FOUNDER_TOKEN=token)
-                    browser = subprocess.run(["node", str(ROOT / "tests" / "browser_document_workflow.cjs")],
-                                             cwd=ROOT, env=browser_env, capture_output=True, text=True, timeout=120)
-                    assert browser.returncode == 0, browser.stdout + browser.stderr
-                    print(browser.stdout.strip())
+                    for script in ("browser_document_workflow.cjs", "browser_readiness_usage.cjs"):
+                        browser = subprocess.run(["node", str(ROOT / "tests" / script)],
+                                                 cwd=ROOT, env=browser_env, capture_output=True, text=True, timeout=120)
+                        assert browser.returncode == 0, browser.stdout + browser.stderr
+                        print(browser.stdout.strip())
                 stop(process)
                 # Confirm the packaged SDK is discoverable when Workspace is
                 # enabled; no live Workspace server or credentials are used.

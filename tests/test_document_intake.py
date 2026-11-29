@@ -55,6 +55,11 @@ def test_one_document_starts_ceo_staffing_and_project(client, company, monkeypat
     assert "Operating rules for every AI employee" in agent.instruction
     assert agent.tools == ["search_knowledge", "write_artifact", "flag_risk"]
     assert new_id in project["team"]
+    # CEO-created roles, like the CEO, are assessed before their first project work.
+    assert report["readiness"]["ceo"]["status"] == report["readiness"][new_id]["status"] == "passed"
+    assert report["readiness"][new_id]["role"] == agent.role
+    kinds = [u["kind"] for u in reversed(report["usage"]["records"]) if u["agent_id"] == new_id]
+    assert kinds[:2] == ["readiness_answer", "readiness_review"]
     assert any(t["assignee"] == new_id and t["created_by"] == "ceo" for t in report["tasks"])
     assert any(m["sender_id"] == new_id for m in client.get(f"/api/projects/{project_id}/messages").json()["messages"])
     assert any(a["key"] == "founder_document" and a["content"] == text for a in report["artifacts"])
@@ -168,7 +173,7 @@ async def test_invalid_or_truncated_ceo_plan_never_creates_roles(company, monkey
     budget = module.BudgetState(max_turns=30, max_tokens=100_000, max_seconds=30)
     with pytest.raises(module.ModelRunError, match="invalid or unstaffed"):
         await service.engine.plan_project(project, project.goal, budget)
-    assert budget.turns == 2 and len(service.directory.list(include_retired=True)) == before
+    assert budget.turns == 4 and len(service.directory.list(include_retired=True)) == before  # readiness + planning
 
 
 @pytest.mark.asyncio

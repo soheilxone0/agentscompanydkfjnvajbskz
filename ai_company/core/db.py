@@ -90,6 +90,34 @@ CREATE TABLE IF NOT EXISTS usage (
     data TEXT NOT NULL,
     created_at INTEGER
 );
+-- Measured HTTP body bytes only. No URLs, headers, credentials or payloads.
+-- Older traffic and transports outside the instrumented clients are unknown.
+CREATE TABLE IF NOT EXISTS network_transfers (
+    transfer_id TEXT PRIMARY KEY,
+    category TEXT NOT NULL,
+    agent_id TEXT,
+    project_id TEXT,
+    kind TEXT NOT NULL DEFAULT '',
+    sent_bytes INTEGER,
+    received_bytes INTEGER NOT NULL,
+    complete INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_network_agent ON network_transfers(agent_id,created_at);
+CREATE INDEX IF NOT EXISTS idx_network_time ON network_transfers(created_at);
+-- Founder-selected resource guardrails, local to this company database.
+CREATE TABLE IF NOT EXISTS resource_limits (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    data TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+-- Journal original delegated-cgroup values before changing them so a restart
+-- or an interrupted readback can restore, rather than loosen, operator limits.
+CREATE TABLE IF NOT EXISTS resource_hard_state (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    data TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS knowledge_docs (
     doc_id TEXT PRIMARY KEY,
     title TEXT,
@@ -144,6 +172,26 @@ CREATE TABLE IF NOT EXISTS evolution_attempts (
     status TEXT NOT NULL,
     created_at INTEGER NOT NULL,
     PRIMARY KEY (project_id, agent_id)
+);
+-- Assessments are durable and a single agent cannot run concurrent tests.
+-- A stranded running attempt never grants readiness and must be explicitly
+-- recovered after its timeout; it is not silently replayed after a crash.
+CREATE TABLE IF NOT EXISTS readiness_assessments (
+    assessment_id TEXT PRIMARY KEY,
+    agent_id TEXT NOT NULL,
+    project_id TEXT,
+    fingerprint TEXT NOT NULL,
+    status TEXT NOT NULL,
+    data TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_readiness_agent ON readiness_assessments(agent_id, created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_readiness_running ON readiness_assessments(agent_id) WHERE status='running';
+CREATE TABLE IF NOT EXISTS management_attempts (
+    project_id TEXT PRIMARY KEY,
+    status TEXT NOT NULL,
+    data TEXT NOT NULL,
+    created_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS approvals (
     approval_id TEXT PRIMARY KEY,
@@ -723,7 +771,8 @@ class Database:
             " THEN 1 ELSE 0 END) AS simulated_calls,"
             " SUM(CASE WHEN trim(COALESCE(json_extract(data,'$.provider'),''))='' THEN 1 ELSE 0 END) AS unknown_provider_calls,"
             " SUM(CASE WHEN COALESCE(json_extract(data,'$.status'),'unknown') != 'completed'"
-            " THEN 1 ELSE 0 END) AS incomplete_calls"
+            " THEN 1 ELSE 0 END) AS incomplete_calls,"
+            " SUM(CASE WHEN COALESCE(json_extract(data,'$.estimated'),1) != 0 THEN 1 ELSE 0 END) AS estimated_calls"
             " FROM usage"
         )
         params: tuple = ()
@@ -736,27 +785,55 @@ class Database:
                 "unknown_cost_calls": int(row["unknown_cost_calls"] or 0),
                 "simulated_calls": int(row["simulated_calls"] or 0),
                 "unknown_provider_calls": int(row["unknown_provider_calls"] or 0),
-                "incomplete_calls": int(row["incomplete_calls"] or 0)}
+                "incomplete_calls": int(row["incomplete_calls"] or 0),
+                "estimated_calls": int(row["estimated_calls"] or 0)}
 
-    def agent_usage_totals(self, agent_id: Optional[str] = None) -> Dict[str, Any]:
+    def agent_usage_totals(self, agent_id: Optional[str] = None, project_id: Optional[str] = None) -> Dict[str, Any]:
         """Aggregate every call, not just the most recent page of usage records."""
         sql = ("SELECT agent_id, COALESCE(SUM(json_extract(data,'$.tokens_in')),0) AS tin,"
                " COALESCE(SUM(json_extract(data,'$.tokens_out')),0) AS tout,"
                " COALESCE(SUM(json_extract(data,'$.cost_usd')),0) AS cost, COUNT(*) AS calls,"
                " SUM(CASE WHEN json_extract(data,'$.cost_usd') IS NULL THEN 1 ELSE 0 END) AS unknown_cost_calls,"
                " SUM(CASE WHEN COALESCE(json_extract(data,'$.status'),'unknown') != 'completed'"
-               " THEN 1 ELSE 0 END) AS incomplete_calls"
+               " THEN 1 ELSE 0 END) AS incomplete_calls,"
+               " SUM(CASE WHEN COALESCE(json_extract(data,'$.estimated'),1) != 0 THEN 1 ELSE 0 END) AS estimated_calls,"
+               " SUM(CASE WHEN lower(trim(COALESCE(json_extract(data,'$.provider'),''))) IN ('mock','offline','deterministic')"
+               " THEN 1 ELSE 0 END) AS simulated_calls"
                " FROM usage")
-        params: tuple = ()
+        conditions, params = [], []
         if agent_id is not None:
-            sql += " WHERE agent_id=?"
-            params = (agent_id,)
+            conditions.append("agent_id=?")
+            params.append(agent_id)
+        if project_id is not None:
+            conditions.append("project_id=?")
+            params.append(project_id)
+        if conditions:
+            sql += " WHERE " + " AND ".join(conditions)
         sql += " GROUP BY agent_id"
         return {r["agent_id"]: {"tokens_in": int(r["tin"]), "tokens_out": int(r["tout"]),
                                 "cost_usd": round(float(r["cost"]), 6), "calls": int(r["calls"]),
                                 "unknown_cost_calls": int(r["unknown_cost_calls"] or 0),
-                                "incomplete_calls": int(r["incomplete_calls"] or 0)}
+                                "incomplete_calls": int(r["incomplete_calls"] or 0),
+                                "estimated_calls": int(r["estimated_calls"] or 0),
+                                "simulated_calls": int(r["simulated_calls"] or 0)}
                 for r in self.query(sql, params) if r["agent_id"]}
+
+    def network_totals(self, project_id: Optional[str] = None) -> Dict[str, Any]:
+        """Sum measured HTTP body bytes; missing/uninstrumented traffic is unknown."""
+        where, params = (" WHERE project_id=?", (project_id,)) if project_id is not None else ("", ())
+        fields = ("COALESCE(SUM(sent_bytes),0) AS sent, COALESCE(SUM(received_bytes),0) AS received, "
+                  "COUNT(*) AS transfers, COALESCE(SUM(CASE WHEN complete=0 THEN 1 ELSE 0 END),0) AS partial, "
+                  "MIN(created_at) AS first_recorded")
+        def convert(row):
+            return {"sent_bytes": int(row["sent"]), "received_bytes": int(row["received"]),
+                    "transfers": int(row["transfers"]), "partial_transfers": int(row["partial"]),
+                    "first_recorded_at": row["first_recorded"]}
+        total = convert(self.query("SELECT " + fields + " FROM network_transfers" + where, params)[0])
+        total["by_category"] = {r["category"]: convert(r) for r in self.query(
+            "SELECT category," + fields + " FROM network_transfers" + where + " GROUP BY category", params)}
+        total["by_agent"] = {r["agent_id"]: convert(r) for r in self.query(
+            "SELECT agent_id," + fields + " FROM network_transfers" + where + " GROUP BY agent_id", params) if r["agent_id"]}
+        return total
 
     # --------------------------------------------------------- integrations / QA
     def save_integration(self, app) -> None:

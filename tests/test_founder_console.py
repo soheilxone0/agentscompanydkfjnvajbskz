@@ -13,7 +13,28 @@ import pytest
 
 def _mock_http(monkeypatch, handler):
     original = httpx.AsyncClient
-    transport = httpx.MockTransport(handler)
+
+    def scripted(request):
+        # Exercise the real HTTP adapter and preserve each test's observations,
+        # while supplying a valid simulated assessment for the new cold gate.
+        # Deliberate provider failures still pass through unchanged.
+        response = handler(request)
+        if request.method != "POST" or not request.url.path.endswith("/chat/completions") or response.status_code >= 400:
+            return response
+        body = json.loads(request.content)
+        prompt = body["messages"][-1]["content"]
+        from ai_company.core.llm import MockLLM
+        if "[[TASK:readiness_answer]]" in prompt:
+            answer = MockLLM._readiness_answer(prompt)
+        elif "[[TASK:readiness_review]]" in prompt:
+            answer = MockLLM._readiness_review(prompt)
+        else:
+            return response
+        payload = response.json()
+        payload["choices"][0]["message"]["content"] = answer
+        return httpx.Response(response.status_code, json=payload)
+
+    transport = httpx.MockTransport(scripted)
     monkeypatch.setattr(httpx, "AsyncClient", lambda *a, **kw: original(*a, transport=transport, **kw))
 
 
@@ -55,7 +76,8 @@ def test_shared_and_per_agent_keys_reach_real_http_adapter_without_leaks(client,
     assert seen[-1][1] == f"Bearer {shared}"
     detail = client.get("/api/agents/researcher", headers=headers)
     assert personal not in detail.text and shared not in detail.text
-    assert detail.json()["usage"]["tokens_in"] == 12
+    assert detail.json()["usage"]["tokens_in"] == 36  # two readiness calls plus consultation
+    assert detail.json()["readiness"]["ready"] is True
     ciphertext = b"".join(bytes(row["ciphertext"]) for row in company["service"].db.query("SELECT ciphertext FROM credentials"))
     assert shared.encode() not in ciphertext and personal.encode() not in ciphertext
     assert (company["settings"].data_dir / ".vault.key").stat().st_mode & 0o077 == 0
@@ -90,7 +112,8 @@ def test_connection_errors_are_visible_and_do_not_become_mock(client, company, m
     check = client.post("/api/model/test", json={}).json()
     assert check["ok"] is False and check["simulated"] is False and check["error"] == "HTTP 401"
     proposal = client.post("/api/company/propose", json={"description": "A small research company"})
-    assert proposal.status_code == 502 and sensitive not in proposal.text
+    # The CEO's readiness gate now fails before a company proposal is attempted.
+    assert proposal.status_code == 409 and "HTTP 401" in proposal.text and sensitive not in proposal.text
     project = client.post("/api/projects", json={"goal":"This should fail honestly", "run":False}).json()["project"]
     response = client.post(f"/api/projects/{project['project_id']}/run?background=false")
     assert response.status_code == 502 and sensitive not in response.text
@@ -184,8 +207,11 @@ async def test_pausing_in_flight_does_not_get_overwritten(company, monkeypatch):
     job = asyncio.create_task(engine.run_turn(agent, project, room, instructions="work", round_no=1, budget=BudgetState()))
     await entered.wait()
     company["directory"].set_status("researcher", "paused")
-    release.set(); await job
+    release.set()
+    with pytest.raises(GuardrailError, match="no longer active"):
+        await job
     assert company["directory"].get("researcher").status == "paused"
+    assert not service.db.list_project_agent_messages(project.project_id, "researcher")
     with pytest.raises(GuardrailError):
         await engine.run_turn(agent, project, room, instructions="work again", round_no=2, budget=BudgetState())
 

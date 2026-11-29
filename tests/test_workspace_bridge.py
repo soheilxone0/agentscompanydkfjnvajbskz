@@ -283,4 +283,5 @@ async def test_turn_time_budget_cancels_slow_model(company, monkeypatch):
     with pytest.raises(GuardrailError, match="time budget"):
         await service.engine.run_turn(company["directory"].get("researcher"), project, room,
                                       instructions="think", round_no=1, budget=budget)
-    assert budget.turns == 1 and budget.elapsed() < 3
+    assert budget.turns == 3 and budget.elapsed() < 3  # two readiness calls and the interrupted turn
+    assert service.engine.readiness.status(company["directory"].get("researcher"))["ready"]

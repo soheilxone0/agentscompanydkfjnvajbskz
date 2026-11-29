@@ -26,6 +26,11 @@ jobs:
         run: python -m pip install -r requirements-windows.txt pytest
       - name: Check Windows launcher isolation and release checksums
         run: python -m pytest -q tests/test_windows_launcher.py tests/test_windows_packaging.py
+      - name: Independently probe and exercise Windows resource Job Object
+        shell: pwsh
+        run: |
+          python tests/windows_job_smoke.py --report "$env:RUNNER_TEMP\ravinqa-job-capabilities.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Collect dependency notices
         run: python scripts/windows_notices.py
       - name: Build the actual Windows x64 executable
@@ -47,6 +52,8 @@ jobs:
           $env:NODE_PATH = Join-Path $browserDir 'node_modules'
           $env:CHROMIUM_PATH = $browser
           $env:RAVINQA_BROWSER_SMOKE = '1'
+          $jobCapabilities = Get-Content "$env:RUNNER_TEMP\ravinqa-job-capabilities.json" -Raw | ConvertFrom-Json
+          if ($jobCapabilities.cpu_supported) { $env:RAVINQA_EXPECT_WINDOWS_CPU_HARD = '1' }
           python tests/windows_exe_smoke.py dist/Ravinqa-Windows-x64.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Package executable, notices, guide and checksums

@@ -150,6 +150,7 @@ def diagnose() -> None:
     import aiohttp  # noqa: F401 -- OpenAgents WorkspaceClient's HTTP transport
     import docx  # noqa: F401
     import pypdf  # noqa: F401
+    import psutil  # noqa: F401 -- process-tree resource metrics in the frozen build
     from openagents.client.workspace_client import WorkspaceClient  # noqa: F401
     from .core.config import REPO_ROOT
 

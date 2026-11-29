@@ -95,7 +95,7 @@ class ModelRunError(RuntimeError):
 
 class BudgetState(BaseModel):
     max_rounds: int = 6
-    max_turns: int = 48
+    max_turns: int = 80
     max_seconds: int = 900
     max_tokens: int = 240_000
     rounds: int = 0
@@ -155,6 +155,42 @@ class CollaborationEngine:
             db=self.db, directory=self.directory, bus=self.bus, settings=self.settings,
             knowledge=self.knowledge,
         )
+        from ..org.readiness import ReadinessEngine
+        self.readiness = ReadinessEngine(db=self.db, directory=self.directory,
+                                         knowledge=self.knowledge, settings=self.settings)
+        self.evolution.readiness = self.readiness
+
+    async def ensure_ready(self, agent_id: str, project: Project, budget: BudgetState, *,
+                           checkpoint: Optional[Callable[[], None]] = None,
+                           workspace_run_id: Optional[str] = None,
+                           record_project: bool = True) -> Dict[str, Any]:
+        """Check/test an agent before work, charging the same execution budget."""
+        from ..org.readiness import ReadinessError
+        tracked = bool(self.db.get_project(project.project_id))
+
+        def guard() -> None:
+            if tracked:
+                self._ensure_project_not_cancelled(project.project_id)
+            if workspace_run_id and not self.db.query(
+                    "SELECT 1 FROM workspace_agent_runs WHERE project_id=? AND run_id=? AND state='running'",
+                    (project.project_id, workspace_run_id)):
+                raise GuardrailError("Workspace run was cancelled during readiness assessment")
+
+        try:
+            result = await self.readiness.ensure(agent_id, budget=budget,
+                project_id=project.project_id if tracked else None, checkpoint=checkpoint, guard=guard)
+            guard()
+            self.readiness.assert_ready(agent_id, result["assessment_id"])
+        except ReadinessError as exc:
+            raise GuardrailError(str(exc)) from None
+        if tracked and record_project:
+            project.metadata.setdefault("readiness", {})[agent_id] = result["assessment_id"]
+            if checkpoint:
+                checkpoint()
+            else:
+                project.usage = budget.snapshot()
+                self._save_project_or_cancel(project)
+        return result
 
     # ================================================================= helpers
     def _ensure_project_not_cancelled(self, project_id: str) -> bool:
@@ -228,6 +264,29 @@ class CollaborationEngine:
     def _model_config(self, agent: AgentProfile, project: Optional[Project] = None) -> ModelConfig:
         return resolve_model_config(self.settings, agent.model, self.db.get_company())
 
+    def _preflight_work(self, agent_id: str, assessment_id: str, project_id: Optional[str] = None) -> None:
+        from ..org.readiness import ReadinessError
+        if project_id:
+            self._ensure_project_not_cancelled(project_id)
+        agent = self.directory.get(agent_id)
+        if agent.status != AgentStatus.ACTIVE:
+            raise GuardrailError(f"Agent {agent_id} is no longer active")
+        try:
+            self.readiness.assert_ready(agent_id, assessment_id)
+        except ReadinessError as exc:
+            raise GuardrailError(str(exc)) from None
+
+    async def wait_for_resources(self, budget: BudgetState) -> None:
+        controller = getattr(self.db, "resource_controller", None)
+        if controller is None:
+            return
+        try:
+            await asyncio.wait_for(controller.wait_for_capacity(),
+                                   timeout=max(0.001, budget.max_seconds - budget.elapsed()))
+        except asyncio.TimeoutError as exc:
+            budget.stop_reason = "Resource limits blocked work until its time budget expired"
+            raise GuardrailError(budget.stop_reason) from exc
+
     # =================================================================== turns
     async def run_turn(
         self,
@@ -250,10 +309,13 @@ class CollaborationEngine:
         if stop:
             budget.stop_reason = stop
             raise GuardrailError(stop)
+        await self.wait_for_resources(budget)
         # Reload each turn; an agent paused during a run must not be scheduled again.
         agent = self.directory.get(agent.agent_id)
         if agent.status != AgentStatus.ACTIVE:
             raise GuardrailError(f"Agent {agent.agent_id} is {agent.status.value}")
+        readiness = await self.ensure_ready(agent.agent_id, project, budget, record_project=update_project)
+        agent = self.directory.get(agent.agent_id)
 
         transcript, _refs = self._room_context(room.room_id, agent.agent_id)
 
@@ -264,7 +326,8 @@ class CollaborationEngine:
         if tracked_project:
             self._ensure_project_not_cancelled(project.project_id)
         citations = context.get("citations", [])
-        app_results = await Integrations(self.settings, self.db).context_for_agent(agent.agent_id)
+        app_results = await Integrations(self.settings, self.db).context_for_agent(
+            agent.agent_id, project.project_id if tracked_project else None)
         if tracked_project:
             self._ensure_project_not_cancelled(project.project_id)
         app_context = "\n\n".join(
@@ -337,6 +400,11 @@ Reply in the same language as the founder's request unless the founder requests 
             raise GuardrailError(budget.stop_reason)
         max_output = min(cfg.max_tokens or self.settings.llm_max_tokens, remaining - input_upper)
         remaining_seconds = max(0.001, budget.max_seconds - budget.elapsed())
+        from ..org.readiness import ReadinessError
+        try:
+            self.readiness.assert_ready(agent.agent_id, readiness["assessment_id"])
+        except ReadinessError as exc:
+            raise GuardrailError(str(exc)) from None
         budget.turns += 1  # count attempts, including errors and deadline cancellations
         try:
             response: LLMResponse = await asyncio.wait_for(call_llm(
@@ -349,13 +417,17 @@ Reply in the same language as the founder's request unless the founder requests 
                 max_tokens=max_output,
                 json_mode=json_mode, agent_id=agent.agent_id, project_id=project.project_id,
                 kind=purpose, retries=0,
+                preflight=lambda: self._preflight_work(agent.agent_id, readiness["assessment_id"],
+                                                       project.project_id if tracked_project else None),
             ), timeout=remaining_seconds)
         except asyncio.TimeoutError as exc:
             budget.stop_reason = f"time budget exhausted ({budget.max_seconds}s)"
             raise GuardrailError(budget.stop_reason) from exc
         budget.tokens += response.tokens_in + response.tokens_out
-        if tracked_project:
-            self._ensure_project_not_cancelled(project.project_id)
+        # A call already sent cannot be revoked, but a paused/stale agent must
+        # not contribute a newly returned message as if it were still ready.
+        self._preflight_work(agent.agent_id, readiness["assessment_id"],
+                             project.project_id if tracked_project else None)
         if response.error:
             raise ModelRunError(f"Model call failed for {agent.agent_id} ({safe_model_error(response.error)})")
         data = parse_json(response.text, {})
@@ -556,6 +628,10 @@ Reply in the same language as the founder's request unless the founder requests 
                            budget: BudgetState, *, checkpoint: Optional[Callable[[], None]] = None,
                            workspace_run_id: Optional[str] = None) -> Dict[str, Any]:
         self._ensure_project_not_cancelled(project.project_id)
+        await self.wait_for_resources(budget)
+        ceo = self.directory.get_ceo()
+        ceo_readiness = await self.ensure_ready(ceo.agent_id, project, budget, checkpoint=checkpoint,
+                                                workspace_run_id=workspace_run_id)
         ceo = self.directory.get_ceo()
         roster = [a for a in self.directory.list()
                   if not a.is_ceo and a.status == AgentStatus.ACTIVE]
@@ -646,6 +722,11 @@ keep each task description under 20 words. Return valid JSON without comments.""
                 budget.stop_reason = "token budget insufficient for CEO planning prompt"
                 raise GuardrailError(budget.stop_reason)
             remaining -= input_upper
+            from ..org.readiness import ReadinessError
+            try:
+                self.readiness.assert_ready(ceo.agent_id, ceo_readiness["assessment_id"])
+            except ReadinessError as exc:
+                raise GuardrailError(str(exc)) from None
             budget.turns += 1
             if checkpoint is not None:
                 checkpoint()  # count attempts even when the provider fails
@@ -656,12 +737,13 @@ keep each task description under 20 words. Return valid JSON without comments.""
                     temperature=ceo_config.temperature if ceo_config.temperature is not None else round(ceo.creativity * 2, 2),
                     max_tokens=min(ceo_config.max_tokens or self.settings.llm_max_tokens, max(1, remaining)), json_mode=True,
                     agent_id=ceo.agent_id, project_id=project.project_id, kind="plan", retries=0,
+                    preflight=lambda: self._preflight_work(ceo.agent_id, ceo_readiness["assessment_id"], project.project_id),
                 ), timeout=max(0.001, budget.max_seconds - budget.elapsed()))
             except asyncio.TimeoutError as exc:
                 budget.stop_reason = f"time budget exhausted ({budget.max_seconds}s)"
                 raise GuardrailError(budget.stop_reason) from exc
             budget.tokens += response.tokens_in + response.tokens_out
-            self._ensure_project_not_cancelled(project.project_id)
+            self._preflight_work(ceo.agent_id, ceo_readiness["assessment_id"], project.project_id)
             if checkpoint is not None:
                 checkpoint()  # a remote cancellation prevents another attempt
             if response.error:
@@ -875,6 +957,8 @@ keep each task description under 20 words. Return valid JSON without comments.""
                          message=f"Room created for {project.name}")
 
         ceo = self.directory.get_ceo()
+        # Even a supplied plan cannot bypass the CEO's gate.
+        await self.ensure_ready(ceo.agent_id, project, budget)
         plan = plan or await self.plan_project(project, founder_request, budget)
         if not project.goals:
             project.goals = normalize_goals(plan.get("success_criteria") or ["Deliverable addresses the founder request"])
@@ -890,6 +974,11 @@ keep each task description under 20 words. Return valid JSON without comments.""
         project.metadata["team_selection_source"] = plan.get("_selection_source", "supplied")
         project.metadata["team_supplemented_by_policy"] = list(plan.get("_supplemented_team") or [])
         project.metadata["tasks_supplemented_by_policy"] = list(plan.get("_supplemented_tasks") or [])
+        self._save_project_or_cancel(project)
+        # Test the whole selected team, including CEO-created roles, before
+        # sending a work assignment or allowing anyone to contribute.
+        for aid in project.team:
+            await self.ensure_ready(aid, project, budget)
         room.members = list(project.team)
         self.db.save_room(room)
         if not project.name:
@@ -1436,7 +1525,7 @@ keep each task description under 20 words. Return valid JSON without comments.""
 
         try:
             reflection = await self.evolution.evolve_team(project, room.room_id, decisions, tasks,
-                                                           budget=budget, checkpoint=reflection_checkpoint)
+                                                           budget=budget, checkpoint=reflection_checkpoint, manage=True)
             project.metadata["reflection"] = reflection
             project.evolved_agents = reflection["updated"]
         except Exception as exc:

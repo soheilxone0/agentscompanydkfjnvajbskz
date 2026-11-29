@@ -22,7 +22,8 @@ def company(tmp_path, monkeypatch):
     monkeypatch.setenv("COMPANY_REQUIRE_FOUNDER_TOKEN", "false")
     monkeypatch.setenv("COMPANY_LLM_PROVIDER", "mock")
     monkeypatch.setenv("COMPANY_MAX_ROUNDS", "4")
-    monkeypatch.setenv("COMPANY_MAX_TURNS", "40")
+    # The same cap now includes two cold readiness calls per participant.
+    monkeypatch.setenv("COMPANY_MAX_TURNS", "80")
     monkeypatch.setenv("COMPANY_MAX_SECONDS", "120")
     monkeypatch.setenv("COMPANY_EVOLUTION", "true")
     monkeypatch.setenv("OPENAGENTS_ENABLED", "false")

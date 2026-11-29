@@ -1,6 +1,7 @@
 """Company setup, model configuration and read-only app connectors."""
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any, Dict, List, Optional
 
@@ -11,6 +12,7 @@ from ..core.bus import get_bus
 from ..core.evaluation import normalize_goals
 from ..core.integrations import Integrations, validate_app_url
 from ..core.llm import build_llm, call_llm, model_credential_audience, model_output_truncated, parse_json, resolve_model_config, safe_model_error, validate_base_url
+from ..core.resource_limits import ResourcePolicy
 from ..core.vault import Vault, VaultError
 from ..models import AppConnection, CompanyProfile, ModelConfig, new_id
 from ..org.directory import DirectoryError
@@ -65,6 +67,14 @@ def control_router(service, settings) -> APIRouter:
         ceo = service.directory.get_ceo()
         if ceo.status.value != "active":
             raise HTTPException(status_code=409, detail="Resume the CEO before requesting a proposal")
+        from ..core.collaboration import GuardrailError
+        from ..org.readiness import ReadinessError
+        try:
+            ready = await service.ensure_direct_agent(ceo.agent_id)
+            ceo = service.directory.get_ceo()
+            service.engine.readiness.assert_ready(ceo.agent_id, ready["assessment_id"])
+        except (GuardrailError, ReadinessError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         roster = [{"id": a.agent_id, "role": a.role, "department": a.department} for a in service.directory.list()]
         prompt = f'''Analyse this company and propose a lean team and a concrete operating workflow.
 COMPANY DESCRIPTION: {payload.description}
@@ -77,11 +87,18 @@ Recommend missing roles only; do not claim they have been hired. The founder mus
         try:
             cfg = service.engine._model_config(ceo)
             llm = build_llm(settings, cfg, db=service.db)
+            def preflight():
+                service.auth.require_founder_or_session(x_founder_token)
+                try:
+                    service.engine.readiness.assert_ready(ceo.agent_id, ready["assessment_id"])
+                except ReadinessError as exc:
+                    raise HTTPException(status_code=409, detail=str(exc)) from exc
             result = await call_llm(llm, [{"role": "system", "content": ceo.system_prompt},
                                           {"role": "user", "content": prompt}],
                                     temperature=cfg.temperature if cfg.temperature is not None else ceo.creativity * 2,
                                     max_tokens=cfg.max_tokens or settings.llm_max_tokens, json_mode=True, agent_id=ceo.agent_id,
-                                    kind="company_proposal", retries=0)
+                                    kind="company_proposal", retries=0, preflight=preflight)
+            preflight()
         except (ValueError, VaultError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         if result.error:
@@ -218,6 +235,25 @@ Recommend missing roles only; do not claim they have been hired. The founder mus
                 "response": result.text[:600] if not result.error else "",
                 "error": safe_model_error(result.error) if result.error else "",
                 "simulated": result.provider == "mock"}
+
+    @router.get("/api/resources", tags=["resources"])
+    async def resources():
+        return await asyncio.to_thread(service.resources.snapshot)
+
+    @router.put("/api/resources/limits", tags=["resources"])
+    async def set_resource_limits(payload: ResourcePolicy, x_founder_token: Optional[str] = Header(default=None)):
+        service.auth.require_founder_or_session(x_founder_token)
+        return await asyncio.to_thread(service.resources.update, payload)
+
+    @router.get("/api/usage/overview", tags=["models"])
+    async def usage_overview():
+        return {"tokens": service.db.usage_totals(), "agents": service.db.agent_usage_totals(),
+                "network": service.db.network_totals(),
+                "note": "Token counts are for recorded chat-model calls, not embeddings or external services. "
+                        "Counts and prices are best-effort; failures and old records can be incomplete. "
+                        "Network totals count only HTTP body bytes on instrumented clients since tracking began, "
+                        "including local connections; browser/SDK/native-process traffic, headers and failed connections "
+                        "without response headers are excluded. This is not an ISP or billing total."}
 
     @router.get("/api/usage/agents", tags=["models"])
     async def per_agent_usage():

@@ -43,20 +43,29 @@ async def test_agents_reflect_after_project_with_actual_project_evidence(company
     assert updated.usage["turns"] <= 100
     history = engine.evolution.history()
     assert history and all(h.simulated and h.project_id == project.project_id for h in history)
-    for record in history:
-        agent = directory.get(record.agent_id)
-        assert agent.version == before[agent.agent_id].version + 1
-        assert agent.instruction == before[agent.agent_id].instruction
-        assert agent.skills == before[agent.agent_id].skills  # no invented skill score
-        assert agent.learning_strategies == record.after_state["learning_strategies"]
-        assert record.before_state["learning_strategies"] == []
-        assert all(STRATEGIES[k] in agent.system_prompt for k in agent.learning_strategies)
-        for message_id in record.evidence_message_ids:
-            message = service.db.get_message(message_id)
-            assert message and message["sender_id"] == agent.agent_id
-            assert message_id in {m["message_id"] for m in service.db.list_project_agent_messages(project.project_id, agent.agent_id)}
+    assert updated.metadata["reflection"]["management"]["status"] == "applied"
+    assert any(r.mechanism == "ceo_review" and r.actor_id == "ceo" for r in history)
+    for agent_id in {r.agent_id for r in history}:
+        agent = directory.get(agent_id)
+        chain = list(reversed([r for r in history if r.agent_id == agent_id]))
+        assert agent.version == before[agent_id].version + len(chain)
+        assert agent.instruction == before[agent_id].instruction
+        assert agent.skills == before[agent_id].skills  # no invented skill score
+        previous = before[agent_id].learning_strategies
+        for index, record in enumerate(chain):
+            assert record.from_version == before[agent_id].version + index
+            assert record.to_version == record.from_version + 1
+            assert record.before_state["learning_strategies"] == previous
+            previous = record.after_state["learning_strategies"]
+            assert record.actor_id == ("ceo" if record.mechanism == "ceo_review" else agent_id)
+            for message_id in record.evidence_message_ids:
+                message = service.db.get_message(message_id)
+                assert message and message["sender_id"] == agent_id
+                assert message_id in {m["message_id"] for m in service.db.list_project_agent_messages(project.project_id, agent_id)}
+        assert agent.learning_strategies == previous
+        assert all(STRATEGIES[k] in agent.system_prompt for k in previous)
     attempts = service.db.list_evolution_attempts(project_id=project.project_id)
-    assert {a["agent_id"] for a in attempts if a["status"] == "applied"} == set(updated.evolved_agents)
+    assert {a["agent_id"] for a in attempts if a["status"] == "applied"} == set(updated.metadata["reflection"]["self_updated"])
     assert any(u["kind"] == "reflection" for u in service.db.list_usage(project.project_id))
 
 
@@ -302,7 +311,7 @@ async def test_disabled_reflection_never_calls_model(company, monkeypatch):
     company["settings"].evolution_enabled = False
     project, room, _ = _project_with_messages(company)
     result = await company["engine"].evolution.evolve_team(project, room.room_id, [], [], budget=_budget())
-    assert result == {"enabled": False, "updated": [], "attempted": [], "skipped": []}
+    assert result == {"enabled": False, "updated": [], "self_updated": [], "attempted": [], "skipped": []}
     assert not company["service"].db.list_evolution_attempts(project_id=project.project_id)
 
 

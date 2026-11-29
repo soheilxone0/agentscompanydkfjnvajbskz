@@ -220,7 +220,7 @@ class Project(BaseModel):
     team: List[str] = Field(default_factory=list)
     room_id: Optional[str] = None
     budget: Dict[str, Any] = Field(
-        default_factory=lambda: {"max_rounds": 6, "max_turns": 48, "max_seconds": 900, "max_tokens": 240000}
+        default_factory=lambda: {"max_rounds": 6, "max_turns": 80, "max_seconds": 900, "max_tokens": 240000}
     )
     usage: Dict[str, Any] = Field(default_factory=lambda: {"turns": 0, "tokens": 0, "rounds": 0, "seconds": 0.0})
     summary: str = ""
@@ -323,6 +323,8 @@ class EvolutionRecord(BaseModel):
     after_state: Dict[str, Any] = Field(default_factory=dict)
     strategy_changes: List[Dict[str, Any]] = Field(default_factory=list)
     evidence_message_ids: List[str] = Field(default_factory=list)
+    actor_id: str = ""  # empty on historical records
+    mechanism: str = "self_reflection"  # self_reflection | ceo_review
     provider: str = ""
     model: str = ""
     simulated: bool = False

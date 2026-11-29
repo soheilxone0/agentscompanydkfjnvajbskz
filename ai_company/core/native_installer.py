@@ -173,11 +173,13 @@ def extract_archive(archive: Path, dest: Path, spec: Dict[str, str]) -> None:
         raise NativeError("The archive does not contain the expected application")
 
 
-async def _download(spec: Dict[str, str], target: Path) -> None:
+async def _download(spec: Dict[str, str], target: Path, *, db=None) -> None:
     digest = hashlib.sha256()
     count = 0
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=20.0), follow_redirects=False) as client:
+        from .traffic import async_hooks
+        async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=20.0), follow_redirects=False,
+                                     event_hooks=async_hooks("native_download", db)) as client:
             async with client.stream("GET", RELEASE_ROOT + spec["file"]) as response:
                 if response.status_code != 200:
                     raise NativeError(f"Official download returned HTTP {response.status_code}")
@@ -207,7 +209,7 @@ def start_install(manager, *, manager_review: Dict[str, Any] | None = None) -> D
     reviewer = manager.service.directory.try_get(str(review.get("manager_id") or ""))
     if (review.get("verdict") != "approve" or review.get("source") != RELEASE_ROOT + spec["file"]
             or review.get("sha256") != spec["sha256"] or not reviewer or not reviewer.is_ceo
-            or reviewer.status.value != "active"):
+            or reviewer.status.value != "active" or not review.get("readiness_id")):
         raise NativeError("An active manager agent must approve this exact pinned download first")
     now = now_ts()
     job = {"job_id": new_id("nativejob"), "kind": "install", "app_id": "blender", "agent_id": None,
@@ -230,14 +232,30 @@ def start_install(manager, *, manager_review: Dict[str, Any] | None = None) -> D
 async def _install(manager, job: Dict[str, Any], spec: Dict[str, str]) -> None:
     root = (manager.settings.data_dir / "native-apps").resolve()
     staging = root / (".install-" + job["job_id"])
+    def authorize():
+        if not manager.settings.native_apps_enabled or not manager.settings.require_founder_token:
+            raise NativeError("Native applications or founder authentication were disabled")
+        review = job.get("manager_review") or {}
+        reviewer = manager.service.directory.try_get(str(review.get("manager_id") or ""))
+        if not reviewer or not reviewer.is_ceo or reviewer.status.value != "active":
+            raise NativeError("The CEO manager is no longer active")
+        from ..org.readiness import ReadinessError
+        try:
+            manager.service.engine.readiness.assert_ready(reviewer.agent_id, review.get("readiness_id"))
+        except ReadinessError as exc:
+            raise NativeError("The CEO manager's readiness changed before installation") from exc
     try:
+        await manager.service.resources.wait_for_capacity()
+        authorize()
         root.mkdir(parents=True, exist_ok=True)
         final = root / spec["root"]
         if final.exists():
             raise NativeError("This version already exists; register its executable instead")
         staging.mkdir(mode=0o700, exist_ok=False)
         archive = staging / spec["file"]
-        await _download(spec, archive)
+        await _download(spec, archive, db=manager.db)
+        await manager.service.resources.wait_for_capacity()
+        authorize()
         manager.update_job(job, "running", stage="extracting")
         # Shield the worker thread and wait for it even on shutdown before
         # removing staging. Threads cannot be killed safely mid-extraction.
@@ -247,6 +265,7 @@ async def _install(manager, job: Dict[str, Any], spec: Dict[str, str]) -> None:
         except asyncio.CancelledError:
             await extraction
             raise
+        authorize()
         installed = staging / "unpacked" / spec["root"]
         if final.exists():
             raise NativeError("Installation destination already exists")

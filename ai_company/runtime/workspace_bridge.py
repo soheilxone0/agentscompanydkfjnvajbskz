@@ -67,8 +67,10 @@ class WorkspaceBridge:
         return self.settings.workspace_owner_email.strip().lower()
 
     def _client(self) -> httpx.AsyncClient:
+        from ..core.traffic import async_hooks
         return httpx.AsyncClient(
             base_url=self.settings.workspace_url.rstrip("/"), timeout=12.0,
+            event_hooks=async_hooks("workspace_bridge", self.db),
             follow_redirects=False, trust_env=False,
             headers={"X-Workspace-Token": self.settings.workspace_token},
         )

@@ -150,8 +150,8 @@ async def test_turn_does_not_call_model_without_input_budget(company, monkeypatc
         calls.append((messages, kwargs))
         return await original(llm, messages, **kwargs)
     monkeypatch.setattr(collaboration, "call_llm", wrapped)
-    budget = BudgetState(max_turns=2, max_seconds=120, max_tokens=256)
-    with pytest.raises(GuardrailError, match="token budget insufficient"):
+    budget = BudgetState(max_turns=3, max_seconds=120, max_tokens=256)
+    with pytest.raises(GuardrailError, match="[Tt]oken budget insufficient"):
         await service.engine.run_turn(agent, project, room, instructions="A detailed request",
                                       round_no=1, budget=budget)
     assert budget.turns == 0 and calls == []
@@ -244,4 +244,4 @@ async def test_fixed_roster_plans_do_not_silently_accept_invalid_selection(compa
     budget = module.BudgetState(max_tokens=100_000)
     with pytest.raises(module.ModelRunError, match="invalid or unstaffed"):
         await service.engine.plan_project(project, project.goal, budget)
-    assert budget.turns == 2
+    assert budget.turns == 4  # CEO readiness plus two rejected plans

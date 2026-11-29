@@ -33,6 +33,11 @@ async def test_all_mentioned_local_members_are_attempted_once_with_budget(compan
 @pytest.mark.parametrize("room_endpoint", [False, True])
 async def test_budget_skips_are_recorded_and_invalid_mentions_are_not_retargeted(company, room_endpoint):
     service = company["service"]
+    # Pre-assess the first two so this test isolates the follow-up turn cap.
+    from ai_company.core.collaboration import BudgetState
+    warmup = BudgetState(max_turns=4, max_seconds=60, max_tokens=100_000)
+    for aid in MEMBERS[:2]:
+        await service.engine.readiness.ensure(aid, budget=warmup)
     service.settings.max_turns = 2
     project = service.create_project(goal="Budgeted founder message", team=MEMBERS)
     room = Room(name="Team room", project_id=project.project_id, members=["ceo", *MEMBERS])

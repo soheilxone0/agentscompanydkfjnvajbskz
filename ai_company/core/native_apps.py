@@ -213,7 +213,7 @@ class NativeManager:
                             "WHERE job_id=? AND status='running'",
                             (json.dumps(job, ensure_ascii=False), job["updated_at"], job["job_id"]))
 
-    def claim_scene(self, job_id: str) -> Dict[str, Any]:
+    def claim_scene(self, job_id: str, *, readiness_id: str | None = None) -> Dict[str, Any]:
         # Claim and authorization recheck share a write transaction. Revoking
         # access after this point cannot undo an already-started host process.
         with self.db.transaction() as conn:
@@ -235,13 +235,18 @@ class NativeManager:
                 not agent_row or agent_row["status"] != "active" or not project_row or
                 project_row["status"] == "cancelled" or job["agent_id"] not in project.get("team", [])):
                 raise NativeError("Application access, active agent or project membership changed")
-            job.update(status="running", updated_at=now_ts())
+            from ..org.readiness import ReadinessError
+            try:
+                ready = self.service.engine.readiness.assert_ready(job["agent_id"], readiness_id)
+            except ReadinessError as exc:
+                raise NativeError("Agent readiness changed before the job was started") from exc
+            job.update(status="running", readiness_id=ready["assessment_id"], updated_at=now_ts())
             conn.execute("UPDATE native_jobs SET status='running',data=?,updated_at=? WHERE job_id=?",
                          (json.dumps(job, ensure_ascii=False), job["updated_at"], job_id))
         return {"job": job, "app": app}
 
-    def start_scene(self, job_id: str) -> Dict[str, Any]:
-        claimed = self.claim_scene(job_id)
+    def start_scene(self, job_id: str, *, readiness_id: str | None = None) -> Dict[str, Any]:
+        claimed = self.claim_scene(job_id, readiness_id=readiness_id)
         task = asyncio.create_task(self._run_scene(claimed["job"], claimed["app"]))
         self.tasks[job_id] = task
         task.add_done_callback(lambda _: self.tasks.pop(job_id, None))
@@ -249,7 +254,11 @@ class NativeManager:
 
     async def _run_scene(self, job: Dict[str, Any], app: Dict[str, Any]) -> None:
         try:
-            # Verify config and schema again before any process execution.
+            # A claimed job waits without launching a process while the soft
+            # resource gate is closed. Cancellation/access are checked again.
+            await self.service.resources.wait_for_capacity()
+            if not self.settings.native_apps_enabled or not self.settings.require_founder_token:
+                raise NativeError("Native applications or founder authentication were disabled")
             current = self.authorize_agent("blender", job["agent_id"], job["project_id"])
             if current.get("sha256") != app.get("sha256") or current.get("executable_path") != app.get("executable_path"):
                 raise NativeError("Application registration changed before the job started")
@@ -258,6 +267,18 @@ class NativeManager:
             digest = await asyncio.to_thread(file_sha256, executable)
             if digest != app["sha256"]:
                 raise NativeError("The registered executable changed; re-register it before running")
+            # The hash is computed in another thread. Revocation, cancellation
+            # or a new app registration during that wait must stop the launch.
+            current = self.authorize_agent("blender", job["agent_id"], job["project_id"])
+            if (not self.settings.native_apps_enabled or not self.settings.require_founder_token or
+                    current.get("sha256") != app.get("sha256") or
+                    current.get("executable_path") != app.get("executable_path")):
+                raise NativeError("Application authorization or registration changed before execution")
+            from ..org.readiness import ReadinessError
+            try:
+                self.service.engine.readiness.assert_ready(job["agent_id"], job.get("readiness_id"))
+            except ReadinessError as exc:
+                raise NativeError("Agent readiness changed before execution") from exc
             root = (self.settings.data_dir / "native-jobs").resolve()
             root.mkdir(parents=True, exist_ok=True)
             directory = root / job["job_id"]

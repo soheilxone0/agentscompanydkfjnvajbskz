@@ -77,12 +77,32 @@ async def test_acceptance_scenario_full_collaboration(company):
 
 @pytest.mark.asyncio
 async def test_budget_guardrail_stops_loops(company):
+    from ai_company.core.collaboration import GuardrailError
     engine = company["engine"]
     project = company["service"].create_project(goal="Force a very long debate", name="Budget")
     budget = BudgetState(max_rounds=5, max_turns=4, max_seconds=60, max_tokens=1000000)
-    updated = await engine.run_project(project, "Force a very long debate", budget=budget)
-    assert updated.usage["turns"] <= 4
-    assert "budget" in updated.usage["stop_reason"].lower() or updated.stop_reason
+    # Cold startup must pay for CEO and team readiness inside the same cap.
+    # If it is exhausted during staffing, no specialist work is dispatched.
+    with pytest.raises(GuardrailError, match="turn budget"):
+        await engine.run_project(project, "Force a very long debate", budget=budget)
+    assert budget.turns == 4
+    assert engine.readiness.status(company["directory"].get("ceo"))["ready"]
+    assert not [m for m in engine.room_transcript(project.room_id) if m.sender_kind == "agent"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["max_rounds", "max_turns", "max_seconds", "max_tokens"])
+async def test_zero_project_limit_fails_closed_before_assessment(company, field):
+    from ai_company.runtime.company_service import ProjectExecutionError
+    service = company["service"]
+    project = service.create_project(goal="A project with an explicit zero limit")
+    project.budget[field] = 0
+    service.db.save_project(project)
+    with pytest.raises(ProjectExecutionError, match="budgets must all be positive"):
+        await service.run_project_async(project)
+    report = service.project_report(project.project_id)
+    assert report["project"]["usage"][field] == 0
+    assert not service.db.list_usage(project.project_id) and not report["tasks"]
 
 
 @pytest.mark.asyncio
@@ -172,7 +192,8 @@ async def test_planning_retries_unstaffed_output_and_records_policy_provenance(c
     project = service.create_project(goal='Design an online business')
     budget = module.BudgetState(max_rounds=3, max_turns=20, max_tokens=100000, max_seconds=60)
     plan = await service.engine.plan_project(project, project.goal, budget, checkpoint=lambda: None)
-    assert budget.turns == 2 and 'previous reply was invalid' in prompts[1]
+    assert budget.turns == 4 and 'previous reply was invalid' in prompts[1]  # two readiness + two plans
+    assert service.engine.readiness.status(service.directory.get('ceo'))['ready']
     assert plan['_ceo_proposed_team'] == ['business_strategist', 'researcher']
     assert plan['_selection_source'] == 'ceo'
     assert set(plan['_supplemented_team']) == {'qa_reviewer', 'financial_analyst', 'product_manager'}
@@ -196,7 +217,7 @@ async def test_planning_fails_after_two_unstaffed_model_responses_without_fabric
     budget = module.BudgetState(max_turns=10, max_seconds=30, max_tokens=100000)
     with pytest.raises(RuntimeError, match='unstaffed plan'):
         await company['engine'].plan_project(project, project.goal, budget, checkpoint=lambda: None)
-    assert budget.turns == 2
+    assert budget.turns == 4  # two readiness calls plus two rejected plans
     assert company['service'].get_project(project.project_id).team == []
 
 

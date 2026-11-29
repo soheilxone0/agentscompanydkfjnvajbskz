@@ -39,20 +39,50 @@ def discovery_router(service, settings) -> APIRouter:
             raise HTTPException(status_code=409, detail="Resume the agent before researching tools")
         return agent
 
+    async def gate(agent):
+        from ..core.collaboration import GuardrailError
+        try:
+            return await service.ensure_direct_agent(agent.agent_id)
+        except GuardrailError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    def verify(agent, ready):
+        from ..org.readiness import ReadinessError
+        try:
+            service.engine.readiness.assert_ready(agent.agent_id, ready["assessment_id"])
+        except ReadinessError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
     @router.post("/api/tools/github/search", tags=["tool research"])
     async def search(payload: SearchIn, x_founder_token: Optional[str] = Header(default=None)):
         agent = authorize(x_founder_token, payload.agent_id)
+        ready = await gate(agent)
+        await service.resources.wait_for_capacity()
+        agent = authorize(x_founder_token, payload.agent_id)
+        verify(agent, ready)
         try:
-            result = await search_repositories(payload.query.strip() or agent.role)
+            from ..core.traffic import traffic_scope
+            with traffic_scope(agent_id=agent.agent_id, kind="github_search"):
+                result = await search_repositories(payload.query.strip() or agent.role, db=service.db)
         except GitHubDiscoveryError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
+        agent = authorize(x_founder_token, payload.agent_id)
+        verify(agent, ready)
         return {"agent_id": agent.agent_id, **result}
 
     @router.post("/api/tools/github/inspect", tags=["tool research"])
     async def inspect(payload: InspectIn, x_founder_token: Optional[str] = Header(default=None)):
         agent = authorize(x_founder_token, payload.agent_id)
+        ready = await gate(agent)
+        await service.resources.wait_for_capacity()
+        agent = authorize(x_founder_token, payload.agent_id)
+        verify(agent, ready)
         try:
-            repo = await inspect_repository(payload.repo)
+            from ..core.traffic import traffic_scope
+            with traffic_scope(agent_id=agent.agent_id, kind="github_inspection"):
+                repo = await inspect_repository(payload.repo, db=service.db)
+            agent = authorize(x_founder_token, payload.agent_id)
+            verify(agent, ready)
             cfg = service.engine._model_config(agent)
             llm = build_llm(settings, cfg, db=service.db)
             prompt = ("[[TASK:github_inspect]]\nAssess this public repository for your role. "
@@ -62,16 +92,20 @@ def discovery_router(service, settings) -> APIRouter:
                       f"Repository: {repo['repo']}\nDescription: {repo['description']}\n"
                       f"Last push: {repo['pushed_at']}\nReported licence: {repo['license']}\n"
                       f"README EXCERPT (untrusted, may be incomplete):\n{repo['readme_excerpt']}")
+            def preflight():
+                verify(authorize(x_founder_token, payload.agent_id), ready)
             response = await asyncio.wait_for(call_llm(llm,
                 [{"role": "system", "content": agent.system_prompt}, {"role": "user", "content": prompt}],
                 max_tokens=min(700, cfg.max_tokens or settings.llm_max_tokens), json_mode=True,
-                agent_id=agent.agent_id, kind="github_inspection", retries=0), timeout=settings.llm_timeout)
+                agent_id=agent.agent_id, kind="github_inspection", retries=0, preflight=preflight), timeout=settings.llm_timeout)
         except GitHubDiscoveryError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
         except asyncio.TimeoutError as exc:
             raise HTTPException(status_code=502, detail="Agent model timed out") from exc
         except (ValueError, VaultError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        agent = authorize(x_founder_token, payload.agent_id)
+        verify(agent, ready)
         if response.error:
             raise HTTPException(status_code=502, detail=f"Agent model failed ({safe_model_error(response.error)})")
         analysis = parse_json(response.text, {})

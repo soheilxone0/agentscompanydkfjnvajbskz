@@ -8,6 +8,8 @@ pypdf>=4.0
 python-docx>=1.1
 cryptography>=42.0
 python-multipart>=0.0.9
+# Process-tree CPU and memory measurement for founder resource controls.
+psutil>=5.9,<8
 
 # Optional OpenAgents SDK, required for the experimental Workspace agent mode:
 #   pip install 'openagents[sdk]==0.9.3.post20' 'mcp>=1.15,<2'
