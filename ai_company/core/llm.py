@@ -1097,8 +1097,14 @@ def validate_base_url(url: str) -> None:
         raise ValueError("Model base URL must be an http(s) URL without credentials, query or fragment") from exc
 
 
-def build_llm(settings: Settings, model_cfg: Optional[ModelConfig] = None, *, db=None):
-    """Build the requested model. Failed providers never silently become mock."""
+def build_llm(settings: Settings, model_cfg: Optional[ModelConfig] = None, *, db=None,
+              temporary_api_key: Optional[str] = None):
+    """Build the requested model. Failed providers never silently become mock.
+
+    ``temporary_api_key`` is an explicitly supplied, non-persisted credential
+    for the selected destination (currently used for model-list previews).
+    Without it, existing destination-bound vault/environment rules apply.
+    """
     cfg = model_cfg or ModelConfig(provider=settings.llm_provider, model=settings.llm_model,
                                     base_url=settings.llm_base_url or None)
     provider = (cfg.provider if cfg.provider != "inherit" else settings.llm_provider).lower()
@@ -1110,15 +1116,23 @@ def build_llm(settings: Settings, model_cfg: Optional[ModelConfig] = None, *, db
         return MockLLM(model or "company-mock-1", db=db)
     destination = model_credential_audience(provider, base_url)
     env_destination = model_credential_audience(settings.llm_provider, settings.llm_base_url)
-    # An environment secret belongs only to its configured provider/URL; a
-    # per-agent or company override must not silently send it elsewhere.
-    api_key = settings.llm_api_key if destination == env_destination else ""
-    if cfg.api_key_ref:
-        from .db import get_db
-        from .vault import Vault
-        api_key = Vault(settings, db or get_db()).get(cfg.api_key_ref, audience=destination)
-        if api_key is None:
-            raise ValueError("Configured model credential is missing from the vault")
+    # A newly typed key belongs to the explicitly selected form destination;
+    # never persist it here or fall back to a different saved credential.
+    if temporary_api_key is not None:
+        if (not temporary_api_key or len(temporary_api_key) > 4096
+                or "\r" in temporary_api_key or "\n" in temporary_api_key):
+            raise ValueError("The API key must be a non-empty single line of at most 4096 characters")
+        api_key = temporary_api_key
+    else:
+        # An environment secret belongs only to its configured provider/URL; a
+        # per-agent or company override must not silently send it elsewhere.
+        api_key = settings.llm_api_key if destination == env_destination else ""
+        if cfg.api_key_ref:
+            from .db import get_db
+            from .vault import Vault
+            api_key = Vault(settings, db or get_db()).get(cfg.api_key_ref, audience=destination)
+            if api_key is None:
+                raise ValueError("Configured model credential is missing from the vault")
     from .providers import default_base_url
     base_url = base_url or default_base_url(provider)
     if provider in {"anthropic", "claude"}:

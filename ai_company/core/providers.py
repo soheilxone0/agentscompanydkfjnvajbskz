@@ -1,8 +1,9 @@
 """Provider presets and bounded, founder-initiated model discovery.
 
 Presets are conveniences, not endorsements or claims of compatibility. The
-server contacts only the *saved* model destination, using the same credential
-binding as chat. A provider's model list and prices are untrusted and can change.
+server can contact either the saved destination or an authenticated founder's
+explicit form preview; existing stored credentials remain destination-bound.
+A provider's model list and prices are untrusted and can change.
 """
 from __future__ import annotations
 

@@ -16,16 +16,18 @@ const headers = {'X-Founder-Token': token};
     req.on('end', () => {
       observed.push({method:req.method, path:req.url, auth:req.headers.authorization||'',
         model:req.method==='POST' ? JSON.parse(Buffer.concat(chunks).toString('utf8')).model : undefined});
-      const body = JSON.stringify(req.method === 'GET' && req.url === '/v1/models'
+      const rejected = req.method==='GET' && req.headers.authorization==='Bearer local-rejected-key';
+      const body = JSON.stringify(rejected ? {error:'local-rejected-key must never be displayed'}
+        : req.method === 'GET' && req.url === '/v1/models'
         ? {data:[{id:'local/arena-test'}, {id:'coding-router-preview'}]}
         : {choices:[{message:{content:'Local test model'},finish_reason:'stop'}],
            usage:{prompt_tokens:19,completion_tokens:7}});
-      res.writeHead(200, {'Content-Type':'application/json','Content-Length':Buffer.byteLength(body)});
+      res.writeHead(rejected ? 401 : 200, {'Content-Type':'application/json','Content-Length':Buffer.byteLength(body)});
       res.end(body);
     });
   });
   await new Promise(resolve => stub.listen(0, '127.0.0.1', resolve));
-  let browser;
+  let browser, releaseOld;
   try {
     browser = await chromium.launch({headless:true, executablePath:process.env.CHROMIUM_PATH || undefined,
       args:['--no-sandbox','--disable-dev-shm-usage']});
@@ -40,8 +42,8 @@ const headers = {'X-Founder-Token': token};
 
     // Arena's preset defaults to its documented endpoint, but all requests in
     // this test go to a disposable local stub using a synthetic key. This
-    // checks the real UI -> vault -> discovery/test path without contacting
-    // Arena or pretending to validate a real account.
+    // checks the UI's unsaved form -> discovery -> select -> save -> vault ->
+    // test path without contacting Arena or validating a real account.
     const localUrl = `http://127.0.0.1:${stub.address().port}/v1`;
     await page.click('[data-view=models]');
     await page.waitForFunction(()=>document.querySelector('#model-form').getAttribute('aria-busy')==='false');
@@ -50,12 +52,48 @@ const headers = {'X-Founder-Token': token};
     assert.equal(await page.inputValue('#model-name'),'coding-router-preview');
     await page.fill('#model-url',localUrl);
     await page.fill('#model-form [name=api_key]','local-arena-test-key');
-    let saved = page.waitForResponse(r=>r.url().endsWith('/api/model/shared')&&r.request().method()==='PUT');
-    await page.click('#model-form button[type=submit]');
-    assert.equal((await saved).status(),200);
-    await page.waitForFunction(()=>document.querySelector('#model-form').getAttribute('aria-busy')==='false');
+    // A late result for a previously selected provider must not populate a
+    // different destination, and a typed key must not follow that switch.
+    let oldStarted, oldFinished;
+    const oldRelease = new Promise(resolve=>{releaseOld=resolve;});
+    const oldBegan = new Promise(resolve=>{oldStarted=resolve;});
+    const oldDone = new Promise(resolve=>{oldFinished=resolve;});
+    await page.route('**/api/model/discover',async route=>{
+      const response=await route.fetch();oldStarted();await oldRelease;
+      await route.fulfill({response});oldFinished();
+    });
+    const oldResponse=page.waitForResponse(r=>r.url().endsWith('/api/model/discover')&&r.request().method()==='POST');
+    await page.click('#discover-models');
+    await oldBegan;
+    await page.selectOption('#model-provider','gapgpt');
+    assert.equal(await page.inputValue('#model-form [name=api_key]'),'');
+    releaseOld();await oldDone;
+    const late=await oldResponse;
+    assert((await late.json()).models.some(model=>model.id==='local/arena-test'));
+    await page.waitForTimeout(200);
+    assert.equal(await page.locator('#model-discovered option[value="local/arena-test"]').count(),0);
+    await page.unroute('**/api/model/discover');
     await page.check('#model-free-only');
-    let discovered = page.waitForResponse(r=>r.url().endsWith('/api/model/discover')&&r.request().method()==='POST');
+    await page.selectOption('#model-provider','arena');
+    assert.equal(await page.isChecked('#model-free-only'),false);
+    await page.fill('#model-url',localUrl);
+    await page.fill('#model-form [name=api_key]','will-be-cleared');
+    await page.fill('#model-url',localUrl+'/changed');
+    assert.equal(await page.inputValue('#model-form [name=api_key]'),'');
+    await page.fill('#model-url',localUrl);
+    // Authentication errors should be actionable and not reveal a key.
+    await page.fill('#model-form [name=api_key]','local-rejected-key');
+    let discovered=page.waitForResponse(r=>r.url().endsWith('/api/model/discover')&&r.request().method()==='POST');
+    await page.click('#discover-models');
+    assert.equal((await discovered).status(),502);
+    await page.waitForFunction(()=>document.querySelector('#model-discovery-status')?.textContent.includes('کلید API پذیرفته نشد'));
+    assert(!(await page.locator('#model-discovery-status').innerText()).includes('local-rejected-key'));
+    await page.fill('#model-form [name=api_key]','local-arena-test-key');
+    // Neither the selected provider nor the key has been saved yet.
+    let shared=await (await page.request.get(base+'/api/model/shared',{headers})).json();
+    assert.equal(shared.effective.provider,'mock');assert.equal(shared.has_shared_key,false);
+    await page.check('#model-free-only');
+    discovered = page.waitForResponse(r=>r.url().endsWith('/api/model/discover')&&r.request().method()==='POST');
     await page.click('#discover-models');
     assert.equal((await discovered).status(),200);
     await page.waitForFunction(()=>document.querySelector('#model-discovered option')?.textContent.includes('یک مدل انتخاب کنید'));
@@ -66,8 +104,11 @@ const headers = {'X-Founder-Token': token};
     await page.click('#discover-models');
     assert.equal((await discovered).status(),200);
     await page.waitForSelector('#model-discovered option[value="local/arena-test"]',{state:'attached'});
+    shared=await (await page.request.get(base+'/api/model/shared',{headers})).json();
+    assert.equal(shared.effective.provider,'mock');assert.equal(shared.has_shared_key,false);
+    assert.equal(await page.inputValue('#model-form [name=api_key]'),'local-arena-test-key');
     await page.selectOption('#model-discovered','local/arena-test');
-    saved = page.waitForResponse(r=>r.url().endsWith('/api/model/shared')&&r.request().method()==='PUT');
+    let saved = page.waitForResponse(r=>r.url().endsWith('/api/model/shared')&&r.request().method()==='PUT');
     await page.click('#model-form button[type=submit]');
     assert.equal((await saved).status(),200);
     await page.waitForFunction(()=>document.querySelector('#model-form').getAttribute('aria-busy')==='false');
@@ -136,11 +177,14 @@ const headers = {'X-Founder-Token': token};
       await page.click('[data-agent="researcher"]');
       await page.waitForSelector('#dialog[open] #agent-discover');
     }
-    await saveAndReopenAgent();
+    // The agent has not been saved either: its form key is used only for the lookup.
     discovered = page.waitForResponse(r=>r.url().endsWith('/api/model/discover')&&r.request().method()==='POST');
     await page.click('#agent-discover');
     assert.equal((await discovered).status(),200);
     await page.waitForSelector('#agent-discovered option[value="local/arena-test"]',{state:'attached'});
+    const beforeAgent=await (await page.request.get(base+'/api/agents/researcher',{headers})).json();
+    assert.equal(beforeAgent.agent.model.provider,'inherit');assert.equal(beforeAgent.agent.model.api_key_ref,null);
+    assert.equal(await page.inputValue('#agent-form input[name=api_key]'),'local-agent-test-key');
     await page.selectOption('#agent-discovered','local/arena-test');
     await saveAndReopenAgent();
     const agentTested=page.waitForResponse(r=>r.url().endsWith('/api/model/test')&&r.request().method()==='POST');
@@ -245,10 +289,20 @@ const headers = {'X-Founder-Token': token};
     assert.equal(mobileLimits.limits.memory_percent,90);assert.equal(mobileLimits.limits.memory_mib,null);
     assert.equal(await mobile.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, 'mobile usage overflow');
     assert.equal((await mobile.request.put(base+'/api/resources/limits',{headers,data:{}})).status(),200);
+    await mobile.click('#mobile-menu');await mobile.click('[data-view=models]');
+    await mobile.waitForFunction(()=>document.querySelector('#model-form').getAttribute('aria-busy')==='false');
+    await mobile.selectOption('#model-provider','arena');await mobile.fill('#model-url',localUrl);
+    await mobile.fill('#model-form [name=api_key]','mobile-local-key');
+    const mobileDiscovery=mobile.waitForResponse(r=>r.url().endsWith('/api/model/discover')&&r.request().method()==='POST');
+    await mobile.click('#discover-models');assert.equal((await mobileDiscovery).status(),200);
+    await mobile.waitForSelector('#model-discovered option[value="local/arena-test"]',{state:'attached'});
+    assert(observed.some(r=>r.method==='GET'&&r.auth==='Bearer mobile-local-key'));
+    assert.equal(await mobile.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, 'mobile model view overflow');
     assert.deepEqual(errors, []);
     await mobile.close();
     console.log('PASS: Arena preset, discovery and connection via local stub; mock readiness, resource controls and desktop/mobile UI.');
   } finally {
+    if (releaseOld) releaseOld();
     if (browser) await browser.close();
     await new Promise(resolve => stub.close(resolve));
   }

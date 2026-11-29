@@ -46,6 +46,12 @@ class ModelTest(BaseModel):
 class ModelDiscovery(BaseModel):
     agent_id: Optional[str] = Field(default=None, max_length=100)
     free_only: bool = False
+    # Omitted provider retains the original saved-settings API. Supplying a
+    # provider previews that form destination without persisting any changes.
+    provider: Optional[str] = Field(default=None, max_length=80)
+    base_url: Optional[str] = Field(default=None, max_length=1000)
+    api_key: Optional[SecretStr] = None
+    clear_api_key: bool = False
 
 
 class IntegrationIn(BaseModel):
@@ -159,15 +165,44 @@ Recommend missing roles only; do not claim they have been hired. The founder mus
     @router.post("/api/model/discover", tags=["models"])
     async def model_discovery(payload: ModelDiscovery, x_founder_token: Optional[str] = Header(default=None)):
         service.auth.require_founder_or_session(x_founder_token)
-        # The saved URL can target a local/private service: do not enable a
-        # server-side fetch on an unauthenticated demo exposed to a network.
+        # A founder-selected URL can target a local/private service. Never
+        # enable a server-side fetch on an unauthenticated network demo.
         if not settings.require_founder_token:
             raise HTTPException(status_code=403, detail="Enable founder authentication before discovering models")
         from ..core.providers import DiscoveryError, discover_models
         try:
             agent = service.directory.get(payload.agent_id) if payload.agent_id else None
-            cfg = resolve_model_config(settings, agent.model if agent else None, service.db.get_company())
-            llm = build_llm(settings, cfg, db=service.db)
+            company = service.db.get_company() or {}
+            key = payload.api_key.get_secret_value() if payload.api_key else None
+            key = key or None
+            if payload.clear_api_key and key:
+                raise ValueError("Choose either a new API key or removal of the saved key")
+            if payload.provider is None:
+                if payload.base_url is not None or payload.api_key is not None or payload.clear_api_key:
+                    raise ValueError("Select a provider when supplying temporary model settings")
+                cfg = resolve_model_config(settings, agent.model if agent else None, company)
+            else:
+                provider = payload.provider.strip().lower()
+                if not provider or (provider == "inherit" and not agent):
+                    raise ValueError("Select a model provider")
+                base_url = (payload.base_url or "").strip() or None
+                if base_url:
+                    validate_base_url(base_url)
+                changes = {"provider": provider, "base_url": base_url}
+                if payload.clear_api_key:
+                    changes["api_key_ref"] = None
+                if agent:
+                    proposed = agent.model.model_copy(update=changes)
+                    cfg = resolve_model_config(settings, proposed, company)
+                else:
+                    saved = ModelConfig(**(company.get("default_model") or {}))
+                    proposed = saved.model_copy(update=changes)
+                    preview_company = {**company, "default_model": proposed.model_dump()}
+                    cfg = resolve_model_config(settings, None, preview_company)
+            # Explicitly typed keys override only this lookup; no setting or
+            # credential is written until a separate founder save. Without a
+            # key, build_llm enforces existing provider/URL bindings.
+            llm = build_llm(settings, cfg, db=service.db, temporary_api_key=key)
             return await discover_models(llm, free_only=payload.free_only)
         except DiscoveryError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc

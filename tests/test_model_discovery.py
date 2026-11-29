@@ -34,6 +34,168 @@ def test_presets_include_named_services_and_default_audiences(company):
     assert model_credential_audience("arena", None) != model_credential_audience("openai-compatible", by_id["arena"]["base_url"])
 
 
+def test_unsaved_arena_form_lists_models_then_saves_selected_model(client, company, monkeypatch):
+    """Reproduce the first-run flow: saved provider is still mock during discovery."""
+    from ai_company.core.vault import Vault
+
+    headers = auth(company)
+    secret = "temporary-arena-test-key"
+    service = company["service"]
+    original = service.db.get_company()
+    seen = []
+    def handler(req):
+        seen.append((req.method, str(req.url)))
+        assert req.headers["authorization"] == f"Bearer {secret}"
+        if req.method == "GET":
+            assert str(req.url) == "https://api.arena.ai/v1/models"
+            return httpx.Response(200, json={"data": [
+                {"id": "vendor/available", "name": "Available"},
+                {"id": "vendor/redacted", "name": f"echo {secret}"},
+                {"id": secret},
+            ]})
+        assert str(req.url) == "https://api.arena.ai/v1/chat/completions"
+        assert json.loads(req.content)["model"] == "vendor/available"
+        return httpx.Response(200, json={"choices": [{"message": {"content": "stub response"}}],
+                                        "usage": {"prompt_tokens": 2, "completion_tokens": 1}})
+    mock_http(monkeypatch, handler)
+    preview = {"provider": "arena", "api_key": secret}  # no model, no prior save
+    assert client.post("/api/model/discover", json=preview).status_code == 403
+    assert not seen
+    response = client.post("/api/model/discover", headers=headers, json=preview)
+    assert response.status_code == 200 and secret not in response.text
+    assert [row["id"] for row in response.json()["models"]] == ["vendor/available", "vendor/redacted"]
+    assert response.json()["models"][1]["name"] == "echo [redacted]"
+    assert service.db.get_company() == original
+    assert not Vault(company["settings"], service.db).has("company")
+    assert client.get("/api/model/shared", headers=headers).json()["effective"]["provider"] == "mock"
+    assert client.put("/api/model/shared", headers=headers, json={
+        "provider": "arena", "model": "vendor/available", "api_key": secret}).status_code == 200
+    tested = client.post("/api/model/test", headers=headers, json={}).json()
+    assert tested["ok"] and tested["model"] == "vendor/available" and not tested["simulated"]
+    assert seen == [("GET", "https://api.arena.ai/v1/models"),
+                    ("POST", "https://api.arena.ai/v1/chat/completions")]
+
+
+def test_preview_never_forwards_a_saved_key_to_a_changed_destination(client, company, monkeypatch):
+    from ai_company.core.vault import Vault
+
+    headers = auth(company)
+    saved_key, typed_key = "saved-arena-key", "typed-preview-key"
+    assert client.put("/api/model/shared", headers=headers,
+        json={"provider": "arena", "model": "original", "api_key": saved_key}).status_code == 200
+    requests = []
+    def handler(req):
+        requests.append((str(req.url), req.headers.get("authorization")))
+        return httpx.Response(200, json={"data": [{"id": "valid-model"}]})
+    mock_http(monkeypatch, handler)
+    changed = {"provider": "arena", "base_url": "https://other.example/v1"}
+    response = client.post("/api/model/discover", headers=headers, json=changed)
+    assert response.status_code == 400 and "not bound" in response.text and not requests
+    response = client.post("/api/model/discover", headers=headers, json={**changed, "api_key": typed_key})
+    assert response.status_code == 200 and typed_key not in response.text
+    assert requests[-1] == ("https://other.example/v1/models", f"Bearer {typed_key}")
+    response = client.post("/api/model/discover", headers=headers, json={"provider": "openai-compatible", "base_url": "https://api.arena.ai/v1"})
+    assert response.status_code == 400 and len(requests) == 1
+    response = client.post("/api/model/discover", headers=headers, json={"provider": "arena"})
+    assert response.status_code == 200
+    assert requests[-1] == ("https://api.arena.ai/v1/models", f"Bearer {saved_key}")
+    # Previewing removal sends no saved key and does not delete it from the vault.
+    response = client.post("/api/model/discover", headers=headers,
+                           json={**changed, "clear_api_key": True})
+    assert response.status_code == 200 and requests[-1] == ("https://other.example/v1/models", None)
+    vault = Vault(company["settings"], company["service"].db)
+    assert vault.has("company")
+    assert client.post("/api/model/discover", headers=headers, json={}).status_code == 200
+    assert requests[-1] == ("https://api.arena.ai/v1/models", f"Bearer {saved_key}")
+    assert client.get("/api/model/shared", headers=headers).json()["configured"]["model"] == "original"
+
+
+@pytest.mark.parametrize("provider,base_url,header,value", [
+    ("anthropic", None, "x-api-key", "temporary-key"),
+    ("openai-compatible", "https://custom.example/v1", "authorization", "Bearer temporary-key"),
+])
+def test_unsaved_preview_works_for_other_provider_protocols(client, company, monkeypatch, provider, base_url, header, value):
+    headers = auth(company)
+    seen = []
+    def handler(req):
+        seen.append(req)
+        assert req.headers[header] == value
+        return httpx.Response(200, json={"data": [{"id": "model-a"}]})
+    mock_http(monkeypatch, handler)
+    response = client.post("/api/model/discover", headers=headers, json={
+        "provider": provider, "base_url": base_url, "api_key": "temporary-key"})
+    assert response.status_code == 200 and response.json()["models"][0]["id"] == "model-a"
+    expected = "https://api.anthropic.com/v1/models" if provider == "anthropic" else "https://custom.example/v1/models"
+    assert len(seen) == 1 and str(seen[0].url) == expected
+    if provider == "anthropic":
+        assert seen[0].headers["anthropic-version"] == "2023-06-01"
+    assert client.get("/api/model/shared", headers=headers).json()["effective"]["provider"] == "mock"
+
+
+def test_agent_preview_uses_typed_key_or_inherited_matching_shared_key_without_saving(client, company, monkeypatch):
+    from ai_company.core.vault import Vault
+
+    headers = auth(company)
+    assert client.put("/api/model/shared", headers=headers,
+        json={"provider": "arena", "model": "company-model", "api_key": "company-key"}).status_code == 200
+    service = company["service"]
+    agent_before = service.directory.get("researcher").model.model_dump()
+    requests = []
+    def handler(req):
+        requests.append((str(req.url), req.headers.get("authorization")))
+        return httpx.Response(200, json={"data": [{"id": "agent-model"}]})
+    mock_http(monkeypatch, handler)
+    body = {"agent_id": "researcher", "provider": "arena", "api_key": "agent-temporary-key"}
+    listing = client.post("/api/model/discover", headers=headers, json=body)
+    assert listing.status_code == 200 and listing.json()["models"][0]["id"] == "agent-model"
+    assert requests[-1] == ("https://api.arena.ai/v1/models", "Bearer agent-temporary-key")
+    assert service.directory.get("researcher").model.model_dump() == agent_before
+    assert not Vault(company["settings"], service.db).has("agent:researcher")
+    inherited = client.post("/api/model/discover", headers=headers,
+                            json={"agent_id": "researcher", "provider": "inherit"})
+    assert inherited.status_code == 200
+    assert requests[-1] == ("https://api.arena.ai/v1/models", "Bearer company-key")
+    assert client.patch("/api/agents/researcher/settings", headers=headers,
+        json={"provider": "openrouter", "model": "m", "api_key": "old-agent-key"}).status_code == 200
+    count = len(requests)
+    mismatched = client.post("/api/model/discover", headers=headers,
+                             json={"agent_id": "researcher", "provider": "arena"})
+    assert mismatched.status_code == 400 and len(requests) == count
+    # Preview clearing the agent key can fall back to the matching shared key,
+    # but leaves the actual saved agent credential untouched.
+    cleared = client.post("/api/model/discover", headers=headers,
+                          json={"agent_id": "researcher", "provider": "arena", "clear_api_key": True})
+    assert cleared.status_code == 200 and requests[-1][1] == "Bearer company-key"
+    assert service.directory.get("researcher").model.provider == "openrouter"
+    assert Vault(company["settings"], service.db).has("agent:researcher")
+
+
+def test_preview_rejects_invalid_or_conflicting_settings_without_exposing_keys(client, company, monkeypatch):
+    headers = auth(company)
+    secret = "sensitive-preview-key"
+    seen = []
+    fail = [False]
+    def handler(req):
+        seen.append(req)
+        return httpx.Response(401, json={"error": secret}) if fail[0] else httpx.Response(200, json={"data": []})
+    mock_http(monkeypatch, handler)
+    bad = [
+        {"api_key": secret},
+        {"provider": "inherit", "api_key": secret},
+        {"provider": "arena", "api_key": secret, "clear_api_key": True},
+        {"provider": "arena", "api_key": secret + chr(10) + "invalid"},
+        {"provider": "arena", "base_url": "https://user:password@example.com/v1", "api_key": secret},
+    ]
+    for index, body in enumerate(bad):
+        response = client.post("/api/model/discover", headers=headers, json=body)
+        assert response.status_code == 400 and secret not in response.text, f"invalid case {index}"
+    assert not seen
+    fail[0] = True
+    response = client.post("/api/model/discover", headers=headers,
+                           json={"provider": "arena", "api_key": secret})
+    assert response.status_code == 502 and "401" in response.text and secret not in response.text
+
+
 def test_arena_saved_key_discovery_and_chat_use_the_documented_routes(client, company, monkeypatch):
     headers = auth(company)
     secret = "arena-synthetic-test-key"
