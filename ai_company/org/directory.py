@@ -241,6 +241,9 @@ class AgentDirectory:
             "creativity": agent.creativity,
             "goals": agent.goals,
             "learned_notes": agent.learned_notes,
+            "learning_strategies": agent.learning_strategies,
+            "creation_source": agent.creation_source,
+            "source_project_id": agent.source_project_id,
             "version": agent.version,
         }
         return yaml.safe_dump(payload, allow_unicode=True, sort_keys=False)

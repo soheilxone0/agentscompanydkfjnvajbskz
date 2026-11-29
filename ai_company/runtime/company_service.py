@@ -93,16 +93,18 @@ class CompanyService:
                        constraints: Optional[List[str]] = None,
                        team: Optional[List[str]] = None,
                        goals: Optional[List[Any]] = None,
-                       execution_mode: str = "local") -> Project:
+                       execution_mode: str = "local", workflow_mode: str = "flat", persist: bool = True) -> Project:
         if not goal or not goal.strip():
             raise ValueError("goal is required")
         from ..core.evaluation import normalize_goals
         from .workspace_agents import MODE
         if execution_mode not in {"local", MODE}:
             raise ValueError("Unsupported project execution mode")
+        if workflow_mode not in {"flat", "departmental"}:
+            raise ValueError("Unsupported workflow mode")
+        if workflow_mode == "departmental" and execution_mode != "local":
+            raise ValueError("Departmental workflows currently require the local runtime")
         selected = list(dict.fromkeys(team or []))
-        if execution_mode == MODE and len(selected) > 16:
-            raise ValueError("Experimental Workspace runs support at most 16 specialists")
         for agent_id in selected:
             agent = self.directory.try_get(agent_id)
             if not agent or agent.is_ceo or agent.status != AgentStatus.ACTIVE:
@@ -112,7 +114,7 @@ class CompanyService:
             goal=goal.strip(),
             constraints=constraints or [],
             team=selected, goals=normalize_goals(goals or []),
-            metadata={"execution_mode": execution_mode},
+            metadata={"execution_mode": execution_mode, "workflow_mode": workflow_mode},
             budget={
                 "max_rounds": self.settings.max_rounds,
                 "max_turns": self.settings.max_turns,
@@ -120,7 +122,8 @@ class CompanyService:
                 "max_tokens": self.settings.max_tokens_budget,
             },
         )
-        self.db.save_project(project)
+        if persist:
+            self.db.save_project(project)
         return project
 
     def list_projects(self) -> List[Project]:
@@ -198,6 +201,9 @@ class CompanyService:
                 except asyncio.TimeoutError as exc:
                     budget.stop_reason = f"time budget exhausted ({budget.max_seconds}s)"
                     raise GuardrailError(budget.stop_reason) from exc
+            elif project.metadata.get("workflow_mode") == "departmental":
+                from .departmental import DepartmentalRun
+                result = await DepartmentalRun(self, project, budget).run(request_text, plan=plan)
             else:
                 result = await self.engine.run_project(project, request_text, plan=plan, budget=budget)
             claim_state = "completed" if result.status == ProjectStatus.COMPLETED else "failed"
@@ -302,6 +308,56 @@ class CompanyService:
         except Exception as exc:
             raise ProjectExecutionError(_public_execution_error(exc)) from None
 
+    @staticmethod
+    def _founder_targets(mentions: Optional[List[str]], eligible: set[str], default: str) -> List[str]:
+        targets = list(dict.fromkeys(mentions or []))
+        if any(agent_id not in eligible for agent_id in targets):
+            raise ValueError("A mentioned agent is not a member of this room or project")
+        return targets or [default]
+
+    async def _respond_to_founder(self, project: Project, room: Room, message: Message,
+                                  targets: List[str], text: str) -> None:
+        # Follow-ups have their own budget so a finished project's exhausted
+        # budget doesn't lock its room. Every mentioned member can be tried,
+        # but explicit server turn limits and a 120s/20k-token ceiling apply.
+        budget = BudgetState(max_rounds=1, max_turns=max(0, min(len(targets), self.settings.max_turns)),
+                             max_seconds=max(0, min(120, self.settings.max_seconds)),
+                             max_tokens=max(0, min(20000, self.settings.max_tokens_budget)))
+        for index, agent_id in enumerate(targets):
+            stop = budget.check()
+            if stop:
+                skipped = targets[index:]
+                notice = f"No response was generated for {', '.join(skipped)}: {stop}."
+                self.engine._system_message(room.room_id, notice, project_id=project.project_id,
+                    metadata={"kind": "founder_reply_notice", "requested_agents": skipped,
+                              "founder_message_id": message.message_id})
+                await get_bus().publish("agent.unavailable", room_id=room.room_id,
+                                        project_id=project.project_id, message=notice)
+                break
+            agent = self.directory.try_get(agent_id)
+            if not agent or agent.status != AgentStatus.ACTIVE:
+                notice = f"{agent_id} is unavailable or paused; no response was generated."
+                self.engine._system_message(room.room_id, notice, project_id=project.project_id,
+                    metadata={"kind": "founder_reply_notice", "requested_agents": [agent_id],
+                              "founder_message_id": message.message_id})
+                await get_bus().publish("agent.unavailable", room_id=room.room_id,
+                                        project_id=project.project_id, message=notice)
+                continue
+            try:
+                await self.engine.run_turn(
+                    agent, project, room, instructions=text,
+                    round_no=int((project.usage or {}).get("rounds", 0)) + 1,
+                    budget=budget, purpose="turn", reply_to=message.message_id, update_project=False,
+                )
+            except Exception as exc:
+                logger.warning("founder message turn failed for %s (%s)", agent_id, type(exc).__name__)
+                notice = f"{agent_id} could not respond: {_public_execution_error(exc)}"
+                self.engine._system_message(room.room_id, notice, project_id=project.project_id,
+                    metadata={"kind": "founder_reply_notice", "requested_agents": [agent_id],
+                              "founder_message_id": message.message_id})
+                await get_bus().publish("agent.error", room_id=room.room_id,
+                                        project_id=project.project_id, message=notice)
+
     async def founder_message(self, project_id: str, text: str,
                               mentions: Optional[List[str]] = None) -> Message:
         project = self.get_project(project_id)
@@ -316,41 +372,45 @@ class CompanyService:
                 return await runtime.post_founder_message(text, mentions or [])
             except WorkspaceAgentsError as exc:
                 raise ValueError(str(exc)) from exc
+        targets = self._founder_targets(mentions, set(project.team) | {project.ceo_id or "ceo"},
+                                        project.ceo_id or "ceo")
         if not project.room_id:
             room = Room(name=f"Room · {project.name}", kind="channel", project_id=project_id,
-                        topic=project.goal, members=project.team + ["ceo"])
+                        topic=project.goal, members=list(dict.fromkeys(project.team + [project.ceo_id or "ceo"])))
             self.db.save_room(room)
             project.room_id = room.room_id
             if not self.db.save_project(project):
                 raise ValueError("Project is cancelled; create a new project to continue")
         message = await self.engine.post_human_message(project.room_id, text, "founder", project_id, mentions)
-        # Autonomous participation: a founder message wakes the mentioned agents
-        # (or the CEO when nobody is addressed), instead of waiting for the next round.
-        targets = [m for m in (mentions or []) if m in project.team]
-        if not targets:
-            targets = [project.ceo_id or "ceo"]
         room = Room(**self.db.get_room(project.room_id))
-        # Each founder follow-up has a fresh, small budget; the finished project's
-        # budget must not make its room permanently unusable.
-        budget = BudgetState(max_rounds=1, max_turns=3, max_seconds=120, max_tokens=20000)
-        for agent_id in targets[:3]:
-            agent = self.directory.try_get(agent_id)
-            if not agent or agent.status.value != "active":
-                notice = f"{agent_id} is unavailable or paused; no response was generated."
-                self.engine._system_message(room.room_id, notice, project_id=project_id)
-                await get_bus().publish("agent.unavailable", room_id=room.room_id, project_id=project_id, message=notice)
-                continue
-            try:
-                await self.engine.run_turn(
-                    agent, project, room, instructions=text,
-                    round_no=int((project.usage or {}).get("rounds", 0)) + 1,
-                    budget=budget, purpose="turn", reply_to=message.message_id, update_project=False,
-                )
-            except Exception as exc:
-                logger.warning("founder message turn failed for %s (%s)", agent_id, type(exc).__name__)
-                notice = f"{agent_id} could not respond: {_public_execution_error(exc)}"
-                self.engine._system_message(room.room_id, notice, project_id=project_id)
-                await get_bus().publish("agent.error", room_id=room.room_id, project_id=project_id, message=notice)
+        await self._respond_to_founder(project, room, message, targets, text)
+        return message
+
+    async def founder_room_message(self, project_id: str, room_id: str, text: str,
+                                   mentions: Optional[List[str]] = None) -> Message:
+        """Enter one project's departmental/board room and address its members."""
+        project = self.get_project(project_id)
+        if project.status == ProjectStatus.CANCELLED:
+            raise ValueError("Project is cancelled; create a new project to continue")
+        row = self.db.get_room(room_id)
+        if not row or row.get("project_id") != project_id:
+            raise KeyError("Room not found in this project")
+        from .workspace_agents import MODE
+        if project.metadata.get("execution_mode") == MODE:
+            # The console posts to the room-specific endpoint. Relaying the
+            # Workspace room through the local engine would create an invisible
+            # parallel conversation and bypass the run's shared budget.
+            if room_id != project.room_id:
+                raise ValueError("Only the active Workspace project room can relay founder messages")
+            return await self.founder_message(project_id, text, mentions)
+        room = Room(**row)
+        stage = next((s for s in (project.metadata.get("departmental") or {}).get("stages", [])
+                      if s.get("room_id") == room_id), {})
+        targets = self._founder_targets(mentions, set(room.members) & (set(project.team) | {project.ceo_id or "ceo"}),
+                                        stage.get("manager") or project.ceo_id or "ceo")
+        message = await self.engine.post_human_message(room_id, text, "founder", project_id, mentions)
+        # Founder conversation does not alter a completed unit's review status.
+        await self._respond_to_founder(project, room, message, targets, text)
         return message
 
     def transcript(self, project_id: str, limit: int = 200) -> List[Message]:
@@ -433,8 +493,10 @@ class CompanyService:
         )
         project = Project(project_id=f"consult_{agent_id}", name="Consultation",
                           goal=question[:400], team=[agent_id], room_id=room.room_id)
+        human = await self.engine.post_human_message(room.room_id, question, "founder")
         outcome = await self._safe_turn(
             agent, project, room, instructions=question, round_no=1, budget=budget, purpose="turn",
+            reply_to=human.message_id,
         )
         return outcome.message
 
@@ -506,11 +568,13 @@ class CompanyService:
             "agent": agent.model_dump(),
             "intents": intents,
             "evolution": [h.model_dump() for h in history],
+            "reflection_attempts": self.db.list_evolution_attempts(agent_id=agent_id),
             "recent_messages": [m.model_dump() for m in recent],
             "usage": self.db.agent_usage_totals(agent_id).get(agent_id, {"tokens_in": 0, "tokens_out": 0, "cost_usd": 0, "calls": 0}),
             "evaluations": self.db.list_evaluations(agent_id=agent_id),
             "knowledge": [d.model_dump() for d in self.knowledge.list_docs()
-                          if d.scope in agent.knowledge_scopes][:50],
+                          if d.scope in set(agent.knowledge_scopes) | {"shared", f"agent:{agent_id}"}
+                          and (not d.allowed_agents or agent_id in d.allowed_agents)],
         }
 
     # ============================================================== dashboard
@@ -595,8 +659,10 @@ class CompanyService:
             "intents": self.engine.tracker.project_summary(project_id),
             "usage": {"records": usage, **usage_totals,
                       "records_truncated": usage_totals["calls"] > len(usage)},
-            "evolution": [e.model_dump() for e in self.evolution.history()
-                          if e.project_id == project_id],
+            "evolution": [json.loads(row["data"]) for row in self.db.query(
+                "SELECT data FROM evolutions WHERE json_extract(data,'$.project_id')=? ORDER BY rowid DESC",
+                (project_id,))],
+            "reflection_attempts": self.db.list_evolution_attempts(project_id=project_id),
             "conflicts": [
                 {"decision_id": d.decision_id, "topic": d.topic,
                  "stances": d.stances, "resolution": d.resolution}

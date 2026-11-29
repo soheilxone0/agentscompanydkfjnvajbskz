@@ -108,8 +108,8 @@ class AgentMetrics(BaseModel):
 class AgentProfile(BaseModel):
     """Definition + living state of one AI employee.
 
-    ``instruction`` is the *seed* definition; ``learned_notes`` and ``skills``
-    are what the agent grows into over time (see ``org/evolution.py``).
+    Founder-controlled instructions and model settings remain separate from
+    bounded, evidence-linked working practices (see ``org/evolution.py``).
     """
 
     agent_id: str
@@ -130,26 +130,37 @@ class AgentProfile(BaseModel):
     creativity: float = Field(default=0.5, ge=0.0, le=1.0)
     goals: List[Dict[str, Any]] = Field(default_factory=list)
     version: int = 1
+    # Legacy generated notes remain available for inspection, but are no longer
+    # promoted to system instructions. Only known strategy IDs are rendered.
     learned_notes: List[str] = Field(default_factory=list)
+    learning_strategies: List[str] = Field(default_factory=list)
     skills: List[Skill] = Field(default_factory=list)
     metrics: AgentMetrics = Field(default_factory=AgentMetrics)
     is_ceo: bool = False
+    creation_source: str = "founder_or_seed"
+    source_project_id: Optional[str] = None
     created_at: int = Field(default_factory=now_ts)
     updated_at: int = Field(default_factory=now_ts)
 
     @property
     def system_prompt(self) -> str:
-        notes = "\n".join(f"- {n}" for n in self.learned_notes[-12:])
+        from .strategies import MAX_ACTIVE_STRATEGIES, STRATEGIES
+
+        practices = "\n".join(f"- {STRATEGIES[key]}" for key in self.learning_strategies[:MAX_ACTIVE_STRATEGIES]
+                              if key in STRATEGIES)
+        # Older versions appended unreviewed model text under this marker. Keep
+        # it in the stored profile for review, but do not execute it as a prompt.
+        instruction = self.instruction.split("\n\nLearned refinements:", 1)[0].strip()
         return "\n".join(
             part
             for part in [
                 f"You are {self.name}, {self.role} in the {self.department} department of an AI company.",
                 f"Mission: {self.mission}",
                 f"Persona: {self.persona}",
-                self.instruction.strip(),
+                instruction,
                 _creativity_line(self.creativity),
                 _goals_line(self.goals),
-                ("Lessons you learned while working in this company:\n" + notes) if notes else "",
+                ("Optional working practices; the founder's rules above take precedence:\n" + practices) if practices else "",
             ]
             if part
         )
@@ -183,7 +194,7 @@ def _goals_line(goals: List[Dict[str, Any]]) -> str:
 
 
 class CompanyProfile(BaseModel):
-    name: str = "AI Company OS"
+    name: str = "Ravinqa"
     founder: str = "Founder"
     mission: str = "Turn founder requests into shipped, reviewed work."
     default_model: ModelConfig = Field(default_factory=ModelConfig)
@@ -306,9 +317,34 @@ class EvolutionRecord(BaseModel):
     prompt_patch: str = ""
     metrics_before: Dict[str, Any] = Field(default_factory=dict)
     metrics_after: Dict[str, Any] = Field(default_factory=dict)
+    # New records snapshot exactly the fields this engine can change. Legacy
+    # records lack these snapshots and cannot safely use the new rollback.
+    before_state: Dict[str, Any] = Field(default_factory=dict)
+    after_state: Dict[str, Any] = Field(default_factory=dict)
+    strategy_changes: List[Dict[str, Any]] = Field(default_factory=list)
+    evidence_message_ids: List[str] = Field(default_factory=list)
+    provider: str = ""
+    model: str = ""
+    simulated: bool = False
     status: str = "applied"  # applied | rolled_back
     project_id: Optional[str] = None
     created_at: int = Field(default_factory=now_ts)
+    rolled_back_at: Optional[int] = None
+    rollback_version: Optional[int] = None
+
+
+class EvolutionAttempt(BaseModel):
+    project_id: str
+    agent_id: str
+    status: str = "running"  # running | applied | no_change | invalid | error | cancelled | conflict
+    evidence_message_ids: List[str] = Field(default_factory=list)
+    reason: str = ""
+    provider: str = ""
+    model: str = ""
+    simulated: bool = False
+    evolution_id: Optional[str] = None
+    created_at: int = Field(default_factory=now_ts)
+    updated_at: int = Field(default_factory=now_ts)
 
 
 class EventRecord(BaseModel):

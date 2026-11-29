@@ -1,0 +1,247 @@
+"""Departmental gates, actual handoffs and founder room access (mock models)."""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+
+def prepare(company):
+    service = company["service"]
+    for agent_id, role, department in [("research_manager_test", "Research Manager", "Research"),
+                                        ("content_manager_test", "Content Manager", "Content")]:
+        service.directory.create(agent_id=agent_id, name=role, role=role, department=department)
+    service.settings.max_turns = 100
+    service.settings.max_rounds = 3
+    service.settings.evolution_enabled = False
+    project = service.create_project(goal="Prepare a school management proposal with research and copy",
+                                     name="School", workflow_mode="departmental")
+    plan = {"team": ["business_strategist", "researcher", "research_manager_test", "copywriter",
+                      "content_manager_test", "qa_reviewer"], "tasks": [], "success_criteria": [],
+            "_provider": "mock", "_model": "scripted"}
+    return service, project, plan
+
+
+@pytest.mark.asyncio
+async def test_department_rooms_review_and_handoff_are_real_and_ordered(company):
+    service, project, plan = prepare(company)
+    result = await service.run_project_async(project, plan=plan)
+    assert result.status.value == "completed"
+    state = result.metadata["departmental"]
+    stages = state["stages"]
+    assert [s["kind"] for s in stages] == ["strategy", "research", "content"]
+    assert all(s["status"] == "approved" and s["approved_artifact_id"] for s in stages)
+    rooms = service.db.list_rooms(project.project_id)
+    assert len(rooms) == 4 and {r["kind"] for r in rooms} == {"board", "department"}
+    for index, stage in enumerate(stages):
+        artifact = service.db.get_artifact(stage["approved_artifact_id"])
+        assert artifact["author"] == stage["producer"]
+        assert {"quality control", "department manager", "managers board"} <= {r["lane"] for r in stage["reviews"]}
+        assert all(r["reviewer"] != artifact["author"] and r["verdict"] == "approve" for r in stage["reviews"])
+        messages = service.db.list_messages(stage["room_id"], limit=100)
+        assert any(m["sender_id"] == stage["manager"] and m["sender_kind"] == "agent" for m in messages)
+        if index:
+            prior = service.db.get_artifact(stages[index - 1]["approved_artifact_id"])
+            assert stage["handoff_from"] == prior["artifact_id"]
+            assert any(m["metadata"].get("artifact_id") == prior["artifact_id"] and prior["content"] in m["text"] for m in messages)
+    research_reviews = stages[1]["reviews"]
+    assert any(r["reviewer"] == stages[0]["manager"] and r["lane"] == "managers board" for r in research_reviews)
+    assert service.db.find_artifact(project.project_id, "main_deliverable")["content"] == service.db.get_artifact(stages[-1]["approved_artifact_id"])["content"]
+    assert not state["acceptance_verified"]  # Model approval is not objective proof.
+
+
+@pytest.mark.asyncio
+async def test_rejected_manager_review_revises_before_next_unit(company, monkeypatch):
+    import ai_company.core.collaboration as collaboration
+    from ai_company.core.llm import LLMResponse
+    service, project, plan = prepare(company)
+    original = collaboration.call_llm
+    rejected = False
+    revision_prompts = []
+    async def model(llm, messages, **kwargs):
+        nonlocal rejected
+        if (kwargs.get("kind") == "department_review" and kwargs.get("agent_id") == "research_manager_test"
+                and "Review the Research department" in messages[-1]["content"] and not rejected):
+            rejected = True
+            return LLMResponse(text=json.dumps({"verdict": "request_changes", "findings": ["Evidence incomplete"],
+                "required_changes": ["Add the missing school evidence"], "evidence": ""}),
+                provider="mock", model="scripted", tokens_in=1, tokens_out=1)
+        if kwargs.get("kind") == "deliverable" and kwargs.get("agent_id") == "researcher":
+            revision_prompts.append(messages[-1]["content"])
+        return await original(llm, messages, **kwargs)
+    monkeypatch.setattr(collaboration, "call_llm", model)
+    result = await service.run_project_async(project, plan=plan)
+    assert result.status.value == "completed"
+    research, content = result.metadata["departmental"]["stages"][1:]
+    assert research["attempts"] == 2
+    assert any(r["verdict"] == "request_changes" for r in research["reviews"])
+    assert any("Add the missing school evidence" in prompt and "Previous output" in prompt for prompt in revision_prompts)
+    assert content["handoff_from"] == research["approved_artifact_id"]
+    assert content["handoff_from"] != research["reviews"][0]["artifact_id"]
+    assert len([a for a in service.db.list_artifacts(project.project_id) if a["key"] == "department_stage_2"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_unapproved_output_never_reaches_next_unit(company, monkeypatch):
+    import ai_company.core.collaboration as collaboration
+    from ai_company.core.llm import LLMResponse
+    service, project, plan = prepare(company)
+    service.settings.max_rounds = 2
+    project.budget["max_rounds"] = 2
+    original = collaboration.call_llm
+    async def model(llm, messages, **kwargs):
+        # Reject QA's review only for research's producer output.
+        if kwargs.get("kind") == "department_review" and kwargs.get("agent_id") == "qa_reviewer" and "Research · v" in messages[-1]["content"]:
+            return LLMResponse(text='{"verdict":"request_changes","findings":["missing"],"required_changes":["fix source"],"evidence":""}',
+                               provider="mock", model="scripted", tokens_in=1, tokens_out=1)
+        return await original(llm, messages, **kwargs)
+    # The stage name is in the review instruction; match it instead of a title.
+    async def reject_research(llm, messages, **kwargs):
+        if kwargs.get("kind") == "department_review" and kwargs.get("agent_id") == "qa_reviewer" and "Review the Research department" in messages[-1]["content"]:
+            return LLMResponse(text='{"verdict":"request_changes","findings":["missing"],"required_changes":["fix source"],"evidence":""}',
+                               provider="mock", model="scripted", tokens_in=1, tokens_out=1)
+        return await original(llm, messages, **kwargs)
+    monkeypatch.setattr(collaboration, "call_llm", reject_research)
+    result = await service.run_project_async(project, plan=plan)
+    assert result.status.value == "review"
+    strategy, research, content = result.metadata["departmental"]["stages"]
+    assert strategy["status"] == "approved"
+    assert research["status"] == "needs_revision" and research["approved_artifact_id"] is None
+    assert content["status"] == "pending" and content["handoff_from"] is None
+    assert not service.db.list_messages(content["room_id"])
+    assert service.db.find_artifact(project.project_id, "main_deliverable") is None
+
+
+def test_founder_can_enter_department_and_private_chat_is_isolated(client, company):
+    import asyncio
+    service, project, plan = prepare(company)
+    result = asyncio.run(service.run_project_async(project, plan=plan))
+    stage = result.metadata["departmental"]["stages"][1]
+    pid, rid = project.project_id, stage["room_id"]
+    rooms = client.get(f"/api/projects/{pid}/rooms").json()["rooms"]
+    assert rid in {r["room_id"] for r in rooms}
+    posted = client.post(f"/api/projects/{pid}/rooms/{rid}/messages", json={"text": "Please explain this research"})
+    assert posted.status_code == 200
+    messages = client.get(f"/api/projects/{pid}/rooms/{rid}/messages").json()["messages"]
+    assert any(m["sender_kind"] == "human" and m["text"] == "Please explain this research" for m in messages)
+    assert any(m["sender_id"] == stage["manager"] and m["reply_to"] == posted.json()["message"]["message_id"] for m in messages)
+    assert client.get(f"/api/projects/not-{pid}/rooms/{rid}/messages").status_code == 404
+    assert client.post("/api/consult", json={"agent_id": "researcher", "question": "Private sapphire 883"}).status_code == 200
+    assert client.post("/api/consult", json={"agent_id": "copywriter", "question": "Separate question"}).status_code == 200
+    research_chat = client.get("/api/agents/researcher/consultation").json()["messages"]
+    copy_chat = client.get("/api/agents/copywriter/consultation").json()["messages"]
+    assert any(m["sender_kind"] == "human" and "sapphire 883" in m["text"] for m in research_chat)
+    assert not any("sapphire 883" in m["text"] for m in copy_chat)
+
+
+@pytest.mark.asyncio
+async def test_turn_does_not_call_model_without_input_budget(company, monkeypatch):
+    import ai_company.core.collaboration as collaboration
+    from ai_company.core.collaboration import BudgetState, GuardrailError
+    from ai_company.models import Room
+    service = company["service"]
+    project = service.create_project(goal="Test a bounded team consultation")
+    agent = service.directory.get("researcher")
+    room = Room(name="Budget test", project_id=project.project_id, members=[agent.agent_id])
+    service.db.save_room(room)
+    calls = []
+    original = collaboration.call_llm
+    async def wrapped(llm, messages, **kwargs):
+        calls.append((messages, kwargs))
+        return await original(llm, messages, **kwargs)
+    monkeypatch.setattr(collaboration, "call_llm", wrapped)
+    budget = BudgetState(max_turns=2, max_seconds=120, max_tokens=256)
+    with pytest.raises(GuardrailError, match="token budget insufficient"):
+        await service.engine.run_turn(agent, project, room, instructions="A detailed request",
+                                      round_no=1, budget=budget)
+    assert budget.turns == 0 and calls == []
+    budget.max_tokens = 10_000
+    await service.engine.run_turn(agent, project, room, instructions="A detailed request",
+                                  round_no=1, budget=budget)
+    messages, kwargs = calls[0]
+    input_upper = sum(len(msg["content"].encode("utf-8")) for msg in messages) + 256
+    assert 0 < kwargs["max_tokens"] <= budget.max_tokens - input_upper
+
+
+@pytest.mark.asyncio
+async def test_independent_peer_is_labelled_if_no_other_manager_can_review(company):
+    service, project, plan = prepare(company)
+    plan["team"] = ["business_strategist", "researcher", "copywriter", "qa_reviewer"]
+    result = await service.run_project_async(project, plan=plan)
+    assert result.status.value == "completed"
+    strategy = result.metadata["departmental"]["stages"][0]
+    assert strategy["board_review_assignment"] == "peer_fallback"
+    review = next(r for r in strategy["reviews"] if r["lane"] == "peer board fallback")
+    assert review["reviewer"] not in {strategy["producer"], strategy["manager"], "qa_reviewer"}
+    board = service.db.get_room(result.metadata["departmental"]["board_room_id"])
+    assert review["reviewer"] in board["members"]
+    for stage in result.metadata["departmental"]["stages"]:
+        assert stage["manager_reports_to"] != stage["manager"]
+
+
+@pytest.mark.asyncio
+async def test_extra_quality_specialist_reviews_instead_of_being_dropped(company):
+    service, project, plan = prepare(company)
+    service.directory.create(agent_id="extra_quality", name="Extra QA", role="QA Reviewer", department="Quality")
+    plan["team"].append("extra_quality")
+    result = await service.run_project_async(project, plan=plan)
+    assert result.status.value == "completed"
+    for stage in result.metadata["departmental"]["stages"]:
+        assert stage["quality_reviewers"] == ["qa_reviewer", "extra_quality"]
+        reviewers = {r["reviewer"] for r in stage["reviews"] if r["lane"] == "quality control"}
+        assert reviewers == {"qa_reviewer", "extra_quality"}
+        board = [r for r in stage["reviews"] if r["lane"] in {"managers board", "peer board fallback"}]
+        assert board and all(r["reviewer"] not in reviewers | {stage["manager"], stage["producer"]} for r in board)
+
+
+@pytest.mark.asyncio
+async def test_departmental_cancellation_does_not_run_next_stage(company, monkeypatch):
+    import asyncio
+    import ai_company.core.collaboration as collaboration
+    service, project, plan = prepare(company)
+    entered, release = asyncio.Event(), asyncio.Event()
+    original = collaboration.call_llm
+    async def slow(llm, messages, **kwargs):
+        if kwargs.get("kind") == "deliverable":
+            entered.set()
+            await release.wait()
+        return await original(llm, messages, **kwargs)
+    monkeypatch.setattr(collaboration, "call_llm", slow)
+    task = asyncio.create_task(service.run_project_async(project, plan=plan))
+    service._runs[project.project_id] = task
+    await asyncio.wait_for(entered.wait(), 10)
+    service.cancel_project(project.project_id)
+    await asyncio.gather(task, return_exceptions=True)
+    saved = service.get_project(project.project_id)
+    assert saved.status.value == "cancelled"
+    assert all(stage["approved_artifact_id"] is None for stage in saved.metadata["departmental"]["stages"])
+    assert service.db.find_artifact(project.project_id, "main_deliverable") is None
+
+
+@pytest.mark.asyncio
+async def test_paused_selected_department_member_is_not_silently_dropped(company):
+    from ai_company.runtime.company_service import ProjectExecutionError
+    service, project, plan = prepare(company)
+    service.directory.set_status("researcher", "paused")
+    with pytest.raises(ProjectExecutionError, match="unavailable or paused"):
+        await service.run_project_async(project, plan=plan)
+    saved = service.get_project(project.project_id)
+    assert saved.status.value == "failed" and "researcher" in saved.stop_reason
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["unresolved", "truncated"])
+async def test_fixed_roster_plans_do_not_silently_accept_invalid_selection(company, monkeypatch, case):
+    import ai_company.core.collaboration as module
+    from ai_company.core.llm import LLMResponse
+    service = company["service"]
+    project = service.create_project(goal="A fixed roster project")
+    plan = {"team": ["researcher", "missing_specialist"] if case == "unresolved" else ["researcher"], "tasks": []}
+    async def reply(*args, **kwargs):
+        return LLMResponse(text=json.dumps(plan), provider="mock", model="test", tokens_in=1, tokens_out=1,
+                           raw={"choices": [{"finish_reason": "length"}]} if case == "truncated" else {})
+    monkeypatch.setattr(module, "call_llm", reply)
+    budget = module.BudgetState(max_tokens=100_000)
+    with pytest.raises(module.ModelRunError, match="invalid or unstaffed"):
+        await service.engine.plan_project(project, project.goal, budget)
+    assert budget.turns == 2

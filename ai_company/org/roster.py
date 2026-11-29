@@ -1,8 +1,8 @@
 """The founding roster: one AI CEO plus twelve specialists.
 
-These are *seed definitions*.  Each agent starts here and then improves itself
-through ``org/evolution.py`` (lessons, skills, prompt patches, version bumps)
-based on what actually happens in the collaboration rooms.
+These are *seed definitions*. Participating agents may select bounded working
+practices through ``org/evolution.py`` using recorded project messages. Such
+selections do not guarantee improvement or alter model weights.
 """
 
 from __future__ import annotations

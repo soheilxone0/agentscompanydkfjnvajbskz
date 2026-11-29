@@ -49,14 +49,20 @@ def test_founder_token_gate(client, company):
 # ------------------------------------------------------------------- budgets
 def test_budget_guardrail_stops_a_run(company):
     async def scenario():
+        from ai_company.runtime.company_service import ProjectExecutionError
         service = company["service"]
         project = service.create_project(goal="Budget test")
-        budget = BudgetState(max_rounds=1, max_turns=2, max_seconds=600, max_tokens=50)
-        finished = await service.engine.run_project(project, project.goal, budget=budget)
-        assert finished.usage["turns"] <= 2
-        assert finished.stop_reason
-        assert finished.status in {ProjectStatus.COMPLETED, ProjectStatus.AWAITING_APPROVAL,
-                                   ProjectStatus.FAILED, ProjectStatus.CANCELLED}
+        project.budget = {"max_rounds": 1, "max_turns": 2, "max_seconds": 600, "max_tokens": 50}
+        service.db.save_project(project)
+        # Planning now rejects an insufficient input budget before making even
+        # the CEO call; the service must persist the resulting failed state.
+        with pytest.raises(ProjectExecutionError, match="insufficient"):
+            await service.run_project_async(project)
+        finished = service.get_project(project.project_id)
+        assert finished.usage["turns"] == 0
+        assert "insufficient" in finished.stop_reason
+        assert finished.status == ProjectStatus.FAILED
+        assert not service.db.list_usage(project_id=project.project_id)
 
     asyncio.get_event_loop_policy().new_event_loop().run_until_complete(scenario())
 

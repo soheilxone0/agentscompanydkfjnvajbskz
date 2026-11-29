@@ -6,6 +6,12 @@ The requested acceptance is not met by a deterministic mock, a few real API call
 
 ## Recorded attempts
 
+### Qwen 1.5B reflection probe — structural updates, not proven improvement
+
+The bounded-reflection path was exercised separately using the same local Qwen 1.5B model with **two hand-authored synthetic messages** attributed to the CEO and researcher. With empty practice lists, the first two calls proposed invalid removals and were rejected. After the prompt was changed to offer only an addition or no change when the list is empty, two follow-up calls both selected the predefined `separate_evidence` practice and cited their respective message IDs. The records were applied, appeared in the system prompts, and were successfully rolled back. The researcher did not select `verify_calculations`, despite the synthetic arithmetic error.
+
+Both stages, parsed responses, message IDs, token counts and the model hash are in [evidence/qwen15-reflection-probe.json](evidence/qwen15-reflection-probe.json). This was a small synthetic structural probe, not an actual collaborative project or a before/after quality evaluation. It does not establish improvement. The one-document staffing and post-project reflection workflow has not passed an end-to-end real-model acceptance test.
+
 ### Qwen 1.5B Workspace pilot — staffed and re-reviewed, but failed acceptance
 
 Project `proj_2edbf100de`, channel `company-run-proj-2edbf100de-23d8d1ca`, used Qwen2.5-1.5B-Instruct Q4_K_M through a local OpenAI-compatible llama.cpp server. The founder did not select a team. The CEO proposed nine specialists; the planner capped the team at eight, with no policy-added members or tasks, and all eight spoke. The record shows eight replies linked to a peer. However, the linked replies mostly repeated the same claim rather than actually addressing a colleague's argument, so they are **not** evidence of meaningful peer disagreement or critique-and-response.

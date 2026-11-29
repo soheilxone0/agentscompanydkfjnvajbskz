@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Type, TypeVar
 
@@ -94,7 +95,8 @@ CREATE TABLE IF NOT EXISTS knowledge_docs (
     title TEXT,
     scope TEXT,
     data TEXT NOT NULL,
-    created_at INTEGER
+    created_at INTEGER,
+    index_generation TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS knowledge_chunks (
     chunk_id TEXT PRIMARY KEY,
@@ -102,14 +104,46 @@ CREATE TABLE IF NOT EXISTS knowledge_chunks (
     scope TEXT,
     content TEXT,
     embedding TEXT,
-    created_at INTEGER
+    created_at INTEGER,
+    page INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_chunks_scope ON knowledge_chunks(scope);
+CREATE INDEX IF NOT EXISTS idx_chunks_doc ON knowledge_chunks(doc_id);
+-- Resumable, explicit model study of already indexed text. Batch outputs and
+-- the cursor commit together; a restart never silently replays model calls.
+CREATE TABLE IF NOT EXISTS document_studies (
+    study_id TEXT PRIMARY KEY,
+    doc_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    project_id TEXT NOT NULL DEFAULT '',
+    index_generation TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL,
+    cursor INTEGER NOT NULL DEFAULT 0,
+    data TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE(doc_id, agent_id, project_id, index_generation)
+);
+CREATE TABLE IF NOT EXISTS document_study_batches (
+    study_id TEXT NOT NULL,
+    batch_index INTEGER NOT NULL,
+    data TEXT NOT NULL,
+    PRIMARY KEY (study_id, batch_index)
+);
 CREATE TABLE IF NOT EXISTS evolutions (
     evolution_id TEXT PRIMARY KEY,
     agent_id TEXT,
     data TEXT NOT NULL,
     created_at INTEGER
+);
+-- At most one reflection attempt per participant and project, even across
+-- processes. A running row after a crash is deliberately not replayed.
+CREATE TABLE IF NOT EXISTS evolution_attempts (
+    project_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    data TEXT NOT NULL,
+    status TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (project_id, agent_id)
 );
 CREATE TABLE IF NOT EXISTS approvals (
     approval_id TEXT PRIMARY KEY,
@@ -127,6 +161,25 @@ CREATE TABLE IF NOT EXISTS integrations (
     data TEXT NOT NULL,
     created_at INTEGER
 );
+-- Native applications are separate from read-only HTTP integrations. Native
+-- jobs are founder-approved and are not replayed after an interruption.
+CREATE TABLE IF NOT EXISTS native_apps (
+    app_id TEXT PRIMARY KEY,
+    data TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS native_jobs (
+    job_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    app_id TEXT NOT NULL,
+    agent_id TEXT,
+    project_id TEXT,
+    status TEXT NOT NULL,
+    data TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_native_jobs_project ON native_jobs(project_id, created_at);
 CREATE TABLE IF NOT EXISTS evaluations (
     evaluation_id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL,
@@ -202,6 +255,68 @@ class Database:
             columns = {r[1] for r in conn.execute("PRAGMA table_info(workspace_channels)")}
             if "owner_email" not in columns:
                 conn.execute("ALTER TABLE workspace_channels ADD COLUMN owner_email TEXT NOT NULL DEFAULT ''")
+            columns = {r[1] for r in conn.execute("PRAGMA table_info(knowledge_chunks)")}
+            if "page" not in columns:
+                conn.execute("ALTER TABLE knowledge_chunks ADD COLUMN page INTEGER")
+            columns = {r[1] for r in conn.execute("PRAGMA table_info(knowledge_docs)")}
+            if "index_generation" not in columns:
+                conn.execute("ALTER TABLE knowledge_docs ADD COLUMN index_generation TEXT NOT NULL DEFAULT ''")
+            # A random generation changes on every source or metadata write,
+            # including same-count replacements. It is not a content hash. A
+            # study must never combine batches from different generations.
+            conn.execute("UPDATE knowledge_docs SET index_generation=lower(hex(randomblob(16))) "
+                         "WHERE index_generation=''")
+            conn.commit()
+            columns = {r[1] for r in conn.execute("PRAGMA table_info(document_studies)")}
+            if "index_generation" not in columns:
+                # Preserve old results, but never resume an unversioned study:
+                # its earlier batches cannot be tied to the present index.
+                try:
+                    conn.execute("BEGIN IMMEDIATE")
+                    conn.execute("ALTER TABLE document_studies RENAME TO document_studies_unversioned")
+                    conn.execute("CREATE TABLE document_studies (study_id TEXT PRIMARY KEY, doc_id TEXT NOT NULL, "
+                                 "agent_id TEXT NOT NULL, project_id TEXT NOT NULL DEFAULT '', "
+                                 "index_generation TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, "
+                                 "cursor INTEGER NOT NULL DEFAULT 0, data TEXT NOT NULL, updated_at INTEGER NOT NULL, "
+                                 "UNIQUE(doc_id,agent_id,project_id,index_generation))")
+                    for row in conn.execute("SELECT * FROM document_studies_unversioned").fetchall():
+                        data = json.loads(row["data"])
+                        data.update(status="invalidated", run_id="", index_generation="",
+                                    last_error="This older study has no index version; start a new study.")
+                        conn.execute("INSERT INTO document_studies VALUES (?,?,?,?,?,?,?,?,?)",
+                                     (row["study_id"], row["doc_id"], row["agent_id"], row["project_id"], "",
+                                      "invalidated", row["cursor"], json.dumps(data, ensure_ascii=False), row["updated_at"]))
+                    conn.execute("DROP TABLE document_studies_unversioned")
+                    conn.commit()
+                except BaseException:
+                    conn.rollback()
+                    raise
+            conn.executescript("""
+                CREATE TRIGGER IF NOT EXISTS knowledge_docs_insert_generation AFTER INSERT ON knowledge_docs
+                BEGIN
+                    UPDATE knowledge_docs SET index_generation=lower(hex(randomblob(16))) WHERE doc_id=NEW.doc_id;
+                END;
+                CREATE TRIGGER IF NOT EXISTS knowledge_docs_update_generation
+                AFTER UPDATE OF title,scope,data ON knowledge_docs
+                BEGIN
+                    UPDATE knowledge_docs SET index_generation=lower(hex(randomblob(16))) WHERE doc_id=NEW.doc_id;
+                END;
+                CREATE TRIGGER IF NOT EXISTS knowledge_chunks_insert_generation AFTER INSERT ON knowledge_chunks
+                BEGIN
+                    UPDATE knowledge_docs SET index_generation=lower(hex(randomblob(16))) WHERE doc_id=NEW.doc_id;
+                END;
+                CREATE TRIGGER IF NOT EXISTS knowledge_chunks_update_generation
+                AFTER UPDATE OF chunk_id,doc_id,scope,content,page ON knowledge_chunks
+                BEGIN
+                    UPDATE knowledge_docs SET index_generation=lower(hex(randomblob(16))) WHERE doc_id=OLD.doc_id;
+                    UPDATE knowledge_docs SET index_generation=lower(hex(randomblob(16)))
+                        WHERE doc_id=NEW.doc_id AND NEW.doc_id != OLD.doc_id;
+                END;
+                CREATE TRIGGER IF NOT EXISTS knowledge_chunks_delete_generation AFTER DELETE ON knowledge_chunks
+                BEGIN
+                    UPDATE knowledge_docs SET index_generation=lower(hex(randomblob(16))) WHERE doc_id=OLD.doc_id;
+                END;
+            """)
             conn.commit()
 
     def close(self) -> None:
@@ -249,6 +364,24 @@ class Database:
     def query(self, sql: str, params: Iterable[Any] = ()) -> List[sqlite3.Row]:
         with self._lock:
             return list(self._conn().execute(sql, tuple(params)).fetchall())
+
+    @contextmanager
+    def transaction(self):
+        """Serialize a short, synchronous read-modify-write across connections.
+
+        Do not call the auto-committing execute() method or await inside this
+        context. External model, filesystem and Workspace operations are not
+        part of the SQLite transaction.
+        """
+        with self._lock:
+            conn = self._conn()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                yield conn
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
 
     @staticmethod
     def dump(model: BaseModel) -> str:
@@ -298,6 +431,21 @@ class Database:
         return json.loads(rows[0]["data"]) if rows else None
 
     # ----------------------------------------------------------------- projects
+    def create_document_project(self, project, doc, chunks, artifact) -> None:
+        """Create a founder intake, its project-scoped knowledge and copy atomically."""
+        if doc.scope != f"project:{project.project_id}" or artifact.project_id != project.project_id:
+            raise ValueError("Document scope does not match the project")
+        if len(chunks) != doc.chunks:
+            raise ValueError("Prepared document is incomplete")
+        with self.transaction() as conn:
+            conn.execute("INSERT INTO projects (project_id,data,status,updated_at) VALUES (?,?,?,?)",
+                         (project.project_id, self.dump(project), project.status.value, project.updated_at))
+            conn.execute("INSERT INTO knowledge_docs (doc_id,title,scope,data,created_at) VALUES (?,?,?,?,?)",
+                         (doc.doc_id, doc.title, doc.scope, self.dump(doc), doc.created_at))
+            self._insert_prepared_chunks(conn, doc, chunks)
+            conn.execute("INSERT INTO artifacts (artifact_id,project_id,key,data,updated_at) VALUES (?,?,?,?,?)",
+                         (artifact.artifact_id, artifact.project_id, artifact.key, self.dump(artifact), artifact.updated_at))
+
     def save_project(self, project) -> bool:
         """Upsert a project unless a cancellation has already committed.
 
@@ -350,6 +498,9 @@ class Database:
                 # project. Previously decided approvals remain historical.
                 conn.execute("UPDATE approvals SET status='cancelled', data=json_set(data, '$.status', 'cancelled') "
                              "WHERE project_id=? AND status='pending'", (project_id,))
+                conn.execute("UPDATE evolution_attempts SET status='cancelled', "
+                             "data=json_set(data, '$.status', 'cancelled', '$.reason', 'project cancelled', '$.updated_at', ?) "
+                             "WHERE project_id=? AND status='running'", (timestamp, project_id))
                 row = conn.execute("SELECT data FROM projects WHERE project_id=?", (project_id,)).fetchone()
                 conn.commit()
                 return json.loads(row["data"])
@@ -467,6 +618,15 @@ class Database:
     def count_messages(self, project_id: str) -> int:
         rows = self.query("SELECT COUNT(*) AS c FROM messages WHERE project_id=?", (project_id,))
         return int(rows[0]["c"]) if rows else 0
+
+    def list_project_agent_messages(self, project_id: str, agent_id: str, limit: int = 100) -> List[Dict[str, Any]]:
+        """Recent actual agent messages from this project, never lifetime counts."""
+        rows = self.query(
+            "SELECT data FROM messages WHERE project_id=? AND sender_id=? "
+            "AND json_extract(data, '$.sender_kind')='agent' ORDER BY created_at DESC, rowid DESC LIMIT ?",
+            (project_id, agent_id, limit),
+        )
+        return [json.loads(row["data"]) for row in reversed(rows)]
 
     # ---------------------------------------------------------------- artifacts
     def save_artifact(self, artifact) -> None:
@@ -631,6 +791,24 @@ class Database:
         return [json.loads(r["data"]) for r in rows]
 
     # ---------------------------------------------------------------- knowledge
+    @staticmethod
+    def _insert_prepared_chunks(conn, doc, chunks) -> None:
+        for idx, (content, embedding, page) in enumerate(chunks):
+            conn.execute("INSERT INTO knowledge_chunks (chunk_id,doc_id,scope,content,embedding,created_at,page) "
+                         "VALUES (?,?,?,?,?,?,?)", (f"{doc.doc_id}_{idx}", doc.doc_id, doc.scope,
+                                                       content, json.dumps(embedding), doc.created_at, page))
+
+    def save_prepared_document(self, doc, chunks) -> None:
+        """Replace a document and all its chunks together or not at all."""
+        if len(chunks) != doc.chunks:
+            raise ValueError("Prepared document is incomplete")
+        with self.transaction() as conn:
+            conn.execute("INSERT INTO knowledge_docs (doc_id,title,scope,data,created_at) VALUES (?,?,?,?,?) "
+                         "ON CONFLICT(doc_id) DO UPDATE SET data=excluded.data,title=excluded.title,scope=excluded.scope",
+                         (doc.doc_id, doc.title, doc.scope, self.dump(doc), doc.created_at))
+            conn.execute("DELETE FROM knowledge_chunks WHERE doc_id=?", (doc.doc_id,))
+            self._insert_prepared_chunks(conn, doc, chunks)
+
     def save_knowledge_doc(self, doc) -> None:
         self.execute(
             "INSERT INTO knowledge_docs (doc_id, title, scope, data, created_at) VALUES (?, ?, ?, ?, ?) "
@@ -647,8 +825,16 @@ class Database:
         return [json.loads(r["data"]) for r in rows]
 
     def delete_knowledge_doc(self, doc_id: str) -> None:
-        self.execute("DELETE FROM knowledge_docs WHERE doc_id=?", (doc_id,))
-        self.execute("DELETE FROM knowledge_chunks WHERE doc_id=?", (doc_id,))
+        # Study notes may contain the source. Delete them together with the
+        # index, so an in-flight study cannot commit new notes after deletion.
+        # Other project artifacts, backups or remote providers may still retain
+        # copies and are not covered by this operation.
+        with self.transaction() as conn:
+            conn.execute("DELETE FROM document_study_batches WHERE study_id IN "
+                         "(SELECT study_id FROM document_studies WHERE doc_id=?)", (doc_id,))
+            conn.execute("DELETE FROM document_studies WHERE doc_id=?", (doc_id,))
+            conn.execute("DELETE FROM knowledge_chunks WHERE doc_id=?", (doc_id,))
+            conn.execute("DELETE FROM knowledge_docs WHERE doc_id=?", (doc_id,))
 
     def save_chunk(self, chunk_id: str, doc_id: str, scope: str, content: str, embedding: List[float]) -> None:
         self.execute(
@@ -665,7 +851,7 @@ class Database:
             rows = self.query("SELECT * FROM knowledge_chunks")
         return [
             {"chunk_id": r["chunk_id"], "doc_id": r["doc_id"], "scope": r["scope"],
-             "content": r["content"], "embedding": json.loads(r["embedding"])}
+             "content": r["content"], "embedding": json.loads(r["embedding"]), "page": r["page"]}
             for r in rows
         ]
 
@@ -678,11 +864,25 @@ class Database:
 
     def list_evolutions(self, agent_id: Optional[str] = None, limit: int = 200) -> List[Dict[str, Any]]:
         if agent_id:
-            rows = self.query("SELECT data FROM evolutions WHERE agent_id=? ORDER BY created_at DESC LIMIT ?",
+            rows = self.query("SELECT data FROM evolutions WHERE agent_id=? ORDER BY created_at DESC, rowid DESC LIMIT ?",
                               (agent_id, limit))
         else:
-            rows = self.query("SELECT data FROM evolutions ORDER BY created_at DESC LIMIT ?", (limit,))
+            rows = self.query("SELECT data FROM evolutions ORDER BY created_at DESC, rowid DESC LIMIT ?", (limit,))
         return [json.loads(r["data"]) for r in rows]
+
+    def list_evolution_attempts(self, project_id: Optional[str] = None,
+                                agent_id: Optional[str] = None, limit: int = 200) -> List[Dict[str, Any]]:
+        conditions, params = [], []
+        if project_id:
+            conditions.append("project_id=?")
+            params.append(project_id)
+        if agent_id:
+            conditions.append("agent_id=?")
+            params.append(agent_id)
+        where = " WHERE " + " AND ".join(conditions) if conditions else ""
+        rows = self.query("SELECT data FROM evolution_attempts" + where +
+                          " ORDER BY created_at DESC, rowid DESC LIMIT ?", [*params, limit])
+        return [json.loads(row["data"]) for row in rows]
 
     # ---------------------------------------------------------------- approvals
     def save_approval(self, approval) -> bool:

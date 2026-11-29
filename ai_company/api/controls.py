@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, SecretStr
 from ..core.bus import get_bus
 from ..core.evaluation import normalize_goals
 from ..core.integrations import Integrations, validate_app_url
-from ..core.llm import build_llm, call_llm, model_credential_audience, parse_json, resolve_model_config, safe_model_error, validate_base_url
+from ..core.llm import build_llm, call_llm, model_credential_audience, model_output_truncated, parse_json, resolve_model_config, safe_model_error, validate_base_url
 from ..core.vault import Vault, VaultError
 from ..models import AppConnection, CompanyProfile, ModelConfig, new_id
 from ..org.directory import DirectoryError
@@ -24,7 +24,7 @@ class ProposalRequest(BaseModel):
 class ApplyProposal(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     mission: str = Field(min_length=1, max_length=12000)
-    roles: List[Dict[str, Any]] = Field(default_factory=list, max_length=30)
+    roles: List[Dict[str, Any]] = Field(default_factory=list)
 
 
 class SharedModelSettings(BaseModel):
@@ -39,6 +39,11 @@ class SharedModelSettings(BaseModel):
 
 class ModelTest(BaseModel):
     agent_id: Optional[str] = None
+
+
+class ModelDiscovery(BaseModel):
+    agent_id: Optional[str] = Field(default=None, max_length=100)
+    free_only: bool = False
 
 
 class IntegrationIn(BaseModel):
@@ -75,12 +80,14 @@ Recommend missing roles only; do not claim they have been hired. The founder mus
             result = await call_llm(llm, [{"role": "system", "content": ceo.system_prompt},
                                           {"role": "user", "content": prompt}],
                                     temperature=cfg.temperature if cfg.temperature is not None else ceo.creativity * 2,
-                                    max_tokens=min(1400, cfg.max_tokens or settings.llm_max_tokens), json_mode=True, agent_id=ceo.agent_id,
+                                    max_tokens=cfg.max_tokens or settings.llm_max_tokens, json_mode=True, agent_id=ceo.agent_id,
                                     kind="company_proposal", retries=0)
         except (ValueError, VaultError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         if result.error:
             raise HTTPException(status_code=502, detail=f"Model connection failed: {safe_model_error(result.error)}")
+        if model_output_truncated(result) is True:
+            raise HTTPException(status_code=502, detail="The model proposal was truncated; no roles were created")
         data = parse_json(result.text, {})
         if not isinstance(data, dict):
             raise HTTPException(status_code=502, detail="The model did not return a valid proposal")
@@ -88,18 +95,17 @@ Recommend missing roles only; do not claim they have been hired. The founder mus
         if not isinstance(roles, list) or not roles:
             raise HTTPException(status_code=502, detail="The model did not return a valid proposal. Try another model.")
         clean_roles = []
-        for role in roles[:30]:
+        for role in roles:
             if not isinstance(role, dict) or not str(role.get("role") or role.get("name") or "").strip():
-                continue
+                raise HTTPException(status_code=502, detail="The proposal contains an invalid role; no roles were created")
             clean_roles.append({k: str(role.get(k) or "")[:1500] for k in ("name", "role", "department", "mission", "instruction")})
-        if not clean_roles:
-            raise HTTPException(status_code=502, detail="The proposal did not include valid roles")
         return {"proposal": {"name": str(data.get("name") or "New company")[:120],
                               "mission": str(data.get("mission") or payload.description)[:12000],
                               "analysis": str(data.get("analysis") or "")[:4000], "roles": clean_roles,
                               "workflow": data.get("workflow") if isinstance(data.get("workflow"), list) else [],
                               "goals": data.get("goals") if isinstance(data.get("goals"), list) else []},
-                "provider": result.provider, "model": result.model, "simulated": result.provider == "mock"}
+                "provider": result.provider, "model": result.model,
+                "simulated": result.provider.lower() in {"mock", "offline", "deterministic"}}
 
     @router.post("/api/company/apply-proposal", tags=["setup"])
     async def apply_proposal(payload: ApplyProposal, x_founder_token: Optional[str] = Header(default=None)):
@@ -127,6 +133,29 @@ Recommend missing roles only; do not claim they have been hired. The founder mus
         service.db.save_company(profile)
         await get_bus().publish("company.configured", message=f"Founder configured {profile.name} and created {len(created)} roles")
         return {"company": profile.model_dump(), "agents": created}
+
+    @router.get("/api/model/presets", tags=["models"])
+    async def model_presets():
+        from ..core.providers import PRESETS
+        return {"providers": PRESETS}
+
+    @router.post("/api/model/discover", tags=["models"])
+    async def model_discovery(payload: ModelDiscovery, x_founder_token: Optional[str] = Header(default=None)):
+        service.auth.require_founder_or_session(x_founder_token)
+        # The saved URL can target a local/private service: do not enable a
+        # server-side fetch on an unauthenticated demo exposed to a network.
+        if not settings.require_founder_token:
+            raise HTTPException(status_code=403, detail="Enable founder authentication before discovering models")
+        from ..core.providers import DiscoveryError, discover_models
+        try:
+            agent = service.directory.get(payload.agent_id) if payload.agent_id else None
+            cfg = resolve_model_config(settings, agent.model if agent else None, service.db.get_company())
+            llm = build_llm(settings, cfg, db=service.db)
+            return await discover_models(llm, free_only=payload.free_only)
+        except DiscoveryError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        except (DirectoryError, ValueError, VaultError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @router.get("/api/model/shared", tags=["models"])
     async def read_shared_model():

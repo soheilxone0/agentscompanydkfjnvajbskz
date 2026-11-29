@@ -44,7 +44,7 @@ def _env_bool(name: str, default: bool) -> bool:
 class Settings:
     """All knobs of the company, with safe defaults."""
 
-    company_name: str = field(default_factory=lambda: _env_str("COMPANY_NAME", "AI Company OS"))
+    company_name: str = field(default_factory=lambda: _env_str("COMPANY_NAME", "Ravinqa"))
     founder_name: str = field(default_factory=lambda: _env_str("COMPANY_FOUNDER", "Founder"))
     data_dir: Path = field(default_factory=lambda: Path(_env_str("COMPANY_DATA_DIR", str(REPO_ROOT / "data"))))
     seed_knowledge_dir: Path = field(
@@ -71,9 +71,15 @@ class Settings:
     max_seconds: int = field(default_factory=lambda: _env_int("COMPANY_MAX_SECONDS", 900))
     max_tokens_budget: int = field(default_factory=lambda: _env_int("COMPANY_MAX_TOKENS", 240_000))
     max_upload_bytes: int = field(default_factory=lambda: max(1024, min(50 * 1024 * 1024, _env_int("COMPANY_MAX_UPLOAD_BYTES", 20 * 1024 * 1024))))
+    # Extraction can expand a compact document dramatically. This is a
+    # resource/safety limit, not a PDF page-count limit; operators may raise it.
+    max_document_chars: int = field(default_factory=lambda: max(10_000, _env_int("COMPANY_MAX_DOCUMENT_CHARS", 20_000_000)))
     evolution_enabled: bool = field(default_factory=lambda: _env_bool("COMPANY_EVOLUTION", True))
-    evolution_min_messages: int = field(default_factory=lambda: _env_int("COMPANY_EVOLUTION_MIN_MESSAGES", 2))
-    max_learned_notes: int = field(default_factory=lambda: _env_int("COMPANY_MAX_NOTES", 24))
+    # Reflection is project-scoped and only runs when that project has budget.
+    evolution_min_messages: int = field(default_factory=lambda: max(1, min(20, _env_int("COMPANY_EVOLUTION_MIN_MESSAGES", 1))))
+    evolution_max_attempts: int = field(default_factory=lambda: max(0, _env_int("COMPANY_EVOLUTION_MAX_ATTEMPTS", 12)))
+    evolution_timeout: int = field(default_factory=lambda: max(1, min(120, _env_int("COMPANY_EVOLUTION_TIMEOUT", 30))))
+    max_learned_notes: int = field(default_factory=lambda: _env_int("COMPANY_MAX_NOTES", 24))  # legacy profiles
     # Fail closed unless a founder explicitly opts out for an isolated demo.
     # There is no default password: operators must provision their own secret.
     founder_token: str = field(default_factory=lambda: _env_str("COMPANY_FOUNDER_TOKEN", ""))
@@ -81,6 +87,8 @@ class Settings:
         default_factory=lambda: _env_bool("COMPANY_REQUIRE_FOUNDER_TOKEN", True)
     )
     cors_origins: str = field(default_factory=lambda: _env_str("COMPANY_CORS_ORIGINS", ""))
+    # Opt-in only: native programs run with the service account's OS rights.
+    native_apps_enabled: bool = field(default_factory=lambda: _env_bool("COMPANY_NATIVE_APPS_ENABLED", False))
     openagents_base_url: str = field(
         default_factory=lambda: _env_str("OPENAGENTS_BASE_URL", "http://localhost:8700")
     )

@@ -49,6 +49,8 @@ class KnowledgeDoc(BaseModel):
     allowed_agents: List[str] = Field(default_factory=list)
     tags: List[str] = Field(default_factory=list)
     preview: str = ""
+    pages: Optional[int] = None
+    pages_without_text: List[int] = Field(default_factory=list)
     created_at: int = Field(default_factory=now_ts)
     version: int = 1
 
@@ -60,6 +62,7 @@ class Citation(BaseModel):
     chunk_id: str
     score: float
     snippet: str
+    page: Optional[int] = None
 
 
 def _tokenize(text: str) -> List[str]:
@@ -150,28 +153,30 @@ def build_embedder(settings: Settings):
 
 
 # ------------------------------------------------------------------- extraction
-def _extract_text(path: Path, raw: bytes) -> str:
+def _extract_pdf_pages(raw: bytes, max_chars: int = 20_000_000) -> List[str]:
+    """Extract every page's text layer. Image-only pages require external OCR."""
+    try:
+        from pypdf import PdfReader
+        reader = PdfReader(io.BytesIO(raw))
+        pages, size = [], 0
+        for page in reader.pages:
+            text = page.extract_text() or ""
+            size += len(text) + 1
+            if size > max_chars:
+                raise KnowledgeError(f"Extracted document exceeds the configured {max_chars} character limit")
+            pages.append(text)
+        return pages
+    except KnowledgeError:
+        raise
+    except Exception:
+        # Parser errors can include file contents or private filesystem paths.
+        raise KnowledgeError("Could not parse PDF") from None
+
+
+def _extract_text(path: Path, raw: bytes, max_chars: int = 20_000_000) -> str:
     suffix = path.suffix.lower()
     if suffix == ".pdf":
-        try:
-            from pypdf import PdfReader
-
-            reader = PdfReader(io.BytesIO(raw))
-            if len(reader.pages) > 200:
-                raise KnowledgeError("PDF exceeds 200 pages")
-            pages, size = [], 0
-            for page in reader.pages:
-                text = page.extract_text() or ""
-                size += len(text)
-                if size > 2_000_000:
-                    raise KnowledgeError("Extracted document exceeds 2 million characters")
-                pages.append(text)
-            return "\n".join(pages)
-        except KnowledgeError:
-            raise
-        except Exception:
-            # Parser errors can include file contents or private filesystem paths.
-            raise KnowledgeError("Could not parse PDF") from None
+        return "\n".join(_extract_pdf_pages(raw, max_chars))
     if suffix in {".docx", ".doc"}:
         try:
             import docx
@@ -182,7 +187,19 @@ def _extract_text(path: Path, raw: bytes) -> str:
                 if len(entries) > 2000 or sum(entry.file_size for entry in entries) > 50 * 1024 * 1024:
                     raise KnowledgeError("DOCX expanded size exceeds the limit")
             document = docx.Document(io.BytesIO(raw))
-            return "\n".join(p.text for p in document.paragraphs)
+            # Preserve the order of ordinary paragraphs and table rows. Images,
+            # scanned pages and more complex structures still require review.
+            from docx.oxml.ns import qn
+            from docx.table import Table
+            from docx.text.paragraph import Paragraph
+            blocks = []
+            for child in document.element.body.iterchildren():
+                if child.tag == qn("w:p"):
+                    blocks.append(Paragraph(child, document).text)
+                elif child.tag == qn("w:tbl"):
+                    table = Table(child, document)
+                    blocks.extend(" | ".join(cell.text for cell in row.cells) for row in table.rows)
+            return "\n".join(blocks)
         except KnowledgeError:
             raise
         except Exception:
@@ -228,33 +245,42 @@ class KnowledgeBase:
         self.embedder = build_embedder(self.settings)
 
     # ------------------------------------------------------------------ ingest
-    def add_document(
-        self,
-        *,
-        title: str,
-        text: str,
-        scope: str = "shared",
-        source: str = "",
-        kind: str = "txt",
-        tags: Optional[List[str]] = None,
-        allowed_agents: Optional[List[str]] = None,
-    ) -> KnowledgeDoc:
+    def prepare_document(self, *, title: str, text: str, scope: str, source: str = "",
+                         kind: str = "txt", tags: Optional[List[str]] = None,
+                         allowed_agents: Optional[List[str]] = None,
+                         pages: Optional[List[str]] = None
+                         ) -> Tuple[KnowledgeDoc, List[Tuple[str, List[float], Optional[int]]]]:
+        """Prepare complete text and embeddings before any database mutation.
+
+        PDF chunks never cross page boundaries. Blank or image-only pages are
+        reported explicitly, not represented as though OCR had taken place.
+        """
         if not text or not text.strip():
-            raise KnowledgeError(f"Document '{title}' has no extractable text")
-        if len(text) > 2_000_000:
-            raise KnowledgeError("Document exceeds 2 million characters")
-        doc_id = "doc_" + hashlib.sha256(f"{scope}:{title}:{text}".encode()).hexdigest()[:20]
-        chunks = chunk_text(text)
-        doc = KnowledgeDoc(
-            doc_id=doc_id, title=title, scope=scope, source=source, kind=kind, size=len(text),
-            chunks=len(chunks), tags=tags or [], allowed_agents=allowed_agents or [],
-            preview=text[:280].replace("\n", " "),
-        )
-        self.db.save_knowledge_doc(doc)
-        self.db.execute("DELETE FROM knowledge_chunks WHERE doc_id=?", (doc_id,))
-        for idx, chunk in enumerate(chunks):
-            embedding = self.embedder.embed(chunk)
-            self.db.save_chunk(f"{doc_id}_{idx}", doc_id, scope, chunk, embedding)
+            raise KnowledgeError(f"Document '{title}' has no extractable text; scanned pages need OCR")
+        if len(text) > self.settings.max_document_chars:
+            raise KnowledgeError(f"Document exceeds the configured {self.settings.max_document_chars} character limit")
+        # Include pagination in PDF identity: otherwise identical joined text
+        # with different page breaks could silently replace citation locations.
+        identity = json.dumps(pages, ensure_ascii=False) if pages is not None else text
+        doc_id = "doc_" + hashlib.sha256(f"{scope}:{title}:{identity}".encode()).hexdigest()[:20]
+        segments = [(chunk, page_no) for page_no, page in enumerate(pages, 1)
+                    for chunk in chunk_text(page)] if pages is not None else [(chunk, None) for chunk in chunk_text(text)]
+        prepared = [(chunk, self.embedder.embed(chunk), page) for chunk, page in segments]
+        doc = KnowledgeDoc(doc_id=doc_id, title=title, scope=scope, source=source, kind=kind,
+                           size=len(text), chunks=len(prepared), tags=tags or [], allowed_agents=allowed_agents or [],
+                           pages=len(pages) if pages is not None else None,
+                           pages_without_text=[i for i, page in enumerate(pages or [], 1) if not page.strip()],
+                           preview=text[:280].replace("\n", " "))
+        return doc, prepared
+
+    def add_document(
+        self, *, title: str, text: str, scope: str = "shared", source: str = "", kind: str = "txt",
+        tags: Optional[List[str]] = None, allowed_agents: Optional[List[str]] = None,
+        pages: Optional[List[str]] = None,
+    ) -> KnowledgeDoc:
+        doc, chunks = self.prepare_document(title=title, text=text, scope=scope, source=source, kind=kind,
+                                            tags=tags, allowed_agents=allowed_agents, pages=pages)
+        self.db.save_prepared_document(doc, chunks)
         logger.info("Ingested %s (%s chunks, scope=%s)", title, len(chunks), scope)
         return doc
 
@@ -262,11 +288,12 @@ class KnowledgeBase:
                  tags: Optional[List[str]] = None, allowed_agents: Optional[List[str]] = None) -> KnowledgeDoc:
         path = Path(path)
         raw = path.read_bytes()
-        text = _extract_text(path, raw)
+        pages = _extract_pdf_pages(raw, self.settings.max_document_chars) if path.suffix.lower() == ".pdf" else None
+        text = "\n".join(pages) if pages is not None else _extract_text(path, raw, self.settings.max_document_chars)
         return self.add_document(
             title=title or path.stem.replace("_", " ").replace("-", " ").title(),
             text=text, scope=scope, source=str(path), kind=path.suffix.lstrip(".").lower(),
-            tags=tags, allowed_agents=allowed_agents,
+            tags=tags, allowed_agents=allowed_agents, pages=pages,
         )
 
     def ingest_directory(self, directory: Path, scope: str = "shared") -> List[KnowledgeDoc]:
@@ -348,7 +375,9 @@ class KnowledgeBase:
                        if isinstance(s, str) and not s.startswith(("agent:", "project:"))}
             allowed.update({"shared", f"agent:{agent_id}"})
             project = self.db.get_project(project_id) if project_id else None
-            project_scope = f"project:{project_id}" if project and agent_id in (project.get("team") or []) else None
+            # The CEO can plan an intake before a team has been assigned.
+            project_scope = (f"project:{project_id}" if project and
+                             (agent_id in (project.get("team") or []) or agent.get("is_ceo")) else None)
             if project_scope:
                 allowed.add(project_scope)
             requested = set(scopes or allowed) | {"shared", f"agent:{agent_id}"}
@@ -397,7 +426,7 @@ class KnowledgeBase:
             doc = docs[row["doc_id"]]
             citations.append(Citation(
                 doc_id=doc.doc_id, title=doc.title, scope=doc.scope, chunk_id=row["chunk_id"],
-                score=round(float(score), 4), snippet=row["content"][:420].replace("\n", " "),
+                score=round(float(score), 4), snippet=row["content"][:420].replace("\n", " "), page=row.get("page"),
             ))
         return citations
 
@@ -408,7 +437,7 @@ class KnowledgeBase:
         if not citations:
             return {"text": "", "citations": []}
         text = "\n\n".join(
-            f"[{i+1}] {c.title} (scope={c.scope}, score={c.score})\n{c.snippet}"
+            f"[{i+1}] {c.title} (scope={c.scope}, page={c.page if c.page is not None else 'not recorded'}, score={c.score})\n{c.snippet}"
             for i, c in enumerate(citations)
         )
         return {"text": text, "citations": [c.model_dump() for c in citations]}

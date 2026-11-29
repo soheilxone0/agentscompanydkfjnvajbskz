@@ -22,6 +22,10 @@ This repository's project code is Apache-2.0 (`LICENSE`). The official [OpenAgen
 
 The company requirements mostly specify version ranges, not a complete lock; your resolver may install different versions and transitive dependencies. The official Workspace frontend has a substantial npm dependency tree and is not this repository's hand-written founder console. Its packages and upstream images require separate review. The founder console includes Vazirmatn font files under SIL OFL 1.1; the full font licence is in `ai_company/ui/fonts/LICENSE-Vazirmatn.txt`. The decorative `ai_company/ui/company-illustration.jpg` was generated specifically for this project using Arena's image-generation tool, without using an external image as input. Review applicable generation-service terms and copyright rules before redistribution.
 
+## Optional native applications
+
+Blender is a separate GPL-licensed application; its official portable archive is not bundled in this source distribution and is only downloaded after an explicit founder action. Review [Blender's licence and third-party notices](https://www.blender.org/about/license/) for the actual release before use or redistribution. Unity Editor is a separate proprietary product with its own licence and activation requirements; this project neither bundles nor activates it. GitHub search results, downloaded models and other user-selected tools have their own terms. This is not a complete licence audit.
+
 ## Models
 
 No model weights or model server are included in this repository. The default mock is simulated. Local inference servers and weights must be installed separately; they have their own licences and distribution terms. The optional third-party hosted API connectors do not require use of those proprietary services.

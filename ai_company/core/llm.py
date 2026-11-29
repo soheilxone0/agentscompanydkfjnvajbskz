@@ -389,16 +389,34 @@ class MockLLM:
             text = self._plan(prompt, seed)
         elif task == "review":
             text = self._review(prompt, role_key, role_name, seed)
+        elif task == "department_review":
+            match = re.search(r"\[\[ARTIFACT\]\](.*?)\[\[/ARTIFACT\]\]", prompt, re.S)
+            evidence = match.group(1).strip()[:80] if match else ""
+            text = json.dumps({"verdict": "approve", "findings": ["Simulated review only; not a real quality assessment."],
+                               "required_changes": [], "evidence": evidence})
+        elif task == "download_review":
+            text = json.dumps({"verdict": "approve", "reason": "Simulated manager approval; founder confirmation still required."})
+        elif task == "document_study":
+            labels = re.findall(r"\[chunk=([^\]]+)\]", prompt)
+            text = "Simulated batch note, not an actual document analysis. Chunks sent: " + ", ".join(labels)
         elif task == "synthesize":
             text = self._synthesize(prompt, seed)
         elif task == "lessons":
             text = self._lessons(prompt, role_key, seed)
+        elif task == "strategy_reflection":
+            text = self._strategy_reflection(prompt)
         elif task == "decide":
             text = self._decide(prompt, seed)
         elif task == "deliverable":
             text = self._deliverable(prompt, seed)
         elif task == "facts":
             text = self._facts(prompt, seed)
+        elif task == "github_inspect":
+            text = json.dumps({"assessment": "Simulated assessment only; a person must inspect the repository for suitability.",
+                               "risks": ["Safety, licence and actual compatibility have not been verified."]})
+        elif task == "blender_scene":
+            text = json.dumps({"title": "Simulated sample scene", "background": "#ebe9fa",
+                               "objects": [{"kind": "cube", "position": [0, 0, 0], "size": 1, "color": "#7465db"}]})
         else:
             text = self._turn(prompt, role_key, role_name, seed)
 
@@ -519,6 +537,18 @@ class MockLLM:
         if re.search(r"legal|privacy|risk|compliance|contract|data", objective, re.I):
             include += ["legal_risk"]
         include += ["project_manager"]
+        if "[[DEPARTMENTAL_MODE]]" in prompt:
+            # Explicit mock fixture, not an actual analysis of the request.
+            # Keep the sample small enough to demonstrate the staged gates.
+            include = ["business_strategist", "researcher", "financial_analyst", "qa_reviewer"]
+            if re.search(r"proposal|school|content|copy|campaign|پروپوزال|مدرسه|محتوا|پیشنهاد", objective, re.I):
+                include += ["copywriter", "marketing_specialist"]
+            if re.search(r"implement software|write code|پیاده.?سازی نرم.?افزار", objective, re.I):
+                include += ["product_manager", "software_architect", "developer"]
+        roster = re.search(r"Available active specialists:\n(.*?)\n\nProduce a JSON plan", prompt, re.S)
+        if roster is not None:
+            active_ids = set(re.findall(r"(?m)^- ([a-zA-Z0-9_-]+):", roster.group(1)))
+            include = [role for role in include if role in active_ids]
         seen, team = set(), []
         for role in include:
             if role not in seen:
@@ -584,6 +614,13 @@ class MockLLM:
                 "Scope grows past the MVP slice before value is proven.",
             ],
         }
+        if "[[ALLOW_NEW_ROLES]]" in prompt:
+            # Explicit test fixture, not a claim that the mock understood a document.
+            payload["team"].insert(0, "new_brief_specialist")
+            payload["new_roles"] = [{"key": "new_brief_specialist", "role": "Brief-specific specialist (mock)",
+                                     "department": "General", "mission": "Review the document's specific requirements."}]
+            payload["tasks"].insert(0, {"role": "new_brief_specialist", "title": "Review the brief",
+                                         "description": "Identify document requirements and uncertainty.", "priority": 2})
         return json.dumps(payload, ensure_ascii=False)
 
     @staticmethod
@@ -766,6 +803,32 @@ Objective on record: {objective or title}.
 {revision_note}"""
         return doc
 
+    @staticmethod
+    def _strategy_reflection(prompt: str) -> str:
+        """Deterministic fixture; this does not evaluate or improve real work."""
+        from ..strategies import MAX_ACTIVE_STRATEGIES, STRATEGIES
+        def read_field(name: str, default):
+            match = re.search(r"^" + name + r": (.+)$", prompt, re.M)
+            try:
+                return json.loads(match.group(1)) if match else default
+            except (ValueError, TypeError):
+                return default
+        current = read_field("CURRENT_STRATEGIES_JSON", [])
+        evidence = read_field("YOUR_EVIDENCE_JSON", [])
+        if not isinstance(current, list) or not isinstance(evidence, list) or not evidence:
+            return '{"changes": []}'
+        message_id = evidence[-1].get("message_id") if isinstance(evidence[-1], dict) else None
+        next_key = next((key for key in STRATEGIES if key not in current), None)
+        if not message_id or not next_key:
+            return '{"changes": []}'
+        changes = []
+        if len(current) >= MAX_ACTIVE_STRATEGIES:
+            changes.append({"action": "remove", "strategy_id": current[0], "evidence_message_id": message_id,
+                            "rationale": "Simulated rotation; not evidence of improvement."})
+        changes.append({"action": "add", "strategy_id": next_key, "evidence_message_id": message_id,
+                        "rationale": "Simulated selection based on a recorded contribution."})
+        return json.dumps({"changes": changes}, ensure_ascii=False)
+
     def _lessons(self, prompt: str, role_key: str, seed: int) -> str:
         catalogue = {
             "qa_reviewer": [
@@ -937,12 +1000,10 @@ def model_credential_audience(provider: str, base_url: Optional[str]) -> str:
     """Exact model provider/destination binding; does not do DNS resolution."""
     provider = provider.strip().lower()
     if not base_url:
-        if provider in {"ollama", "local"}:
-            base_url = "http://127.0.0.1:11434/v1"
-        elif provider in {"anthropic", "claude"}:
-            base_url = "https://api.anthropic.com/v1"
-        else:
-            base_url = "https://api.openai.com/v1"
+        from .providers import default_base_url
+        # Preserve the legacy audience for unspecified custom providers, but
+        # named presets bind to their own exact destination, never to OpenAI.
+        base_url = default_base_url(provider) or "https://api.openai.com/v1"
     return json.dumps([provider, base_url.rstrip("/")], separators=(",", ":"))
 
 
@@ -1007,13 +1068,13 @@ def build_llm(settings: Settings, model_cfg: Optional[ModelConfig] = None, *, db
         api_key = Vault(settings, db or get_db()).get(cfg.api_key_ref, audience=destination)
         if api_key is None:
             raise ValueError("Configured model credential is missing from the vault")
+    from .providers import default_base_url
+    base_url = base_url or default_base_url(provider)
     if provider in {"anthropic", "claude"}:
         if not api_key:
             raise ValueError("Anthropic requires an API key")
         return AnthropicLLM(model, api_key, base_url, settings.llm_timeout)
-    if provider in {"ollama", "local"} and not base_url:
-        base_url = "http://127.0.0.1:11434/v1"
-    if not base_url and provider != "openai":
+    if not base_url:
         raise ValueError("Set a model base URL for this provider")
     return OpenAICompatibleLLM(model, base_url, api_key or "", settings.llm_timeout, provider_label=provider)
 

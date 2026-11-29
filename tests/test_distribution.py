@@ -7,6 +7,13 @@ import tarfile
 import zipfile
 
 
+def test_bundled_guide_is_generated_from_source():
+    root = Path(__file__).resolve().parents[1]
+    result = subprocess.run([sys.executable, str(root / 'scripts/build_guide.py'), '--check'],
+                            cwd=root, capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_wheel_includes_ui_seeds_and_openagents_extensions(tmp_path):
     root = Path(__file__).resolve().parents[1]
     result = subprocess.run(
@@ -19,9 +26,14 @@ def test_wheel_includes_ui_seeds_and_openagents_extensions(tmp_path):
     assert len(wheels) == 1
     with zipfile.ZipFile(wheels[0]) as wheel:
         paths = set(wheel.namelist())
-        for rel in ('ai_company/ui/company-illustration.jpg', 'ai_company/runtime/workspace_agents.py',
-                    'ai_company/runtime/company_service.py', 'ai_company/core/collaboration.py',
-                    'ai_company/core/db.py', 'ai_company/api/app.py'):
+        for rel in ('ai_company/ui/company-illustration.jpg', 'ai_company/ui/app.js',
+                    'ai_company/runtime/workspace_agents.py', 'ai_company/runtime/company_service.py',
+                    'ai_company/core/collaboration.py', 'ai_company/core/db.py', 'ai_company/api/app.py',
+                    'ai_company/org/staffing.py', 'ai_company/org/evolution.py', 'ai_company/strategies.py',
+                    'ai_company/core/providers.py', 'ai_company/core/native_apps.py', 'ai_company/core/native_installer.py',
+                    'ai_company/core/github_tools.py', 'ai_company/api/native_apps.py', 'ai_company/native/blender_scene.py',
+                    'ai_company/org/departments.py', 'ai_company/runtime/departmental.py',
+                    'ai_company/core/document_study.py', 'ai_company/api/document_study.py', 'ai_company/ui/guide.html'):
             assert wheel.read(rel) == (root / rel).read_bytes()
     assert {
         'ai_company/ui/index.html', 'ai_company/ui/app.js', 'ai_company/ui/styles.css',
@@ -69,6 +81,19 @@ with TestClient(create_app()) as client:
     assert {agent['agent_id'] for agent in response['agents']} == expected
     assert {path.stem for path in Path(os.environ['COMPANY_AGENTS_DIR']).glob('*.yaml')} == expected
     assert get_service().knowledge.seed_from_repo() == 12
+    intake = client.post('/api/ceo/document', data={'workflow_mode': 'departmental', 'execution_mode': 'local'},
+                         files={'file': ('brief.txt', b'A valid founder document for the installed package.', 'text/plain')})
+    assert intake.status_code == 200, intake.text
+    assert intake.json()['project']['metadata']['ceo_intake']['autonomous_roles_authorized'] is True
+    assert intake.json()['project']['metadata']['workflow_mode'] == 'departmental'
+    assert intake.json()['run']['status'] == 'running'
+    doc = client.post('/api/knowledge/text', json={'title': 'Wheel source', 'text': 'A private research source.',
+                                                   'scope': 'agent:researcher'}).json()['document']
+    study = client.post('/api/document-studies', json={'doc_id': doc['doc_id'], 'agent_id': 'researcher'})
+    assert study.status_code == 200, study.text
+    sid = study.json()['study']['study_id']
+    assert client.post(f'/api/document-studies/{sid}/advance', json={'max_calls': 1}).status_code == 200
+    assert client.get(f'/api/document-studies/{sid}').status_code == 200
 '''], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=45)
     assert smoke.returncode == 0, smoke.stdout + smoke.stderr
 
@@ -86,12 +111,20 @@ def test_sdist_includes_guides_and_self_hosting_files_without_runtime_data(tmp_p
         members = {name.split('/', 1)[1]: name for name in archive.getnames() if '/' in name}
         required = {'.env.example', 'Dockerfile', 'docker-compose.yml', 'requirements.txt',
                     'docs/README.fa.md', 'docs/openagents-integration.md', 'docs/acceptance-report.md',
-                    'docs/evidence/qwen15-workspace-pilot.json', 'scripts/workspace_real_pilot.py',
-                    'agents/ceo.yaml', 'tests/conftest.py', 'tests/browser_model_settings.cjs',
+                    'docs/native-apps.md', 'docs/setup-windows-linux-gb10.fa.md', 'scripts/build_guide.py',
+                    'docs/evidence/qwen15-workspace-pilot.json', 'docs/evidence/qwen15-reflection-probe.json',
+                    'scripts/workspace_real_pilot.py', 'agents/ceo.yaml', 'tests/conftest.py',
+                    'tests/browser_model_settings.cjs', 'tests/browser_document_workflow.cjs',
+                    'tests/browser_tools_models.cjs', 'tests/test_native_apps.py', 'tests/test_github_discovery.py',
+                    'tests/test_model_discovery.py', 'tests/live_workspace_document_smoke.py',
+                    'tests/live_workspace_founder_smoke.py', 'tests/test_document_intake.py',
+                    'tests/test_departmental.py', 'tests/test_departmental_intake.py', 'tests/test_large_documents.py',
+                    'tests/test_document_study.py', 'tests/test_founder_rooms.py', 'tests/browser_departmental.cjs',
                     'integrations/openagents/patches/workspace-agent-replies.patch'}
         assert required <= members.keys()
         for rel in ('docs/README.fa.md', 'docs/acceptance-report.md', 'docs/testing.md',
-                    'docs/operations.md', 'docs/api.md', 'scripts/workspace_real_pilot.py'):
+                    'docs/operations.md', 'docs/api.md', 'docs/native-apps.md',
+                    'docs/setup-windows-linux-gb10.fa.md', 'scripts/build_guide.py', 'scripts/workspace_real_pilot.py'):
             assert archive.extractfile(members[rel]).read() == (root / rel).read_bytes()
         assert not any(p.startswith(('data/', 'openagents_workspace/')) or
                        p.endswith(('.gguf', '.db', '.db-wal', '.db-shm', '.vault.key', '/.env'))

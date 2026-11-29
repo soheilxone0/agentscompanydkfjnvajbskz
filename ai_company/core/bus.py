@@ -1,8 +1,8 @@
 """In-process event bus: every meaningful action becomes an observable event.
 
-The bus feeds (a) the UI live feed via Server-Sent Events, (b) the persistent
-event log used for auditability and (c) the evolution engine, which watches
-collaboration quality to decide how agents should improve.
+The bus feeds the UI live feed via Server-Sent Events and the persistent event
+log used for auditability. Post-project reflection uses recorded project
+messages rather than inferring improvements from lifetime event counts.
 """
 
 from __future__ import annotations
@@ -101,8 +101,8 @@ def reset_bus() -> None:
 class IntentTracker:
     """Keeps a per-project tally of collaboration intents.
 
-    Used by the dashboard (health of the discussion) and the evolution engine
-    (did this agent actually collaborate or just monologue?).
+    Used by the dashboard to summarize collaboration activity; these lifetime
+    counters are not evidence for the post-project reflection engine.
     """
 
     def __init__(self) -> None:

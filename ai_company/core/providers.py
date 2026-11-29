@@ -1,0 +1,135 @@
+"""Provider presets and bounded, founder-initiated model discovery.
+
+Presets are conveniences, not endorsements or claims of compatibility. The
+server contacts only the *saved* model destination, using the same credential
+binding as chat. A provider's model list and prices are untrusted and can change.
+"""
+from __future__ import annotations
+
+import json
+import math
+import re
+from decimal import Decimal, InvalidOperation
+from typing import Any, Dict, List
+from urllib.parse import urlsplit
+
+import httpx
+
+# Keep the ambiguous TokenRouter services separate: their keys are NOT
+# interchangeable. Addresses remain editable in the founder console.
+PRESETS: List[Dict[str, str]] = [
+    {"id": "mock", "label": "Mock (آزمایشی)", "base_url": "", "model_hint": "company-mock-1"},
+    {"id": "ollama", "label": "Ollama (محلی)", "base_url": "http://127.0.0.1:11434/v1", "model_hint": "llama3.1:8b"},
+    {"id": "openai-compatible", "label": "سازگار با OpenAI (آدرس دلخواه)", "base_url": "", "model_hint": ""},
+    {"id": "openai", "label": "OpenAI", "base_url": "https://api.openai.com/v1", "model_hint": ""},
+    {"id": "anthropic", "label": "Anthropic", "base_url": "https://api.anthropic.com/v1", "model_hint": ""},
+    {"id": "openrouter", "label": "OpenRouter", "base_url": "https://openrouter.ai/api/v1", "model_hint": "openrouter/free"},
+    {"id": "gapgpt", "label": "GapGPT · gapgpt.app", "base_url": "https://api.gapgpt.app/v1", "model_hint": "gpt-4o"},
+    {"id": "kaya", "label": "Kaya · kayaai.ir", "base_url": "https://kayaai.ir/api/v1", "model_hint": "openai/gpt-4o"},
+    {"id": "tokenrouter-com", "label": "TokenRouter · tokenrouter.com", "base_url": "https://api.tokenrouter.com/v1", "model_hint": ""},
+    {"id": "tokenrouter-me", "label": "TokenRouter · tokenrouter.me", "base_url": "https://tokenrouter.me/v1", "model_hint": ""},
+    {"id": "tokenrouter-io", "label": "TokenRouter · tokenrouter.io", "base_url": "https://api.tokenrouter.io/v1", "model_hint": ""},
+    {"id": "token-router-org", "label": "Token Router · token-router.org", "base_url": "https://beta.token-router.org/v1", "model_hint": ""},
+    {"id": "groq", "label": "Groq", "base_url": "https://api.groq.com/openai/v1", "model_hint": ""},
+    {"id": "together", "label": "Together AI", "base_url": "https://api.together.xyz/v1", "model_hint": ""},
+    {"id": "deepseek", "label": "DeepSeek", "base_url": "https://api.deepseek.com/v1", "model_hint": ""},
+    {"id": "mistral", "label": "Mistral", "base_url": "https://api.mistral.ai/v1", "model_hint": ""},
+    {"id": "xai", "label": "xAI", "base_url": "https://api.x.ai/v1", "model_hint": ""},
+    {"id": "gemini-compatible", "label": "Gemini · سازگار با OpenAI", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai", "model_hint": ""},
+]
+_PRESETS = {p["id"]: p for p in PRESETS}
+
+
+def default_base_url(provider: str) -> str:
+    if provider.lower() == "local":
+        provider = "ollama"
+    elif provider.lower() == "claude":
+        provider = "anthropic"
+    return _PRESETS.get(provider.lower(), {}).get("base_url", "")
+
+
+def _openrouter_free(row: Dict[str, Any], provider: str, base_url: str) -> bool:
+    # Do not apply OpenRouter's pricing schema to arbitrary compatible servers.
+    # A dynamic router uses negative prices and is not a zero-price listing.
+    parsed = urlsplit(base_url)
+    if (provider != "openrouter" or parsed.scheme != "https" or parsed.netloc != "openrouter.ai"
+            or parsed.path.rstrip("/") != "/api/v1"):
+        return False
+    pricing = row.get("pricing")
+    if not isinstance(pricing, dict) or not {"prompt", "completion"}.issubset(pricing):
+        return False
+    try:
+        values = [Decimal(str(value)) for value in pricing.values()]
+        return bool(values) and all(value.is_finite() and value == 0 for value in values)
+    except (InvalidOperation, TypeError, ValueError):
+        return False
+
+
+class DiscoveryError(ValueError):
+    """Sanitized model-list error safe for the console."""
+
+
+async def discover_models(llm: Any, *, free_only: bool = False) -> Dict[str, Any]:
+    """Read /models from an already-built adapter; never follow redirects.
+
+    This is privileged server-side network access, not a generic URL fetch. A
+    provider might not implement the endpoint or might not grant this key
+    access to every listed model. Listings are not availability guarantees.
+    """
+    provider = str(getattr(llm, "provider", ""))
+    base_url = str(getattr(llm, "base_url", "")).rstrip("/")
+    if not base_url or provider in {"mock", "offline", "deterministic"}:
+        raise DiscoveryError("Model discovery is not available for the simulator")
+    key = str(getattr(llm, "api_key", "") or "")
+    headers = {"Accept": "application/json"}
+    if provider in {"anthropic", "claude"}:
+        headers.update({"x-api-key": key, "anthropic-version": "2023-06-01"})
+    elif key:
+        headers["Authorization"] = f"Bearer {key}"
+    body = bytearray()
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(20.0), follow_redirects=False) as client:
+            async with client.stream("GET", base_url + "/models", headers=headers) as response:
+                if response.status_code != 200:
+                    raise DiscoveryError(f"Model list returned HTTP {response.status_code}")
+                async for chunk in response.aiter_bytes():
+                    body.extend(chunk)
+                    if len(body) > 4_000_000:
+                        raise DiscoveryError("Model list is too large")
+    except DiscoveryError:
+        raise
+    except httpx.TimeoutException as exc:
+        raise DiscoveryError("Model list request timed out") from exc
+    except (httpx.HTTPError, ValueError) as exc:
+        raise DiscoveryError("Model list connection failed") from exc
+    try:
+        payload = json.loads(body)
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise DiscoveryError("Provider did not return a valid model list") from exc
+    rows = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(rows, list):
+        raise DiscoveryError("Provider did not return a compatible model list")
+    result: List[Dict[str, Any]] = []
+    seen: set[str] = set()
+    # Restrict what the untrusted provider can write into the UI or into a
+    # later model setting. Untrusted text is escaped again in the browser.
+    for row in rows[:5000]:
+        if not isinstance(row, dict):
+            continue
+        model_id = row.get("id")
+        if (not isinstance(model_id, str) or len(model_id) > 160
+                or not re.fullmatch(r"[A-Za-z0-9._:/+@-]+", model_id)
+                or model_id in seen or (key and key in model_id)):
+            continue
+        free = _openrouter_free(row, provider, base_url)
+        if free_only and not free:
+            continue
+        seen.add(model_id)
+        label = row.get("name") or row.get("display_name") or model_id
+        label = str(label).replace(key, "[redacted]") if key else str(label)
+        result.append({"id": model_id, "name": label[:200], "free_listed": free})
+    # Put listed-zero-price models first, so they are easy to find.
+    result.sort(key=lambda item: (not item["free_listed"], item["id"].lower()))
+    return {"provider": provider, "models": result[:500], "truncated": len(result) > 500 or len(rows) > 5000,
+            "has_more": bool(payload.get("has_more")) if isinstance(payload, dict) else False,
+            "note": "Model availability, pricing and terms can change. Zero listed prices are not a billing guarantee."}

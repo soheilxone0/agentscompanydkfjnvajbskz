@@ -9,6 +9,18 @@ The default `mock` provider produces deterministic simulated output for tests an
 | `openai` | Defaults to OpenAI's endpoint if no base URL is given |
 | `anthropic` / `claude` | Defaults to Anthropic's endpoint; key required |
 | `mock` | Deterministic offline simulator |
+| `gapgpt` | `https://api.gapgpt.app/v1`; editable, compatibility unverified with a real account |
+| `kaya` | `https://kayaai.ir/api/v1`; editable, provider examples differ and a real account was not tested |
+| `tokenrouter-com`, `tokenrouter-me`, `tokenrouter-io`, `token-router-org` | Different services and distinct credentials; editable URLs |
+| `openrouter`, `groq`, `together`, `deepseek`, `mistral`, `xai`, `gemini-compatible` | Named OpenAI-compatible presets; availability, JSON-mode support and terms vary |
+
+Presets are conveniences, not endorsements or guarantees. Confirm the exact service, URL and model with the provider before sending data or a key. GapGPT's [quickstart](https://gapgpt.app/platform-v2/docs/quickstart) uses the preset URL. Kaya's examples have varied. The TokenRouter domains refer to different operators; a key for one must not be sent to another. Any preset URL remains editable. Only `anthropic` uses the Anthropic Messages protocol; the other named remote presets use OpenAI-compatible chat completions. Not every model supports the JSON response format used by planning, reflection or tool proposals.
+
+## Discovering models and free listings
+
+With founder authentication enabled, save the shared or agent-specific settings first. `POST /api/model/discover` with `{}` or `{"agent_id":"researcher"}` requests `/models` on that **saved** destination using the same bound credential as chat. It does not follow redirects. `{"free_only":true}` filters to models for which the official `openrouter` endpoint reports zero in every supplied pricing field, including prompt and completion. Missing, malformed, negative (dynamic-router) or non-zero prices are not labelled free; other providers' unverified labels do not qualify. This is a snapshot of provider data, **not a promise of free use**: rate limits, billing, fees, terms, availability and data policies can change. Verify them with the provider. The filter may be empty, even for a provider that offers a free tier; enter a valid model manually in that case.
+
+Model listing is a privileged server-side network request to a founder-selected URL and can reach the server's private network; only configure trusted destinations. Some providers do not implement `/models`, return only the first page, or require permissions beyond chat. Errors are shown without response bodies. The agent and shared settings dialogs each allow choosing a returned model, but the selection must be saved. Discovery and tests consume provider requests outside an individual project's budget.
 
 ## Local OpenAI-compatible server
 
@@ -26,7 +38,7 @@ python -m ai_company.server
 
 The endpoint must support `/chat/completions`; the app requests JSON mode for structured turns, so check your server/model compatibility. Model weights are not bundled. Verify model provenance, licensing and hardware needs independently. In Docker, `127.0.0.1` is the company container, not the host or the user's browser. Provide a reachable private model URL.
 
-In **Models** in the founder console or via `PUT /api/model/shared`, set a company provider/model/URL, optional temperature, response-token limit and key; use `POST /api/model/test` to make a short real connection test. Each agent can inherit or override the provider, model, URL, temperature, token limit and key via `PATCH /api/agents/{id}/settings` or the agent settings dialog. Explicit agent temperature takes precedence over the shared value; when neither is set, agent creativity determines sampling temperature. Changing the creativity slider clears that agent's explicit temperature, but a configured shared temperature still takes precedence. The CEO planner honors the effective response-token limit (also capped at 1200). Authenticate every call with `X-Founder-Token`.
+In **Models** in the founder console or via `PUT /api/model/shared`, set a company provider/model/URL, optional temperature, response-token limit and key; use `POST /api/model/test` to make a short real connection test. Each agent can inherit or override the provider, model, URL, temperature, token limit and key via `PATCH /api/agents/{id}/settings` or the agent settings dialog. Explicit agent temperature takes precedence over the shared value; when neither is set, agent creativity determines sampling temperature. Changing the creativity slider clears that agent's explicit temperature, but a configured shared temperature still takes precedence. The CEO planner honors the effective response-token limit (also capped at 3,000 when a document authorizes new roles, and 1,200 otherwise). The default setting of 900 can be insufficient for a large structured plan; raising it within the model's limits can increase cost and does not guarantee valid JSON. Authenticate every call with `X-Founder-Token`.
 
 ```bash
 curl -fsS -X PATCH http://localhost:8088/api/agents/developer/settings \

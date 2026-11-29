@@ -76,7 +76,10 @@ def test_events_and_stream_endpoint_registered(client):
 def test_ui_is_served(client):
     page = client.get("/")
     assert page.status_code == 200
-    assert "AI Company" in page.text
+    assert "RAVINQA" in page.text and "OpenAgents" not in page.text
+    guide = client.get("/static/guide.html")
+    assert guide.status_code == 200
+    assert "GB10" in guide.text and "OpenAgents" not in guide.text
     assert client.get("/static/app.js").status_code == 200
     assert client.get("/static/styles.css").status_code == 200
 

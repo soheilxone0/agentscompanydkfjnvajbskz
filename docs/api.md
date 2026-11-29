@@ -8,7 +8,8 @@ Base URL `http://localhost:8088`; interactive OpenAPI documentation at `/docs`. 
 |---|---|---|
 | GET | `/api/health`, `/api/config`, `/api/dashboard`, `/api/company`, `/api/organization` | Status and organization |
 | PATCH | `/api/company` | Company name, mission, default model, policy |
-| POST | `/api/company/propose` | Ask CEO model for a draft organization/workflow; does not hire |
+| POST | `/api/ceo/document` | One multipart document; authorizes bounded virtual-role creation and starts a project |
+| POST | `/api/company/propose` | Advanced: ask CEO model for a draft organization/workflow; does not create roles |
 | POST | `/api/company/apply-proposal` | Founder explicitly applies selected roles |
 | GET/POST | `/api/agents` | List/create profiles |
 | GET/PATCH/DELETE | `/api/agents/{id}` | Inspect/update/retire an agent |
@@ -36,6 +37,12 @@ Base URL `http://localhost:8088`; interactive OpenAPI documentation at `/docs`. 
 |---|---|---|
 | GET/PUT | `/api/model/shared` | Shared model and encrypted key |
 | POST | `/api/model/test` | Real connection check; `simulated` marks mock |
+| GET/POST | `/api/model/presets`, `/api/model/discover` | Presets and bounded `/models` lookup for the saved shared/agent destination; auth required |
+| POST | `/api/tools/github/search`, `/api/tools/github/inspect` | Founder-initiated public repository search and selected-agent README assessment; no install or execution |
+| GET/PUT | `/api/native-apps`, `/api/native-apps/{app_id}` | List and founder-register a trusted executable with explicit per-agent grants |
+| POST | `/api/native-apps/blender/install`, `/api/native-apps/blender/prepare` | Explicitly confirmed pinned Blender install, or agent's bounded scene proposal |
+| GET/POST | `/api/native-apps/jobs`, `/api/native-apps/jobs/{id}`, `/api/native-apps/jobs/{id}/run` | Native job history and explicit one-time execution confirmation |
+| GET | `/api/native-apps/jobs/{id}/files/{filename}` | Authenticated download of allowlisted finished Blender outputs |
 | GET | `/api/usage/agents` | Per-agent tokens and known-cost subtotal |
 | GET/POST | `/api/knowledge`, `/api/knowledge/text`, `/upload`, `/search`, `/import`, `/seed` | Ingest and retrieve; see [knowledge](knowledge.md) |
 | DELETE | `/api/knowledge/{id}` | Delete a knowledge record |
@@ -45,17 +52,26 @@ Base URL `http://localhost:8088`; interactive OpenAPI documentation at `/docs`. 
 | POST | `/api/projects/{id}/workspace/sync` | Mirror a local project, not a preview-agent run |
 | POST | `/api/admin/backup` | WAL-safe SQLite snapshot; not a full system backup |
 
-## Example
+Native installation, registration and execution require founder authentication and `COMPANY_NATIVE_APPS_ENABLED=true`. An agent may propose a small scene only when explicitly granted Blender access and already a member of the chosen project; a separate `{"confirmed":true}` request runs it. Unity registration is not Unity project execution. Native applications are host processes, not a sandbox. The installer and real Blender/Windows/GB10 operation have not been proven here. See [native applications](native-apps.md). Model discovery and GitHub research also require founder authentication and may send data outside the server; they are not part of the project execution budget. Free pricing is provider-reported, not guaranteed.
+
+## One-document example
 
 ```bash
-curl -fsS -X POST http://localhost:8088/api/projects \
-  -H "X-Founder-Token: $COMPANY_FOUNDER_TOKEN" -H 'Content-Type: application/json' \
-  -d '{"goal":"Design a small online service","execution_mode":"workspace_agents_preview","run":true}'
-# Copy the returned project_id locally; then:
-curl -fsS http://localhost:8088/api/projects/PROJECT_ID/messages \
+curl -fsS -X POST http://localhost:8088/api/ceo/document \
+  -H "X-Founder-Token: $COMPANY_FOUNDER_TOKEN" -F 'file=@brief.pdf'
+# Copy project.project_id from the response; the work is running in the background.
+curl -fsS http://localhost:8088/api/projects/PROJECT_ID/report \
   -H "X-Founder-Token: $COMPANY_FOUNDER_TOKEN"
 curl -N http://localhost:8088/api/stream -H "X-Founder-Token: $COMPANY_FOUNDER_TOKEN"
 ```
+
+The multipart `execution_mode` defaults to `auto`: it selects `workspace_agents_preview` when that mode is enabled, otherwise `local`. A configured but invalid Workspace fails with HTTP 409 instead of silently downgrading. Clients can explicitly send `execution_mode=local` or `workspace_agents_preview`. The response includes `project`, `document`, `run` and the chosen `execution_mode`. If scheduling fails after the atomic intake was stored, the returned `run.status` is `failed` and identifies the saved project; inspect it instead of blindly submitting the document again. Every submission otherwise creates a new project.
+
+The founder submission grants authority to create selected virtual roles without a fixed staffing cap. Configured model output/context size, project budgets and host resources still apply; malformed or known-truncated plans fail rather than silently omitting roles. The CEO must return valid structured output; a malformed or known-truncated plan fails rather than fabricating a team. Exact normalized role titles are reused, but paused/retired matches are blocked. The role creation, its project metadata and a durable staffing event are one SQLite transaction; generated YAML, model calls and Workspace exports are not. `metadata.ceo_staffing` records selected proposals, mappings, blocked roles, provider/model and `simulated`. Generated role descriptions and source text are not a prompt-injection security boundary.
+
+Allowed extensions are TXT, Markdown, PDF, DOCX, CSV, JSON, YAML, RST and HTML; plain text must be UTF-8. The upload byte cap is `COMPANY_MAX_UPLOAD_BYTES` (default 20 MiB, max 50 MiB); `COMPANY_MAX_DOCUMENT_CHARS` defaults to 20 million extracted characters. For text above 12,000 characters, a labelled beginning/end excerpt is sent to CEO planning; the full extract remains indexed for retrieval or optional batch study. PDF/DOCX text extraction can omit images, scanned content and complex layouts. The raw file is not retained; extracted text is saved as project-scoped knowledge and a `founder_document` artifact, and is shared with the configured models, project participants and, in preview mode, the private Workspace. Generated role titles and missions persist in the global roster and may repeat document details in later project prompts; review them. The same database transaction saves the project, extracted knowledge/chunks and artifact after embeddings are prepared. External embedding providers receive the text before that transaction.
+
+The report includes per-agent `reflection_attempts` and `evolution` records; `metadata.reflection` lists attempted/updated/skipped participants. `POST /api/agents/{id}/rollback/{evolution_id}` returns 404 for a different agent and 409 for out-of-order, mismatched or legacy records. Rollback restores only the exact prior working-practice list, not external effects. See [self-improvement](self-improvement.md).
 
 Cancelled projects cannot be restarted, messaged, or have pending approvals decided; create a new project instead. Cancellation does not guarantee that a remote model or other already-started side effect has stopped. See [operations](operations.md#cancellation).
 
@@ -66,3 +82,11 @@ Model messages may include `metadata.output_truncated` (`true`, `false`, or `nul
 Workspace projects record `revision_exact_text_changed` when there is a second version: a textual difference does not establish a meaningful revision, and identical versions are explicitly flagged.
 
 Project usage aggregates all **recorded** attempts; `records` is limited to the latest 200 and `records_truncated` marks pagination. `unknown_cost_calls` and `incomplete_calls` are warnings, not zero-cost claims: interruptions and old records can have unknown billable usage, and unrecorded calls cannot be ruled out. See [models](models.md). API errors use `{"detail":"…"}`. A quality gate passing or a `completed` status is not proof that the full real-agent acceptance scenario occurred.
+
+## Local departmental workflow and document study
+
+- `POST /api/ceo/document` accepts `workflow_mode=departmental` and `execution_mode=local` (the UI defaults to both); departmental mode is not the separate experimental Workspace runtime. `GET /api/projects/{id}/report` includes stages, reviews and project-specific reporting lines; `GET /api/projects/{id}/rooms` lists rooms. `POST /api/projects/{id}/rooms/{room_id}/messages` posts founder messages. Each distinct, valid mentioned member can respond with a separate model call; unknown/non-member mentions are rejected. Local follow-ups have a separate budget bounded by the server turn limit, 120 seconds and 20,000 tokens (or lower server limits); skipped or unavailable members are recorded in the room. With no mention, the unit manager or CEO is addressed. Workspace messages instead use the active run's shared discussion budget and only work while discussion is open; acceptance does not guarantee remote delivery or a reply.
+- `GET /api/agents/{id}/consultation` lists the agent's isolated founder discussion; `POST /api/consult` makes an authenticated bounded consultation. Private document scopes constrain retrieval, not disclosure in shared output.
+- `POST /api/document-studies` accepts `{"doc_id":"...","agent_id":"...","project_id":"..."}` (`project_id` optional for non-project scopes). `POST /api/document-studies/{id}/advance` accepts `max_calls`; `POST /api/document-studies/{id}/cancel` stops a running study and the operator must explicitly resume paused/interrupted work. `GET /api/document-studies/{id}` returns cursor, page gaps and persisted batch results; `GET /api/agents/{id}/document-studies` lists summaries. Calls require founder access. Concurrency, per-advance budgets and the SQLite index-generation token are checked (the token is not a cryptographic fingerprint); completed chunks mean model input sent, not proof of understanding or OCR.
+
+The native install endpoint also requires a CEO-model approval of the pinned Blender manifest plus founder confirmation; this is not an independent security review and is not a general download policy. See [native apps](native-apps.md).

@@ -3,5 +3,7 @@ pytest>=8.0
 pytest-asyncio>=0.23
 # Offline wheel asset regression in tests/test_distribution.py.
 setuptools>=77
+# Reproduce the in-product guide from its Markdown source.
+Markdown==3.10.2
 openagents[sdk]==0.9.3.post20
 mcp>=1.15,<2

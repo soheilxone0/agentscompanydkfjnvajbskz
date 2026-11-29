@@ -1,67 +1,27 @@
-# Self-improvement: a seed definition the agent upgrades over time
+# Bounded agent reflection and rollback
 
-The brief asked for agents that start from an initial definition and **improve themselves over
-time**. That is `ai_company/org/evolution.py`.
+The CEO and specialists can revise a small set of working practices after participating in projects. This is **not** model fine-tuning, autonomous code/tool rewriting, proof of better results, or a continuously running training service. A model can select an irrelevant practice or misread its evidence; the founder must review important work.
 
-## 1. When it runs
+## When it runs
 
-The local collaboration engine can run a reflection after a project closes, when
-`COMPANY_EVOLUTION=true` and budget remains. Eligible participants reflect on the project, and
-agents with fewer than `COMPANY_EVOLUTION_MIN_MESSAGES` messages (default 2) are skipped. Failures
-and exhausted budgets can prevent reflection. The experimental Workspace-agent runtime does not
-currently run this local evolution cycle.
+After the normal project finalization path, both the local engine and the experimental OpenAgents Workspace-agent runtime attempt reflection for active participants (including the CEO) who have at least `COMPANY_EVOLUTION_MIN_MESSAGES` actual agent messages **in that project** (default 1). The Workspace runtime sends the reflection request to the participant through its signed private-thread events; the SDK worker makes its model call and posts a reply. The local engine calls the participant's model directly.
 
-## 2. What it looks at (evidence, not vibes)
+Reflection shares the project's remaining turn, token and time budget; Workspace reserves some turns after allowing for kickoff and five finalization calls. Up to `COMPANY_EVOLUTION_MAX_ATTEMPTS` calls per project are attempted (default 12; configurable without a fixed role cap), each with `COMPANY_EVOLUTION_TIMEOUT` seconds at most (default 30). Input sizes are conservatively estimated, while provider token accounting and remote cancellation are not exact. A participant with no project messages, a paused/retired participant, a run that fails before finalization, insufficient budget, a model failure or a timeout will not necessarily update. The least recently attempted participants are considered first. There is no idle background learning and no guarantee that every participant is updated on every project.
 
-| Signal | Source |
-|---|---|
-| turns, critiques given/received, revisions, approvals, knowledge hits | `AgentMetrics` |
-| intent mix (propose / critique / support / question / warn / refine / synthesize) | `IntentTracker` |
-| contested decisions it took a stance on | `Decision.stances` + `conflict` |
-| the actual messages it wrote | room transcript |
-| whether it revised after being criticised | revision counter |
+## What changes
 
-From these, `score_agent()` computes a heuristic 0–10 activity score
-(rewards critique, revision, evidence use, questions, warnings, participation in contested
-decisions; penalises monologue). These counts do not establish truth or actual improvement.
+The model sees up to six of its own recorded project messages, labelled as untrusted evidence, and a catalogue of predefined practices in `ai_company/strategies.py`. It can propose at most two additions/removals and must cite an exact message ID in that set. The runtime validates the IDs, actions and evidence references and limits the active list to four. An impossible operation, such as removing an inactive practice, invalidates the whole proposal rather than partially applying it. A citation is a **structural link**, not proof that the practice is relevant or that the claimed problem actually occurred. Free-form model rationales are stored in the audit record, not promoted into future prompts. The selected catalogue text is inserted as an optional working practice on subsequent model calls.
 
-## 3. What it changes (bounded)
+Generated `prompt_patch`, arbitrary lessons, skill changes, model settings, permissions and tools are not automatically applied. Role descriptions produced by the CEO are still model-generated text and may be wrong or contain prompt injection; the catalogue and founder instructions are not a security boundary. Actual external operations need their own access controls.
 
-1. **Lessons** — 1–3 specific, durable sentences, deduplicated, capped at
-   `COMPANY_MAX_NOTES` (default 24). Injected into the system prompt (last 12 shown).
-2. **Skills** — the named skill level +1 (max 10), with rationale.
-3. **Prompt patch** — one sentence appended to the agent's *own* instruction under
-   `Learned refinements:` (max 6 lines). The seed instruction and the safety rules are never
-   rewritten; patches mentioning founder-approval bypasses are rejected.
-4. **Version bump** — `version += 1`, and the agent is written to the configured agent YAML
-   directory where possible. Review generated content before sharing or committing it.
-5. **Record** — an `EvolutionRecord` stores from/to version, reason, lessons, skill
-   changes, prompt patch, metrics before/after, project id and status. SQLite is mutable; this
-   record is not a tamper-proof audit log.
+For profiles created by the older reflection implementation, `learned_notes` remain stored for review but no longer enter prompts. Text appended to `instruction` after the old `\n\nLearned refinements:` marker is retained in storage but omitted from the prompt. A founder can review and manually edit legacy content. This migration intentionally changes how legacy prompts behave.
 
-## 4. Rollback
+## Audit and rollback
 
-```bash
-GET  /api/agents/{id}/evolution              # full history
-GET  /api/evolution                          # all records
-POST /api/agents/{id}/rollback/{evolution_id}  # reverse that change
-```
+- `/api/projects/{id}/report` includes `metadata.reflection`, per-project `reflection_attempts`, and applied `evolution` records. The metadata lists skipped participants and reasons.
+- `GET /api/agents/{id}/evolution` and `GET /api/evolution` expose attempts and changes. Attempts can be `running`, `applied`, `no_change`, `invalid`, `error`, `cancelled`, or `conflict`. A `running` attempt left by a crash is not automatically replayed. The SQLite audit is mutable, not tamper-proof.
+- Each new applied record snapshots the complete **working-practice list** before and after, plus evidence IDs, provider, model and whether the call was simulated. The profile update and audit record are committed in the same SQLite transaction. The database is authoritative: event publication and YAML mirroring occur afterward on a best-effort basis and can fail or become stale. A crash or cancellation can also leave a project summary incomplete; inspect the durable attempt and evolution records. Model text and audit data may contain sensitive information; review before sharing exports.
+- The founder can inspect and undo the latest still-applied change in the agent settings dialog, or `POST /api/agents/{id}/rollback/{evolution_id}`. The ID must belong to that agent. Rollback restores the exact earlier practice list while preserving unrelated founder edits, metrics, model configuration, skills and instructions. It increments the version and marks the record rolled back. Newer applied changes must be undone first; a mismatched current snapshot returns HTTP 409 rather than overwriting intervening changes.
+- Old records have no reliable before/after snapshots; their rollback returns 409. Review them manually or restore a tested backup. Rollback cannot undo external actions, prior messages or model outputs, and does not prove a previous version is better.
 
-Rollback removes the lessons and patch introduced by that record, decrements the touched skill,
-bumps the version again and marks the record `rolled_back`. Nothing is silently forgotten.
-
-## 5. Disable it
-
-```bash
-export COMPANY_EVOLUTION=false
-```
-
-## 6. What it cannot do (honest)
-
-- It does not fine-tune weights or autonomously change the model. The *agent definition* changes
-  (instructions, lessons, skills); model choice remains founder-configured.
-- It does not edit code or its own tools. Tool use is bounded by the definition and the engine.
-- Bad lessons are possible. Changes are versioned and available through the evolution API;
-  the agent settings dialog shows a change count, not a full history/rollback UI.
-- With `COMPANY_LLM_PROVIDER=mock` the reflections come from the deterministic engine (useful for
-  tests); with a real model the lessons reflect the actual transcript.
+Set `COMPANY_EVOLUTION=false` to disable future attempts. `COMPANY_EVOLUTION_MAX_ATTEMPTS=0` also prevents attempts. The deterministic default `mock` produces explicitly simulated selections, not real self-assessment. Real provider results and the full acceptance scenario still require independent evaluation.

@@ -8,6 +8,7 @@ Approvals, Evolution, plus an SSE live feed and the OpenAgents bridge status.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import hmac
 import json
 import logging
@@ -31,6 +32,10 @@ from ..runtime.workspace_bridge import WorkspaceBridge, WorkspaceBridgeError
 
 logger = logging.getLogger(__name__)
 UI_DIR = Path(__file__).resolve().parent.parent / "ui"
+# Large documents are indexed fully, but only an explicitly labelled excerpt
+# can be placed in the initial project goal/model context.
+CEO_DOCUMENT_CONTEXT_CHARS = 12_000
+CEO_DOCUMENT_EXTENSIONS = {".txt", ".md", ".markdown", ".pdf", ".docx", ".csv", ".json", ".yaml", ".yml", ".rst", ".html"}
 
 
 class UploadLimitError(ValueError):
@@ -44,6 +49,7 @@ class ProjectCreate(BaseModel):
     team: List[str] = Field(default_factory=list)
     goals: List[Dict[str, Any] | str] = Field(default_factory=list)
     execution_mode: Literal["local", "workspace_agents_preview"] = "local"
+    workflow_mode: Literal["flat", "departmental"] = "flat"
     run: bool = True
 
 
@@ -118,8 +124,8 @@ class CompanyPatch(BaseModel):
 def create_app() -> FastAPI:
     settings = get_settings()
     app = FastAPI(
-        title="AI Company OS",
-        description="AI company control plane with a CEO, 12 specialists and scoped knowledge. "
+        title="Ravinqa",
+        description="AI company control plane with a CEO, extensible specialists and scoped knowledge. "
                     "OpenAgents Workspace agents are experimental; model behavior requires independent review.",
         version="1.0.0",
     )
@@ -460,19 +466,32 @@ def create_app() -> FastAPI:
             "agent_id": agent_id,
             "version": agent.version,
             "learned_notes": agent.learned_notes,
+            "learning_strategies": agent.learning_strategies,
             "skills": [s.model_dump() for s in agent.skills],
             "metrics": agent.metrics.model_dump(),
             "history": [h.model_dump() for h in service.evolution.history(agent_id)],
+            "attempts": service.db.list_evolution_attempts(agent_id=agent_id),
         }
 
     @app.post("/api/agents/{agent_id}/rollback/{evolution_id}", tags=["agents", "evolution"])
     async def rollback(agent_id: str, evolution_id: str,
                        x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
         service.auth.require_founder_or_session(x_founder_token)
+        from ..org.evolution import EvolutionConflict, EvolutionNotFound
         try:
-            agent = service.evolution.rollback(evolution_id)
-        except ValueError as exc:
+            agent = service.evolution.rollback(evolution_id, agent_id=agent_id)
+        except EvolutionNotFound as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except EvolutionConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        # Rollback has committed already; events are best-effort and must not
+        # make the API report failure after the durable state has changed.
+        try:
+            await get_bus().publish("agent.evolution_rolled_back", agent_id=agent_id,
+                                    message="Founder rolled back an agent's latest practice update",
+                                    payload={"evolution_id": evolution_id, "version": agent.version})
+        except Exception as exc:
+            logger.warning("Could not publish evolution rollback event for %s (%s)", agent_id, type(exc).__name__)
         return {"agent": agent.model_dump()}
 
     @app.post("/api/agents/reset-roster", tags=["agents"])
@@ -486,6 +505,108 @@ def create_app() -> FastAPI:
     async def list_projects() -> Dict[str, Any]:
         return {"projects": [p.model_dump() for p in service.list_projects()]}
 
+    @app.post("/api/ceo/document", tags=["setup", "projects"])
+    async def send_document_to_ceo(file: UploadFile = File(...), execution_mode: str = Form(default="auto"),
+                                   workflow_mode: str = Form(default="flat"),
+                                   x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+        """One authenticated submission authorizes virtual staffing and starts work."""
+        service.auth.require_founder_or_session(x_founder_token)
+        from ..core.knowledge import KnowledgeError, _extract_text, _extract_pdf_pages
+        from ..models import Artifact, ProjectStatus
+        from ..runtime.workspace_agents import MODE, configuration_error
+
+        if execution_mode not in {"auto", "local", MODE}:
+            raise HTTPException(status_code=400, detail="Unsupported execution mode")
+        if workflow_mode not in {"flat", "departmental"}:
+            raise HTTPException(status_code=400, detail="Unsupported workflow mode")
+        mode = (MODE if settings.workspace_agents_enabled else "local") if execution_mode == "auto" else execution_mode
+        if workflow_mode == "departmental" and mode != "local":
+            raise HTTPException(status_code=409, detail="Departmental workflows require execution_mode=local")
+        if mode == MODE:
+            error = configuration_error(settings, service.db)
+            if error:
+                # Do not silently downgrade an opted-in but broken Workspace.
+                raise HTTPException(status_code=409, detail=error)
+        safe_name = Path((file.filename or "document.txt").replace("\\", "/")).name[:180] or "document.txt"
+        if "\x00" in safe_name or Path(safe_name).suffix.lower() not in CEO_DOCUMENT_EXTENSIONS:
+            raise HTTPException(status_code=400, detail="Use a TXT, Markdown, PDF, DOCX or supported text document")
+        try:
+            raw = await file.read(settings.max_upload_bytes + 1)
+        finally:
+            await file.close()
+        if len(raw) > settings.max_upload_bytes:
+            raise HTTPException(status_code=413, detail="Upload exceeds the configured size limit")
+        pages = None
+        try:
+            if Path(safe_name).suffix.lower() in CEO_DOCUMENT_EXTENSIONS - {".pdf", ".docx"}:
+                # A declared text file with invalid UTF-8 is rejected rather
+                # than silently replacing potentially important characters.
+                text = raw.decode("utf-8-sig").strip()
+                if "\x00" in text:
+                    raise KnowledgeError("Text document contains binary data")
+            elif Path(safe_name).suffix.lower() == ".pdf":
+                pages = await asyncio.to_thread(_extract_pdf_pages, raw, settings.max_document_chars)
+                text = "\n".join(pages).strip()
+            else:
+                text = (await asyncio.to_thread(_extract_text, Path(safe_name), raw, settings.max_document_chars)).strip()
+        except UnicodeDecodeError as exc:
+            raise HTTPException(status_code=400, detail="Text documents must be UTF-8") from exc
+        except KnowledgeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            logger.warning("CEO document extraction failed (%s)", type(exc).__name__)
+            raise HTTPException(status_code=400, detail="Could not extract the document") from None
+        if len(text) < 10:
+            raise HTTPException(status_code=400, detail="The document needs at least 10 extractable characters; scanned images need OCR first")
+        if len(text) > settings.max_document_chars:
+            raise HTTPException(status_code=413, detail="Extracted document exceeds the configured character limit")
+
+        title = Path(safe_name).stem[:120] or "Founder document"
+        long_document = len(text) > CEO_DOCUMENT_CONTEXT_CHARS
+        goal = text if not long_document else (
+            f"Founder document: {title}. The complete extracted text is indexed in project knowledge; "
+            "the following is only an excerpt, not a complete reading. Retrieve evidence before making claims.\n\n"
+            f"BEGINNING:\n{text[:8000]}\n\n[... middle omitted from initial context ...]\n\nEND:\n{text[-2000:]}"
+        )
+        project = service.create_project(goal=goal, name=title, execution_mode=mode, workflow_mode=workflow_mode, persist=False)
+        project.brief = ("Full extracted text indexed as project knowledge; initial goal is a labelled excerpt."
+                         if long_document else "Founder document; full extracted text is the project goal and project-scoped knowledge.")
+        try:
+            doc, chunks = await asyncio.to_thread(
+                service.knowledge.prepare_document, title=title, text=text, scope=f"project:{project.project_id}",
+                source="founder_document", kind=Path(safe_name).suffix.lstrip(".").lower(), tags=["ceo-intake"], pages=pages)
+            artifact = Artifact(project_id=project.project_id, key="founder_document", title=f"Founder document · {title}",
+                                content=text, author="founder")
+            project.metadata["ceo_intake"] = {
+                "document_id": doc.doc_id, "artifact_id": artifact.artifact_id, "filename": safe_name,
+                "characters": len(text), "upload_sha256": hashlib.sha256(raw).hexdigest(),
+                "pages": doc.pages, "pages_without_text": doc.pages_without_text,
+                "initial_context_excerpt": long_document,
+                "model_read_all_pages": False,  # indexing is not an exhaustive model reading
+                "autonomous_roles_authorized": True, "original_file_retained": False,
+            }
+            service.db.create_document_project(project, doc, chunks, artifact)
+        except KnowledgeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            logger.warning("CEO document preparation failed (%s)", type(exc).__name__)
+            raise HTTPException(status_code=502, detail="Could not prepare the document; no project was created") from None
+        await get_bus().publish("project.created", project_id=project.project_id,
+                                message="Founder sent one document to the CEO",
+                                payload={"document_id": doc.doc_id, "execution_mode": mode,
+                                         "virtual_role_creation_authorized": True})
+        try:
+            handle = service.start_project(project.project_id)
+            run = handle.model_dump()
+        except Exception as exc:
+            logger.warning("CEO document project could not start (%s)", type(exc).__name__)
+            project.status = ProjectStatus.FAILED
+            project.stop_reason = "The document was saved, but the project could not be started"
+            service.db.save_project(project)
+            run = {"project_id": project.project_id, "status": "failed", "error": project.stop_reason}
+        return {"project": project.model_dump(), "document": doc.model_dump(), "run": run,
+                "execution_mode": mode}
+
     @app.post("/api/projects", tags=["projects"])
     async def create_project(payload: ProjectCreate,
                              x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
@@ -498,7 +619,7 @@ def create_app() -> FastAPI:
         try:
             project = service.create_project(goal=payload.goal, name=payload.name,
                 constraints=payload.constraints, team=payload.team, goals=payload.goals,
-                execution_mode=payload.execution_mode)
+                execution_mode=payload.execution_mode, workflow_mode=payload.workflow_mode)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         await get_bus().publish("project.created", project_id=project.project_id,
@@ -560,6 +681,34 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         await get_bus().publish("project.cancelled", project_id=project_id, message="Project cancelled by founder")
         return {"project": project.model_dump()}
+
+    @app.get("/api/projects/{project_id}/rooms", tags=["projects", "workspace"])
+    async def project_rooms(project_id: str) -> Dict[str, Any]:
+        try:
+            service.get_project(project_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {"rooms": service.db.list_rooms(project_id)}
+
+    @app.get("/api/projects/{project_id}/rooms/{room_id}/messages", tags=["projects", "workspace"])
+    async def room_messages(project_id: str, room_id: str,
+                            limit: int = Query(default=300, ge=1, le=1000)) -> Dict[str, Any]:
+        room = service.db.get_room(room_id)
+        if not room or room.get("project_id") != project_id:
+            raise HTTPException(status_code=404, detail="Room not found in this project")
+        return {"messages": [m.model_dump() for m in service.engine.room_transcript(room_id, limit=limit)]}
+
+    @app.post("/api/projects/{project_id}/rooms/{room_id}/messages", tags=["projects", "workspace"])
+    async def post_room_message(project_id: str, room_id: str, payload: MessageIn,
+                                x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+        service.auth.require_founder_or_session(x_founder_token)
+        try:
+            message = await service.founder_room_message(project_id, room_id, payload.text, payload.mentions)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Room or project not found") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return {"message": message.model_dump()}
 
     @app.get("/api/projects/{project_id}/messages", tags=["projects", "workspace"])
     async def project_messages(project_id: str, limit: int = Query(default=300, le=1000)) -> Dict[str, Any]:
@@ -784,7 +933,8 @@ def create_app() -> FastAPI:
     @app.get("/api/evolution", tags=["evolution"])
     async def evolution(agent_id: Optional[str] = None) -> Dict[str, Any]:
         records = service.evolution.history(agent_id)
-        return {"records": [r.model_dump() for r in records], "count": len(records)}
+        return {"records": [r.model_dump() for r in records], "count": len(records),
+                "attempts": service.db.list_evolution_attempts(agent_id=agent_id)}
 
     # ---------------------------------------------------------------- events
     @app.get("/api/events", tags=["events"])
@@ -911,6 +1061,16 @@ def create_app() -> FastAPI:
                                 message=summary[:300])
         return {"ok": True}
 
+    @app.get("/api/agents/{agent_id}/consultation", tags=["agents", "workspace"])
+    async def consultation_history(agent_id: str, limit: int = Query(default=300, ge=1, le=1000)) -> Dict[str, Any]:
+        try:
+            service.directory.get(agent_id)
+        except DirectoryError as exc:
+            raise HTTPException(status_code=404, detail="Agent not found") from exc
+        name = f"Consultation · {agent_id}"
+        room = next((r for r in service.db.list_rooms() if r.get("kind") == "dm" and r.get("name") == name), None)
+        return {"room": room, "messages": service.db.list_messages(room["room_id"], limit=limit) if room else []}
+
     @app.post("/api/consult", tags=["workspace"])
     async def consult(payload: AskIn, x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
         """Ask any agent a question outside a project (ad-hoc consultation room)."""
@@ -919,6 +1079,8 @@ def create_app() -> FastAPI:
             message = await service.consult(payload.agent_id, payload.question)
         except (DirectoryError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except ProjectExecutionError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
         return {"message": message.model_dump()}
 
     @app.get("/api/openagents/bundle", tags=["openagents"])
@@ -942,7 +1104,32 @@ def create_app() -> FastAPI:
         return JSONResponse(status_code=502, content={"detail": str(exc)})
 
     from .controls import control_router
+    from .tool_discovery import discovery_router
+    from .native_apps import native_router
+    from .document_study import study_router
+    from ..core.native_apps import NativeManager
+    from ..core.document_study import DocumentStudy
+    native_manager = NativeManager(service, settings)
+    study_manager = DocumentStudy(service, settings)
+    app.state.study_manager = study_manager
+    app.state.native_manager = native_manager
     app.router.routes.extend(control_router(service, settings).routes)
+    app.router.routes.extend(discovery_router(service, settings).routes)
+    app.router.routes.extend(native_router(native_manager).routes)
+    app.router.routes.extend(study_router(study_manager).routes)
+
+    @app.on_event("startup")
+    async def recover_native_jobs():
+        native_manager.recover_interrupted()
+        study_manager.recover_interrupted()
+
+    @app.on_event("shutdown")
+    async def stop_native_jobs():
+        tasks = list(native_manager.tasks.values()) + list(study_manager.tasks.values())
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     # --------------------------------------------------------------------- UI
     if UI_DIR.exists():
@@ -953,7 +1140,7 @@ def create_app() -> FastAPI:
             index_file = UI_DIR / "index.html"
             if index_file.exists():
                 return FileResponse(str(index_file))
-            return HTMLResponse("<h1>AI Company OS</h1><p>UI not found.</p>")
+            return HTMLResponse("<h1>Ravinqa</h1><p>UI not found.</p>")
 
         @app.get("/ui/{path:path}", response_class=HTMLResponse, include_in_schema=False)
         async def ui_files(path: str) -> Any:

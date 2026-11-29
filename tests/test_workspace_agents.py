@@ -482,7 +482,8 @@ async def test_cancel_during_model_call_discards_the_reply(company, monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_planning_rejects_insufficient_prompt_budget_before_model_call(company, monkeypatch):
+@pytest.mark.parametrize("with_checkpoint", [False, True])
+async def test_planning_rejects_insufficient_prompt_budget_before_model_call(company, monkeypatch, with_checkpoint):
     import ai_company.core.collaboration as module
     called = False
     async def forbidden(*args, **kwargs):
@@ -494,7 +495,8 @@ async def test_planning_rejects_insufficient_prompt_budget_before_model_call(com
     project = service.create_project(goal="A project")
     budget = module.BudgetState(max_tokens=100)
     with pytest.raises(module.GuardrailError, match="insufficient"):
-        await service.engine.plan_project(project, project.goal, budget, checkpoint=lambda: None)
+        await service.engine.plan_project(project, project.goal, budget,
+                                          checkpoint=(lambda: None) if with_checkpoint else None)
     assert not called and budget.turns == 0
 
 
@@ -523,3 +525,235 @@ async def test_cancelled_run_does_not_save_or_export_an_artifact(company, monkey
     with pytest.raises(WorkspaceAgentsError, match='cancelled'):
         await run._save_artifact(response, 1)
     assert not company['service'].db.list_artifacts(run.project.project_id)
+
+
+def test_one_document_creates_workers_and_reflects_through_workspace_events(client, company, monkeypatch):
+    """SDK/ONM doubles: verifies plumbing, not genuine Workspace/model acceptance."""
+    import time
+    pytest.importorskip("openagents.client.workspace_client")
+    import openagents.client.workspace_client as sdk_module
+    import ai_company.runtime.workspace_agents as module
+    settings = configure(company)
+    settings.max_turns, settings.max_seconds, settings.evolution_timeout = 48, 20, 3
+    world, sdk = FakeOnm(), None
+    sdk = FakeSdk(world)
+    monkeypatch.setattr(sdk_module, "WorkspaceClient", lambda endpoint: sdk)
+    monkeypatch.setattr(WorkspaceBridge, "_client", lambda self: httpx.AsyncClient(
+        transport=httpx.MockTransport(world.handler), base_url="http://workspace.test"))
+    monkeypatch.setattr(module, "POLL_INTERVAL", 0.01)
+    monkeypatch.setattr(module, "QUIET_SECONDS", 0.08)
+    response = client.post("/api/ceo/document", headers={"X-Founder-Token": settings.founder_token},
+        files={"file": ("founder.txt", b"Design an accessible evidence-led research company.", "text/plain")})
+    assert response.status_code == 200, response.text
+    assert response.json()["execution_mode"] == MODE
+    project_id = response.json()["project"]["project_id"]
+    report = None
+    for _ in range(400):
+        report = client.get(f"/api/projects/{project_id}", headers={"X-Founder-Token": settings.founder_token}).json()
+        if not company["service"].is_running(project_id) and report["project"]["status"] not in {"draft", "planning", "running"}:
+            report = client.get(f"/api/projects/{project_id}", headers={"X-Founder-Token": settings.founder_token}).json()
+            break
+        time.sleep(0.025)
+    else:
+        raise AssertionError("Workspace project did not finish")
+    project = report["project"]
+    assert project["metadata"]["execution_mode"] == MODE
+    assert project["metadata"]["workspace_runtime"]["acceptance_verified"] is False
+    created = project["metadata"]["ceo_staffing"]["created"]
+    assert len(created) == 1 and created[0] in project["team"]
+    assert len(sdk.joined) == len(project["team"]) + 1 and len(sdk.left) == len(sdk.joined)
+    assert any(project["metadata"]["ceo_intake"]["artifact_id"] in f["filename"] for f in world.files)
+    assert all(f["effective_visibility"] == "private" for f in world.files)
+    reflections = [e for e in world.events if (e.get("metadata", {}).get("company_runtime") or {}).get("phase") == "reflection"]
+    assert reflections and any(e["source"] == "openagents:company-" + project["metadata"]["workspace_runtime"]["run_id"][:8] + "-coordinator" for e in reflections)
+    assert report["evolution"] and all(r["simulated"] for r in report["evolution"])
+    assert project["usage"]["turns"] <= project["budget"]["max_turns"]
+    for record in report["evolution"]:
+        for message_id in record["evidence_message_ids"]:
+            message = company["service"].db.get_message(message_id)
+            assert message["sender_id"] == record["agent_id"] and message["metadata"]["source"] == MODE
+
+
+@pytest.mark.asyncio
+async def test_workspace_preserves_more_than_thirty_two_planned_assignments(company, monkeypatch):
+    pytest.importorskip("openagents.client.workspace_client")
+    import openagents.client.workspace_client as sdk_module
+    settings = configure(company)
+    service = company["service"]
+    members = []
+    for i in range(35):
+        agent_id = f"large_staff_{i}"
+        service.directory.create(agent_id=agent_id, name=f"Staff {i}", role=f"Specialist {i}")
+        members.append(agent_id)
+    project = service.create_project(goal="Test large workspace roster", execution_mode=MODE)
+    run_id = claim(company, project)
+    run = WorkspaceAgentRun(service, project, BudgetState(max_turns=100, max_tokens=600000), run_id)
+    sdk = FakeSdk(FakeOnm())
+    monkeypatch.setattr(sdk_module, "WorkspaceClient", lambda endpoint: sdk)
+    async def resolve():
+        return None
+    async def stop_before_remote_channel():
+        raise WorkspaceAgentsError("test stop before remote channel")
+    monkeypatch.setattr(run, "_resolve_workspace", resolve)
+    monkeypatch.setattr(run, "_create_channel", stop_before_remote_channel)
+    plan = {"team": members, "tasks": [{"role": aid, "title": f"Assigned task {i}",
+                                         "description": f"CEO-specific assignment {i}"}
+                                        for i, aid in enumerate(members)]}
+    with pytest.raises(WorkspaceAgentsError, match="test stop"):
+        await run.run(project.goal, supplied_plan=plan)
+    tasks = {task["assignee"]: task for task in service.db.list_tasks(project.project_id)}
+    assert len(tasks) == 35
+    assert all(tasks[aid]["description"] == f"CEO-specific assignment {i}" for i, aid in enumerate(members))
+    assert len(sdk.joined) == 37  # 35 specialists, CEO, coordinator; fake SDK only
+
+
+def fake_founder_runtime(company, monkeypatch, members):
+    """A signed fake-ONM channel; no external Workspace is involved."""
+    run = runtime(company)
+    run.project.team = ["ceo", *members]
+    run.project.room_id = run.room.room_id
+    run.service.db.save_project(run.project)
+    run.identities = {aid: f"run-{aid}" for aid in run.project.team}
+    run.reverse = {identity: aid for aid, identity in run.identities.items()}
+    run.reverse[run.coordinator] = "workspace_coordinator"
+    run.sessions = {identity: f"session-{identity}" for identity in [run.coordinator, *run.identities.values()]}
+    run.budget.max_rounds = 1
+    run.budget.max_turns = 30
+    run.budget.max_seconds = 15
+    run.budget.max_tokens = 200000
+    run.budget.rounds = 1
+    run._discussion_limit = 20
+    run._discussion_open = True
+    world = FakeOnm()
+    world.first_kickoff = False
+    world.channels = [{"address": "channel/" + run.channel, "created_by": "system:company-workspace-runtime",
+                       "visibility": "private", "owner_email": "founder@example.invalid", "human_count": 1,
+                       "participants": [run.coordinator, *run.identities.values()]}]
+    run.sdk = FakeSdk(world)
+    monkeypatch.setattr(run.bridge, "_client", lambda: httpx.AsyncClient(
+        transport=httpx.MockTransport(world.handler), base_url="http://workspace.test"))
+    run.service._workspace_runtimes[run.project.project_id] = run
+    return run, world
+
+
+@pytest.mark.asyncio
+async def test_workspace_room_endpoint_relays_all_recipients_and_waits_for_workers(company, monkeypatch):
+    import ai_company.runtime.workspace_agents as module
+    members = ["researcher", "developer", "copywriter", "financial_analyst", "product_manager"]
+    run, world = fake_founder_runtime(company, monkeypatch, members)
+    monkeypatch.setattr(module, "POLL_INTERVAL", 0.01)
+    monkeypatch.setattr(module, "QUIET_SECONDS", 0.08)
+    # A local fallback would bypass the Workspace run and its shared budget.
+    async def forbid_local(*args, **kwargs):
+        raise AssertionError("Workspace founder room must not call the local turn engine")
+    monkeypatch.setattr(run.service.engine, "run_turn", forbid_local)
+    message = await run.service.founder_room_message(run.project.project_id, run.room.room_id,
+                                                    "Please respond", members + [members[0]])
+    event = world.events[0]
+    assert event["metadata"]["explicit_targets"] == [run.identities[a] for a in members]
+    assert message.sender_kind == "human" and message.mentions == members
+    assert event["metadata"]["company_runtime"]["founder"] is True
+    assert run._verified(world.message(event), run.identities[members[-1]]) is not None
+    assert run._founder_pending == {(event["id"], a) for a in members}
+    workers = [asyncio.create_task(run._worker(a, None)) for a in members]
+    try:
+        await asyncio.wait_for(run._wait_for_discussion(), timeout=10)
+        assert not run._founder_pending
+        messages = run.service.db.list_messages(run.room.room_id, limit=100)
+        replies = [m for m in messages if m.get("reply_to") == message.message_id and m["sender_kind"] == "agent"]
+        assert {m["sender_id"] for m in replies} == set(members)
+        assert len(replies) == len(members)
+    finally:
+        run._stop.set()
+        for worker in workers:
+            worker.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)
+        run.service._workspace_runtimes.pop(run.project.project_id, None)
+
+
+@pytest.mark.asyncio
+async def test_workspace_rejects_partial_routing_and_reports_races(company, monkeypatch):
+    import ai_company.runtime.workspace_agents as module
+    from ai_company.models import AgentStatus
+    members = ["researcher", "developer", "copywriter", "financial_analyst"]
+    run, world = fake_founder_runtime(company, monkeypatch, members)
+    run._discussion_limit = 3
+    with pytest.raises(WorkspaceAgentsError, match="Not enough discussion turns"):
+        await run.post_founder_message("Question", members)
+    with pytest.raises(WorkspaceAgentsError, match="not a member"):
+        await run.post_founder_message("Question", ["not_a_member"])
+    with pytest.raises(WorkspaceAgentsError, match="message limit"):
+        await run.post_founder_message("x" * module.WORKSPACE_MESSAGE_LIMIT, ["researcher"])
+    assert not world.events
+    run._discussion_open = False
+    with pytest.raises(WorkspaceAgentsError, match="not accepting"):
+        await run.post_founder_message("Question", ["researcher"])
+    run._discussion_open = True
+    message = await run.post_founder_message("Question", members[:2])
+    event = world.events[0]
+    # An agent can become unavailable or the shared budget can be consumed
+    # after the post was accepted. Each is visible as a reply notice.
+    run.service.directory.set_status(members[0], AgentStatus.PAUSED)
+    envelope = run._verified(world.message(event))
+    await run._model_response(members[0], world.message(event), envelope)
+    run.budget.turns = run._discussion_limit
+    await run._model_response(members[1], world.message(event), envelope)
+    notices = [m for m in run.service.db.list_messages(run.room.room_id, limit=100)
+               if m["metadata"].get("workspace_phase") == "founder_delivery_notice"]
+    assert {m["metadata"]["requested_agent"] for m in notices} == set(members[:2])
+    assert all(m["reply_to"] == message.message_id for m in notices)
+    assert any("paused" in m["text"] for m in notices)
+    assert any("budget" in m["text"] for m in notices)
+
+
+def test_large_kickoff_labels_omissions_and_keeps_instructions():
+    from ai_company.runtime.workspace_agents import WORKSPACE_MESSAGE_LIMIT, _kickoff_request
+    text = _kickoff_request("CEO plan", "objective " * 3000, "provenance " * 3000, "assignment " * 3000)
+    assert len(text) <= WORKSPACE_MESSAGE_LIMIT
+    assert text.count("[Excerpt:") == 3
+    assert "each worker also receives its own recorded task" in text
+    assert text.endswith("Discuss the objective, challenge assumptions, and address colleagues when useful.")
+
+
+@pytest.mark.asyncio
+async def test_workspace_founder_ack_race_does_not_lose_finished_recipient(company, monkeypatch):
+    import ai_company.runtime.workspace_agents as module
+    run, _ = fake_founder_runtime(company, monkeypatch, ["researcher"])
+    monkeypatch.setattr(module, "POLL_INTERVAL", 0.01)
+    monkeypatch.setattr(module, "QUIET_SECONDS", 0.05)
+    worker_finished = asyncio.Event()
+    release_ack = asyncio.Event()
+    original_send = run._send
+    original_response = run._model_response
+    async def delayed_ack(*args, **kwargs):
+        result = await original_send(*args, **kwargs)
+        if kwargs.get("founder"):
+            await asyncio.wait_for(worker_finished.wait(), 5)
+            await release_ack.wait()
+        return result
+    async def finish_response(agent_id, incoming, envelope):
+        await original_response(agent_id, incoming, envelope)
+        if envelope.get("founder") is True:
+            worker_finished.set()
+    monkeypatch.setattr(run, "_send", delayed_ack)
+    monkeypatch.setattr(run, "_model_response", finish_response)
+    worker = asyncio.create_task(run._worker("researcher", None))
+    post = asyncio.create_task(run.post_founder_message("Question", ["researcher"]))
+    try:
+        await asyncio.wait_for(worker_finished.wait(), 5)
+        # The post has not yet acknowledged to the caller, so the discussion
+        # cannot close even though the worker has already finished its reply.
+        assert run._busy >= 1 and not post.done()
+        wait = asyncio.create_task(run._wait_for_discussion())
+        await asyncio.sleep(0.3)
+        assert not wait.done()
+        release_ack.set()
+        message = await asyncio.wait_for(post, 5)
+        await asyncio.wait_for(wait, 5)
+        assert not run._founder_pending
+        assert (message.metadata["workspace_event_id"], "researcher") in run._founder_finished
+    finally:
+        release_ack.set()
+        run._stop.set()
+        worker.cancel()
+        await asyncio.gather(worker, post, return_exceptions=True)

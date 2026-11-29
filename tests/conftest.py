@@ -36,6 +36,7 @@ def company(tmp_path, monkeypatch):
         "ai_company.org.evolution",
         "ai_company.core.collaboration",
         "ai_company.runtime.company_service",
+        "ai_company.runtime.departmental",
         "ai_company.api.app",
     ]:
         if name in sys.modules:
