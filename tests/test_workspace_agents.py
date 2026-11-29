@@ -594,7 +594,10 @@ def test_one_document_creates_workers_and_reflects_through_workspace_events(clie
     import openagents.client.workspace_client as sdk_module
     import ai_company.runtime.workspace_agents as module
     settings = configure(company)
-    settings.max_turns, settings.max_seconds, settings.evolution_timeout = 48, 20, 3
+    # The deterministic SDK double can still be slow on a contended CI runner;
+    # preserve the meaningful 48-turn cap without making wall-clock speed part
+    # of this collaboration/readiness correctness test.
+    settings.max_turns, settings.max_seconds, settings.evolution_timeout = 48, 90, 15
     world, sdk = FakeOnm(), None
     sdk = FakeSdk(world)
     monkeypatch.setattr(sdk_module, "WorkspaceClient", lambda endpoint: sdk)
@@ -602,20 +605,28 @@ def test_one_document_creates_workers_and_reflects_through_workspace_events(clie
         transport=httpx.MockTransport(world.handler), base_url="http://workspace.test"))
     monkeypatch.setattr(module, "POLL_INTERVAL", 0.01)
     monkeypatch.setattr(module, "QUIET_SECONDS", 0.08)
+    practice_requests = []
+    original_request = module.WorkspaceAgentRun._request_response
+    async def observed_request(runtime, agent_id, phase, instruction):
+        if phase in {"management", "reflection"}:
+            practice_requests.append((phase, len(instruction)))
+        return await original_request(runtime, agent_id, phase, instruction)
+    monkeypatch.setattr(module.WorkspaceAgentRun, "_request_response", observed_request)
     response = client.post("/api/ceo/document", headers={"X-Founder-Token": settings.founder_token},
         files={"file": ("founder.txt", b"Design an accessible evidence-led research company.", "text/plain")})
     assert response.status_code == 200, response.text
     assert response.json()["execution_mode"] == MODE
     project_id = response.json()["project"]["project_id"]
     report = None
-    for _ in range(400):
+    deadline = time.monotonic() + 75
+    while time.monotonic() < deadline:
         report = client.get(f"/api/projects/{project_id}", headers={"X-Founder-Token": settings.founder_token}).json()
         if not company["service"].is_running(project_id) and report["project"]["status"] not in {"draft", "planning", "running"}:
             report = client.get(f"/api/projects/{project_id}", headers={"X-Founder-Token": settings.founder_token}).json()
             break
-        time.sleep(0.025)
+        time.sleep(0.05)
     else:
-        raise AssertionError("Workspace project did not finish")
+        raise AssertionError("Workspace project did not finish within the test deadline")
     project = report["project"]
     assert project["metadata"]["execution_mode"] == MODE
     assert project["metadata"]["workspace_runtime"]["acceptance_verified"] is False
@@ -624,6 +635,9 @@ def test_one_document_creates_workers_and_reflects_through_workspace_events(clie
     assert len(sdk.joined) == len(project["team"]) + 1 and len(sdk.left) == len(sdk.joined)
     assert any(project["metadata"]["ceo_intake"]["artifact_id"] in f["filename"] for f in world.files)
     assert all(f["effective_visibility"] == "private" for f in world.files)
+    assert {phase for phase, _ in practice_requests} == {"management", "reflection"}
+    assert all(size <= module.WORKSPACE_MESSAGE_LIMIT for _, size in practice_requests)
+    assert report["management_attempt"]["status"] == "applied"
     reflections = [e for e in world.events if (e.get("metadata", {}).get("company_runtime") or {}).get("phase") == "reflection"]
     assert reflections and any(e["source"] == "openagents:company-" + project["metadata"]["workspace_runtime"]["run_id"][:8] + "-coordinator" for e in reflections)
     assert report["evolution"] and all(r["simulated"] for r in report["evolution"])
@@ -633,9 +647,11 @@ def test_one_document_creates_workers_and_reflects_through_workspace_events(clie
     for agent_id in project["team"]:
         assert report["readiness"][agent_id]["status"] == "passed"
         kinds = [row["kind"] for row in report["usage"]["records"] if row["agent_id"] == agent_id]
-        # Bounded practice changes can make a prior assessment stale and
-        # legitimately trigger another assessment later in the same run.
-        assert kinds.count("readiness_answer") == kinds.count("readiness_review") >= 1
+        # The linked pass was used for work. A subsequent practice change can
+        # trigger another assessment that stops after its answer if the shared
+        # project budget is exhausted; an incomplete attempt has no review.
+        assert kinds.count("readiness_answer") >= 1
+        assert kinds.count("readiness_review") >= 1
         assert any(kind.startswith("workspace_") for kind in kinds)
     for record in report["evolution"]:
         for message_id in record["evidence_message_ids"]:

@@ -147,6 +147,7 @@ def exercise(report_path: str | None) -> None:
         print("UNAVAILABLE: OS rejected CPU rate control (independent Win32 error 50)")
     assert capabilities["memory_supported"] and memory_active, (
         f"Memory cap failed despite successful independent OS probe: {result}")
+    fraction = None
     try:
         # A newly created child must appear in this exact job's process list.
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(15)"],
@@ -186,10 +187,14 @@ def exercise(report_path: str | None) -> None:
                     worker.wait(timeout=15)
         elif cpu_active:
             print("PASS: Windows Job CPU readback; load sampling skipped on a host with more than eight cores")
-        allocation = subprocess.run([sys.executable, "-c", "x=bytearray(800*1024*1024); print(len(x))"],
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
-        assert allocation.returncode != 0, "Child unexpectedly exceeded the job memory cap"
-        print("PASS: Windows Job child membership and committed-memory cap")
+        # Require the child itself to report MemoryError, rather than treating
+        # any unrelated nonzero exit (including interpreter startup) as proof.
+        allocation = subprocess.run([sys.executable, "-c",
+            "try:\n bytearray(800*1024*1024)\nexcept MemoryError:\n print('memory-denied')\n raise SystemExit(23)\n"],
+            capture_output=True, text=True, timeout=30)
+        assert allocation.returncode == 23 and "memory-denied" in allocation.stdout, (
+            "Child did not report memory allocation denial", allocation.returncode, allocation.stdout[-300:], allocation.stderr[-300:])
+        print("PASS: Windows Job child membership and committed-memory allocation denial")
     finally:
         removed = backend.apply(None, None, cores, False)
         if cpu_active:
@@ -199,6 +204,11 @@ def exercise(report_path: str | None) -> None:
             print("CPU removal unverified because OS rate control was unavailable:", removed)
         else:
             print("PASS: Windows Job limits removed")
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        sampled = "not sampled" if fraction is None else f"sampled at {fraction:.3f} of available CPU"
+        cpu_removal = "CPU limit removed" if cpu_active else "CPU removal not verified"
+        print("::notice title=Windows Job enforcement::"
+              f"Child membership and MemoryError passed; CPU load {sampled}; memory limit removed; {cpu_removal}", flush=True)
 
 
 def main() -> None:

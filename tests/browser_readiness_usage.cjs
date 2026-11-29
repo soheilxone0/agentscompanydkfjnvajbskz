@@ -119,6 +119,14 @@ const headers = {'X-Founder-Token': token};
     const report = await (await page.request.get(`${base}/api/projects/${pid}/report`, {headers})).json();
     assert(report.readiness.ceo && Object.keys(report.outputs_by_agent).length > 1);
     assert(report.management_attempt && ['applied','no_change','invalid'].includes(report.management_attempt.status));
+    // Inject an oversized-context omission into this browser response; the
+    // backend's real selection logic is separately covered by Python tests.
+    const reportRoute = `**/api/projects/${pid}/report`;
+    await page.route(reportRoute, async route => {
+      const upstream = await route.fetch(), data = await upstream.json();
+      data.management_attempt.omitted_targets = ['<img src=x onerror="window.omittedXss=1">'];
+      return route.fulfill({response:upstream, json:data});
+    });
     await page.click('[data-view=projects]');
     await page.waitForSelector(`[data-report="${pid}"]`);
     await page.click(`[data-report="${pid}"]`);
@@ -127,6 +135,23 @@ const headers = {'X-Founder-Token': token};
     for (const label of ['آمادگی اعضا پیش از کار','ترتیب گردش کار','مصرف و خروجی هر عضو','حجم ثبت‌شدهٔ این پروژه','بازبینی مدیرعامل']) {
       assert(reportText.includes(label), label);
     }
+    assert(reportText.includes('نه لزوماً وضعیت فعلی') && reportText.includes('به‌دلیل سقف پیام بررسی نشدند'));
+    assert(reportText.includes('<img src=x') && await page.locator('#dialog img').count() === 0);
+    assert.equal(await page.evaluate(() => window.omittedXss), undefined);
+    await page.unroute(reportRoute);
+    await page.click('#dialog [data-close-dialog]');
+    // A skipped review has no durable attempt; its founder-visible reason is
+    // still present in the project reflection summary.
+    await page.route(reportRoute, async route => {
+      const upstream = await route.fetch(), data = await upstream.json();
+      data.management_attempt = null;
+      data.project.metadata.reflection.management = {status:'skipped', reason:'bounded-test-reason'};
+      return route.fulfill({response:upstream, json:data});
+    });
+    await page.click(`[data-report="${pid}"]`);
+    await page.waitForSelector('#dialog[open]');
+    assert((await page.locator('#dialog').innerText()).includes('bounded-test-reason'));
+    await page.unroute(reportRoute);
     await page.click('#dialog [data-close-dialog]');
     assert.deepEqual(errors, []);
 

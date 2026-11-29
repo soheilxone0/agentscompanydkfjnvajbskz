@@ -30,6 +30,7 @@ from ..core.evaluation import (grade_goals, model_review_verdict, normalize_goal
                                review_artifact_excerpt, review_gate_reasons, review_verdict)
 from ..core.integrations import Integrations
 from ..core.llm import build_llm, call_llm, model_output_truncated, parse_json, safe_model_error
+from ..core.prompt_limits import WORKSPACE_MESSAGE_LIMIT
 from ..models import AgentStatus, Artifact, Evaluation, Message, Project, ProjectStatus, Room, Task, TaskStatus, now_ts
 from .workspace_bridge import WorkspaceBridge, WorkspaceBridgeError
 
@@ -41,7 +42,6 @@ MODE = "workspace_agents_preview"
 CHANNEL_SOURCE = "system:company-workspace-runtime"
 POLL_INTERVAL = 0.6
 QUIET_SECONDS = 2.5
-WORKSPACE_MESSAGE_LIMIT = 8000
 
 
 def _excerpt(text: str, limit: int) -> str:

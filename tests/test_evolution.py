@@ -434,3 +434,96 @@ def test_reflection_prompt_does_not_offer_impossible_removals(company):
     populated = evolution._prompt(agent, [])
     assert 'Use action "remove"' in populated
     assert "remove only IDs already in" in populated
+
+
+@pytest.mark.asyncio
+async def test_reflection_fits_escaped_evidence_and_keeps_exact_ids(company):
+    from ai_company.core.prompt_limits import WORKSPACE_MESSAGE_LIMIT
+    service, evolution = company["service"], company["engine"].evolution
+    project, room, messages = _project_with_messages(company, ("researcher",))
+    originals = {messages["researcher"].message_id: messages["researcher"].text}
+    for index in range(5):
+        message = Message(room_id=room.room_id, sender_id="researcher", sender_kind="agent",
+                          intent="critique" + '\\"\x01' * 100,
+                          text=f"  Evidence {index}: " + '\\"\x01' * 500)
+        service.db.save_message(message, project_id=project.project_id)
+        originals[message.message_id] = message.text
+    offered = []
+    async def reflector(agent_id, prompt):
+        assert agent_id == "researcher" and len(prompt) <= WORKSPACE_MESSAGE_LIMIT
+        evidence = json.loads(next(line.removeprefix("YOUR_EVIDENCE_JSON: ")
+                                   for line in prompt.splitlines() if line.startswith("YOUR_EVIDENCE_JSON: ")))
+        assert len(evidence) == 6 and {item["message_id"] for item in evidence} == set(originals)
+        for item in evidence:
+            assert originals[item["message_id"]].lstrip().startswith(item["text"])
+        assert all(item["text_truncated"] and item["intent_truncated"] for item in evidence[1:])
+        offered.extend(evidence)
+        return {"raw": json.dumps({"changes": [{"action": "add", "strategy_id": "separate_evidence",
+                    "evidence_message_id": evidence[-1]["message_id"], "rationale": "Record the evidence."}]}),
+                "provider": "mock"}
+    result = await evolution.evolve_team(project, room.room_id, [], [], budget=_budget(tokens=200_000), reflector=reflector)
+    assert result["self_updated"] == ["researcher"]
+    record = evolution.history("researcher")[0]
+    assert record.evidence_message_ids == [offered[-1]["message_id"]]
+
+
+@pytest.mark.asyncio
+async def test_reflection_reports_deferred_readiness_without_claiming_an_attempt(company):
+    service, evolution = company["service"], company["engine"].evolution
+    project, room, _ = _project_with_messages(company, ("researcher",))
+    budget = _budget(turns=1)
+    result = await evolution.evolve_team(project, room.room_id, [], [], budget=budget)
+    assert result["attempted"] == [] and result["updated"] == []
+    assert result["skipped"][0]["reason"].startswith("readiness gate: ")
+    assert not service.db.list_evolution_attempts(project_id=project.project_id)
+    assert evolution.readiness.history("researcher")[0]["status"] == "deferred"
+    assert [row["kind"] for row in service.db.list_usage(project_id=project.project_id)] == ["readiness_answer"]
+    assert budget.turns == 1
+
+
+@pytest.mark.asyncio
+async def test_reflection_skips_unrepresentable_legacy_context_without_an_attempt(company):
+    service, evolution = company["service"], company["engine"].evolution
+    project, room, _ = _project_with_messages(company, ("researcher",))
+    agent = service.directory.get("researcher")
+    agent.learning_strategies = ["legacy_" + "x" * 9000]
+    service.directory.save(agent)
+    async def forbidden(*_args):
+        pytest.fail("An oversized structured request must not reach the transport")
+    result = await evolution.evolve_team(project, room.room_id, [], [], budget=_budget(), reflector=forbidden)
+    assert result["attempted"] == [] and result["updated"] == []
+    assert result["skipped"][0]["reason"] == "reflection context cannot fit the bounded work request"
+    assert not service.db.list_evolution_attempts(project_id=project.project_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mutation", ["tail", "delete", "kind", "sender"])
+async def test_reflection_rechecks_full_cited_message_during_model_call(company, mutation):
+    service, evolution = company["service"], company["engine"].evolution
+    project, room, messages = _project_with_messages(company, ("researcher",))
+    evidence = messages["researcher"]
+    evidence.text = "A recorded contribution. " + "x" * 800
+    service.db.save_message(evidence, project_id=project.project_id)
+    entered, release = asyncio.Event(), asyncio.Event()
+    async def reflector(_agent_id, _prompt):
+        entered.set()
+        await release.wait()
+        return {"raw": json.dumps({"changes": [{"action": "add", "strategy_id": "separate_evidence",
+                    "evidence_message_id": evidence.message_id}]}), "provider": "mock"}
+    task = asyncio.create_task(evolution.evolve_team(project, room.room_id, [], [], budget=_budget(), reflector=reflector))
+    await asyncio.wait_for(entered.wait(), 5)
+    if mutation == "delete":
+        service.db.execute("DELETE FROM messages WHERE message_id=?", (evidence.message_id,))
+    else:
+        if mutation == "tail":
+            evidence.text = evidence.text[:-1] + "y"
+        elif mutation == "kind":
+            evidence.sender_kind = "human"
+        else:
+            evidence.sender_id = "developer"
+        service.db.save_message(evidence, project_id=project.project_id)
+    release.set()
+    result = await task
+    assert not result["updated"] and not evolution.history("researcher")
+    attempt = service.db.list_evolution_attempts(project_id=project.project_id)[0]
+    assert attempt["status"] == "conflict" and "evidence changed" in attempt["reason"]

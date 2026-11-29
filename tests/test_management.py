@@ -202,3 +202,116 @@ async def test_concurrent_ceo_review_is_reserved_once(company, monkeypatch):
     release.set()
     assert (await first)["status"] == "applied" and len(calls) == 1
     assert len(service.evolution.history("researcher")) == 1
+
+
+@pytest.mark.asyncio
+async def test_ceo_review_fits_escaped_evidence_and_keeps_exact_ids(company):
+    """Eight busy participants cannot silently overflow the Workspace event."""
+    from ai_company.core.prompt_limits import WORKSPACE_MESSAGE_LIMIT
+    service = company["service"]
+    members = ["ceo"]
+    for index in range(8):
+        aid = f"bounded_target_{index}"
+        service.directory.create(agent_id=aid, name=aid, role="Role " + '\\"\x01' * 80)
+        members.append(aid)
+    project, messages = make_project(company, tuple(members))
+    source_text = {}
+    for aid in members[1:]:
+        first = messages[aid]
+        first.text = "  Evidence " + '\\"\x01' * 500
+        service.db.save_message(first, project_id=project.project_id)
+        second = Message(room_id=project.room_id, sender_id=aid, sender_kind="agent",
+                         text="More evidence " + '\\"\x01' * 500)
+        service.db.save_message(second, project_id=project.project_id)
+        source_text[first.message_id] = first.text
+        source_text[second.message_id] = second.text
+
+    seen = []
+    async def reflector(agent_id, prompt):
+        assert agent_id == "ceo" and len(prompt) <= WORKSPACE_MESSAGE_LIMIT
+        targets = json.loads(next(line.removeprefix("CEO_TARGETS_JSON: ")
+                                  for line in prompt.splitlines() if line.startswith("CEO_TARGETS_JSON: ")))
+        assert len(targets) == 8 and {t["agent_id"] for t in targets} == set(members[1:])
+        for target in targets:
+            assert target["role_truncated"] and len(target["evidence"]) == 2
+            for evidence in target["evidence"]:
+                assert evidence["text_truncated"] and evidence["text"]
+                assert source_text[evidence["message_id"]].lstrip().startswith(evidence["text"])
+        seen.extend(targets)
+        chosen = targets[0]
+        return {"raw": json.dumps({"changes": [change(chosen["agent_id"], chosen["evidence"][-1]["message_id"]) ]}),
+                "provider": "mock", "model": "bounded-test"}
+
+    result = await ManagementEngine(company["engine"].evolution).review(project, budget=b(), reflector=reflector)
+    assert result["status"] == "applied" and result["updated"] == [members[1]] and seen
+    attempt = service.project_report(project.project_id)["management_attempt"]
+    assert attempt["targets"] == members[1:] and attempt["omitted_targets"] == []
+    record = service.evolution.history(members[1])[0]
+    assert record.evidence_message_ids == [seen[0]["evidence"][-1]["message_id"]]
+
+
+@pytest.mark.asyncio
+async def test_ceo_review_omits_unrepresentable_legacy_profile_without_hiding_it(company):
+    service = company["service"]
+    project, messages = make_project(company)
+    legacy = service.directory.get("researcher")
+    legacy.learning_strategies = ["legacy_" + "x" * 9000]
+    service.directory.save(legacy)
+    offered = []
+    async def reflector(_agent_id, prompt):
+        targets = json.loads(next(line.removeprefix("CEO_TARGETS_JSON: ")
+                                  for line in prompt.splitlines() if line.startswith("CEO_TARGETS_JSON: ")))
+        offered.extend(targets)
+        return {"raw": json.dumps({"changes": [change("developer", messages["developer"].message_id)]}),
+                "provider": "mock"}
+    result = await ManagementEngine(company["engine"].evolution).review(project, budget=b(), reflector=reflector)
+    assert result["status"] == "applied" and [t["agent_id"] for t in offered] == ["developer"]
+    attempt = service.project_report(project.project_id)["management_attempt"]
+    assert attempt["targets"] == ["developer"] and attempt["omitted_targets"] == ["researcher"]
+    assert service.directory.get("researcher").learning_strategies == legacy.learning_strategies
+
+
+@pytest.mark.asyncio
+async def test_ceo_review_reports_when_no_candidate_context_fits(company):
+    service = company["service"]
+    project, _ = make_project(company, ("ceo", "researcher"))
+    legacy = service.directory.get("researcher")
+    legacy.learning_strategies = ["legacy_" + "x" * 9000]
+    service.directory.save(legacy)
+    async def forbidden(*_args):
+        pytest.fail("An oversized structured request must not reach the transport")
+    result = await ManagementEngine(company["engine"].evolution).review(project, budget=b(), reflector=forbidden)
+    assert result == {"status": "skipped", "updated": [], "reason": "CEO review context cannot fit the bounded work request"}
+    assert service.project_report(project.project_id)["management_attempt"] is None
+    assert not service.db.list_usage(project_id=project.project_id)  # no CEO assessment was needed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mutation", ["tail", "delete", "kind", "sender"])
+async def test_ceo_rechecks_full_message_during_review(company, mutation):
+    service = company["service"]
+    project, messages = make_project(company, ("ceo", "researcher"))
+    evidence = messages["researcher"]
+    evidence.text = "A recorded contribution. " + "x" * 700
+    service.db.save_message(evidence, project_id=project.project_id)
+    entered, release = asyncio.Event(), asyncio.Event()
+    async def reflector(_agent_id, _prompt):
+        entered.set()
+        await release.wait()
+        return {"raw": json.dumps({"changes": [change("researcher", evidence.message_id)]}), "provider": "mock"}
+    task = asyncio.create_task(ManagementEngine(company["engine"].evolution).review(project, budget=b(), reflector=reflector))
+    await asyncio.wait_for(entered.wait(), 5)
+    if mutation == "delete":
+        service.db.execute("DELETE FROM messages WHERE message_id=?", (evidence.message_id,))
+    else:
+        if mutation == "tail":
+            evidence.text = evidence.text[:-1] + "y"  # after the model's excerpt
+        elif mutation == "kind":
+            evidence.sender_kind = "human"
+        else:
+            evidence.sender_id = "developer"
+        service.db.save_message(evidence, project_id=project.project_id)
+    release.set()
+    result = await task
+    assert result["status"] == "invalid" and result["reason"] == "CEO review evidence changed"
+    assert not service.evolution.history("researcher")
