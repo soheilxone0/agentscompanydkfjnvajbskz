@@ -7,6 +7,7 @@ The default `mock` provider produces deterministic simulated output for tests an
 | `openai-compatible` and aliases | Explicit `/v1` base URL for Ollama, llama.cpp, vLLM, etc. |
 | `ollama` / `local` | Defaults to `http://127.0.0.1:11434/v1` on the **server's** network |
 | `openai` | Defaults to OpenAI's endpoint if no base URL is given |
+| `arena` | Arena's OpenAI-compatible `https://api.arena.ai/v1`; discovery and chat require an Arena API key and eligible models |
 | `anthropic` / `claude` | Defaults to Anthropic's endpoint; key required |
 | `mock` | Deterministic offline simulator |
 | `gapgpt` | `https://api.gapgpt.app/v1`; editable, compatibility unverified with a real account |
@@ -21,6 +22,14 @@ Presets are conveniences, not endorsements or guarantees. Confirm the exact serv
 With founder authentication enabled, save the shared or agent-specific settings first. `POST /api/model/discover` with `{}` or `{"agent_id":"researcher"}` requests `/models` on that **saved** destination using the same bound credential as chat. It does not follow redirects. `{"free_only":true}` filters to models for which the official `openrouter` endpoint reports zero in every supplied pricing field, including prompt and completion. Missing, malformed, negative (dynamic-router) or non-zero prices are not labelled free; other providers' unverified labels do not qualify. This is a snapshot of provider data, **not a promise of free use**: rate limits, billing, fees, terms, availability and data policies can change. Verify them with the provider. The filter may be empty, even for a provider that offers a free tier; enter a valid model manually in that case.
 
 Model listing is a privileged server-side network request to a founder-selected URL and can reach the server's private network; only configure trusted destinations. Some providers do not implement `/models`, return only the first page, or require permissions beyond chat. Errors are shown without response bodies. The agent and shared settings dialogs each allow choosing a returned model, but the selection must be saved. Discovery and tests consume provider requests outside an individual project's budget.
+
+## Arena API
+
+1. In **Models**, select **Arena.ai**. The preset uses the [documented OpenAI-compatible API](https://platform.arena.ai/docs/api), `https://api.arena.ai/v1`, and initially suggests `coding-router-preview`. Enter your Arena API key only in your private, authenticated application and save the settings. A key from another provider is not interchangeable.
+2. Leave **only reported zero price** unchecked and request the model list. It uses the saved URL and key, not unsaved form edits. Choose an available model and **save again**; then test the saved connection. You can also save and test an agent-specific Arena model/key in that agent's settings, or have the agent inherit the shared setting.
+3. A connection test is a short chat request, can use account balance, and does not prove that every feature or model will work. Arena says the suggested router is optimized for coding tools and direct models require applicable paid or promotional funds. Review access, quotas, prices and data policies with Arena. The application uses `response_format: {"type":"json_object"}` for structured tasks; compatibility of Arena's models with that parameter has not been verified here. If a model or task fails, try an eligible compatible model and consult the provider.
+
+The integration has been exercised with HTTP doubles and a loopback stub, **not a real Arena account**. If migrating a saved `openai-compatible` configuration to the `arena` preset, re-enter the key for the new provider binding even when the URL is unchanged. Never share a real key in chat or put it in a URL.
 
 ## Local OpenAI-compatible server
 

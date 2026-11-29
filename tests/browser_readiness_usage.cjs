@@ -9,12 +9,17 @@ if (!token) throw new Error('Set COMPANY_FOUNDER_TOKEN for an isolated mock cons
 const headers = {'X-Founder-Token': token};
 
 (async () => {
+  const observed = [];
   const stub = http.createServer((req, res) => {
     const chunks = [];
     req.on('data', chunk => chunks.push(chunk));
     req.on('end', () => {
-      const body = JSON.stringify({choices:[{message:{content:'Local test model'},finish_reason:'stop'}],
-        usage:{prompt_tokens:19,completion_tokens:7}});
+      observed.push({method:req.method, path:req.url, auth:req.headers.authorization||'',
+        model:req.method==='POST' ? JSON.parse(Buffer.concat(chunks).toString('utf8')).model : undefined});
+      const body = JSON.stringify(req.method === 'GET' && req.url === '/v1/models'
+        ? {data:[{id:'local/arena-test'}, {id:'coding-router-preview'}]}
+        : {choices:[{message:{content:'Local test model'},finish_reason:'stop'}],
+           usage:{prompt_tokens:19,completion_tokens:7}});
       res.writeHead(200, {'Content-Type':'application/json','Content-Length':Buffer.byteLength(body)});
       res.end(body);
     });
@@ -33,15 +38,49 @@ const headers = {'X-Founder-Token': token};
     await page.click('#login-form button[type=submit]');
     await page.waitForSelector('.metric');
 
-    // One real local HTTP exchange exercises the body-byte meter, not a model
-    // provider or internet bill. The URL itself must not appear in the UI.
+    // Arena's preset defaults to its documented endpoint, but all requests in
+    // this test go to a disposable local stub using a synthetic key. This
+    // checks the real UI -> vault -> discovery/test path without contacting
+    // Arena or pretending to validate a real account.
     const localUrl = `http://127.0.0.1:${stub.address().port}/v1`;
-    let result = await page.request.put(base+'/api/model/shared', {headers, data:{provider:'openai-compatible',model:'stub',base_url:localUrl}});
-    assert.equal(result.status(), 200);
-    result = await page.request.post(base+'/api/model/test', {headers, data:{}});
-    assert.equal(result.status(), 200);
-    assert.equal((await result.json()).ok, true);
-    result = await page.request.put(base+'/api/model/shared', {headers, data:{provider:'mock',model:'company-mock-1',clear_api_key:true}});
+    await page.click('[data-view=models]');
+    await page.waitForFunction(()=>document.querySelector('#model-form').getAttribute('aria-busy')==='false');
+    await page.selectOption('#model-provider','arena');
+    assert.equal(await page.inputValue('#model-url'),'https://api.arena.ai/v1');
+    assert.equal(await page.inputValue('#model-name'),'coding-router-preview');
+    await page.fill('#model-url',localUrl);
+    await page.fill('#model-form [name=api_key]','local-arena-test-key');
+    let saved = page.waitForResponse(r=>r.url().endsWith('/api/model/shared')&&r.request().method()==='PUT');
+    await page.click('#model-form button[type=submit]');
+    assert.equal((await saved).status(),200);
+    await page.waitForFunction(()=>document.querySelector('#model-form').getAttribute('aria-busy')==='false');
+    await page.check('#model-free-only');
+    let discovered = page.waitForResponse(r=>r.url().endsWith('/api/model/discover')&&r.request().method()==='POST');
+    await page.click('#discover-models');
+    assert.equal((await discovered).status(),200);
+    await page.waitForFunction(()=>document.querySelector('#model-discovered option')?.textContent.includes('یک مدل انتخاب کنید'));
+    assert((await page.locator('#model-discovery-status').innerText()).includes('فقط فهرست رسمی OpenRouter'));
+    assert.equal(await page.locator('#model-discovered option[value="local/arena-test"]').count(),0);
+    await page.uncheck('#model-free-only');
+    discovered = page.waitForResponse(r=>r.url().endsWith('/api/model/discover')&&r.request().method()==='POST');
+    await page.click('#discover-models');
+    assert.equal((await discovered).status(),200);
+    await page.waitForSelector('#model-discovered option[value="local/arena-test"]',{state:'attached'});
+    await page.selectOption('#model-discovered','local/arena-test');
+    saved = page.waitForResponse(r=>r.url().endsWith('/api/model/shared')&&r.request().method()==='PUT');
+    await page.click('#model-form button[type=submit]');
+    assert.equal((await saved).status(),200);
+    await page.waitForFunction(()=>document.querySelector('#model-form').getAttribute('aria-busy')==='false');
+    const tested = page.waitForResponse(r=>r.url().endsWith('/api/model/test')&&r.request().method()==='POST');
+    await page.click('#test-model');
+    const testResult = await (await tested).json();
+    assert(testResult.ok && testResult.provider === 'arena' && testResult.model === 'local/arena-test' && !testResult.simulated);
+    await page.waitForFunction(()=>document.querySelector('#model-test-result')?.textContent.includes('اتصال مدل موفق بود'));
+    assert(observed.some(r=>r.method==='GET'&&r.path==='/v1/models'&&r.auth==='Bearer local-arena-test-key'));
+    assert(observed.some(r=>r.method==='POST'&&r.path==='/v1/chat/completions'&&r.model==='local/arena-test'&&r.auth==='Bearer local-arena-test-key'));
+    // The local request also exercises the body-byte meter, not an internet
+    // bill. Restore mock before creating any project.
+    let result = await page.request.put(base+'/api/model/shared', {headers, data:{provider:'mock',model:'company-mock-1',clear_api_key:true}});
     assert.equal(result.status(), 200);
     const overview = await (await page.request.get(base+'/api/usage/overview', {headers})).json();
     assert(overview.tokens.calls >= 1 && overview.network.transfers >= 1);
@@ -84,6 +123,37 @@ const headers = {'X-Founder-Token': token};
     assert((await page.locator('#organization-chart').innerText()).includes('گزارش به'));
     await page.click('[data-agent="researcher"]');
     await page.waitForSelector('#dialog[open] .readiness-section');
+    await page.selectOption('#agent-form select[name=provider]','arena');
+    assert.equal(await page.inputValue('#agent-form input[name=base_url]'),'https://api.arena.ai/v1');
+    assert.equal(await page.inputValue('#agent-form input[name=model]'),'coding-router-preview');
+    await page.fill('#agent-form input[name=base_url]',localUrl);
+    await page.fill('#agent-form input[name=api_key]','local-agent-test-key');
+    async function saveAndReopenAgent(){
+      const savedAgent=page.waitForResponse(r=>r.url().endsWith('/api/agents/researcher/settings')&&r.request().method()==='PATCH');
+      await page.click('#agent-form button[type=submit]');
+      assert.equal((await savedAgent).status(),200);
+      await page.waitForSelector('#dialog[open]',{state:'hidden'});
+      await page.click('[data-agent="researcher"]');
+      await page.waitForSelector('#dialog[open] #agent-discover');
+    }
+    await saveAndReopenAgent();
+    discovered = page.waitForResponse(r=>r.url().endsWith('/api/model/discover')&&r.request().method()==='POST');
+    await page.click('#agent-discover');
+    assert.equal((await discovered).status(),200);
+    await page.waitForSelector('#agent-discovered option[value="local/arena-test"]',{state:'attached'});
+    await page.selectOption('#agent-discovered','local/arena-test');
+    await saveAndReopenAgent();
+    const agentTested=page.waitForResponse(r=>r.url().endsWith('/api/model/test')&&r.request().method()==='POST');
+    await page.click('#dialog [data-test-agent="researcher"]');
+    const agentTestResult=await (await agentTested).json();
+    assert(agentTestResult.ok && agentTestResult.provider==='arena' && agentTestResult.model==='local/arena-test');
+    await page.waitForFunction(()=>document.querySelector('#agent-test-result')?.textContent.includes('اتصال مدل موفق بود'));
+    assert(observed.some(r=>r.method==='GET'&&r.path==='/v1/models'&&r.auth==='Bearer local-agent-test-key'));
+    assert(observed.some(r=>r.method==='POST'&&r.path==='/v1/chat/completions'&&r.model==='local/arena-test'&&r.auth==='Bearer local-agent-test-key'));
+    // Restore the simulated provider and delete the temporary agent key before readiness.
+    await page.selectOption('#agent-form select[name=provider]','inherit');
+    await page.check('#agent-form input[name=clear_api_key]');
+    await saveAndReopenAgent();
     const retryResponse = page.waitForResponse(r => r.url().endsWith('/api/agents/researcher/readiness/retry') && r.request().method()==='POST');
     await page.click('#dialog [data-readiness-retry="researcher"]');
     assert.equal((await retryResponse).status(), 200);
@@ -177,7 +247,7 @@ const headers = {'X-Founder-Token': token};
     assert.equal((await mobile.request.put(base+'/api/resources/limits',{headers,data:{}})).status(),200);
     assert.deepEqual(errors, []);
     await mobile.close();
-    console.log('PASS: mock readiness, role sources, CEO reporting, resource controls and desktop/mobile UI; measured local HTTP bytes.');
+    console.log('PASS: Arena preset, discovery and connection via local stub; mock readiness, resource controls and desktop/mobile UI.');
   } finally {
     if (browser) await browser.close();
     await new Promise(resolve => stub.close(resolve));

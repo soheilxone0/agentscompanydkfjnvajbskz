@@ -34,7 +34,7 @@ const headers = {'X-Founder-Token': token};
     assert.equal(await page.title(),'راوینکا | تیمی برای ساختن');
     await page.click('[data-view=models]');
     await page.waitForFunction(()=>document.querySelector('#model-form').getAttribute('aria-busy')==='false');
-    for (const name of ['gapgpt','kaya','tokenrouter-com','tokenrouter-me','openrouter'])
+    for (const name of ['arena','gapgpt','kaya','tokenrouter-com','tokenrouter-me','openrouter'])
       assert(await page.locator(`#model-provider option[value="${name}"]`).count());
     await page.selectOption('#model-provider','gapgpt');
     assert.equal(await page.inputValue('#model-url'),'https://api.gapgpt.app/v1');
@@ -53,6 +53,7 @@ const headers = {'X-Founder-Token': token};
     assert((await guide.locator('body').innerText()).includes('GB10'));
     assert(!(await guide.locator('body').innerText()).includes('OpenAgents'));
     assert((await guide.locator('body').innerText()).includes('OPENAGENTS_ENABLED=false'));
+    assert((await guide.locator('body').innerText()).includes('https://api.arena.ai/v1'));
     await guide.close();
     await page.click('[data-view=agents]');
     await page.waitForSelector('[data-agent=developer]');

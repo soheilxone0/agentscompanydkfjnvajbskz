@@ -22,6 +22,7 @@ PRESETS: List[Dict[str, str]] = [
     {"id": "ollama", "label": "Ollama (محلی)", "base_url": "http://127.0.0.1:11434/v1", "model_hint": "llama3.1:8b"},
     {"id": "openai-compatible", "label": "سازگار با OpenAI (آدرس دلخواه)", "base_url": "", "model_hint": ""},
     {"id": "openai", "label": "OpenAI", "base_url": "https://api.openai.com/v1", "model_hint": ""},
+    {"id": "arena", "label": "Arena.ai", "base_url": "https://api.arena.ai/v1", "model_hint": "coding-router-preview"},
     {"id": "anthropic", "label": "Anthropic", "base_url": "https://api.anthropic.com/v1", "model_hint": ""},
     {"id": "openrouter", "label": "OpenRouter", "base_url": "https://openrouter.ai/api/v1", "model_hint": "openrouter/free"},
     {"id": "gapgpt", "label": "GapGPT · gapgpt.app", "base_url": "https://api.gapgpt.app/v1", "model_hint": "gpt-4o"},
