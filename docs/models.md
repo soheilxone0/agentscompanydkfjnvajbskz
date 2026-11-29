@@ -19,11 +19,28 @@ Presets are conveniences, not endorsements or guarantees. Confirm the exact serv
 
 ## Discovering models and free listings
 
-With founder authentication enabled, the UI can discover models using the provider, URL and optional key currently entered in the shared or agent form, **before saving**. Select a model and save the settings to use it. A newly typed key is sent to the selected destination for discovery but is not stored until saving; if the field is empty, only a credential bound to the effective provider and URL may be reused. The UI clears an unsaved key when the provider or URL changes, and discards stale results after edits. Verify the destination before entering a key.
+With founder authentication enabled, the UI can discover models using the provider, URL and optional key currently entered in the shared or agent form, **before saving and without entering a model name**. Select a model from the returned list and save the settings to use it; manual model entry is optional. A newly typed key is sent to the selected destination for discovery but is not stored until saving; if the field is empty, only a credential bound to the effective provider and URL may be reused. The UI clears an unsaved key when the provider or URL changes, and discards stale results and a selected list model after relevant edits. Verify the destination before entering a key.
+
+For newly entered model keys, surrounding whitespace and a copied `Bearer ` prefix are removed consistently for discovery and saving. Embedded whitespace, line breaks, non-ASCII and values longer than 4,096 characters are rejected; use the API key, not a login/session token. Existing vault/environment values are not silently rewritten; re-enter a malformed stored key. No key or provider response body is included in discovery errors.
 
 For API clients, `POST /api/model/discover` with `{}` or `{"agent_id":"researcher"}` still queries the **saved** destination. Supplying `provider`, optional `base_url`, and optional `api_key` previews those settings without saving; `provider: "inherit"` is supported for an agent. It does not follow redirects. `{"free_only":true}` filters to models for which the official `openrouter` endpoint reports zero in every supplied pricing field, including prompt and completion. Missing, malformed, negative (dynamic-router) or non-zero prices are not labelled free; other providers' unverified labels do not qualify. This is a snapshot of provider data, **not a promise of free use**: rate limits, billing, fees, terms, availability and data policies can change. Verify them with the provider. The filter may be empty, even for a provider that offers a free tier; enter a valid model manually in that case.
 
-Model listing is a privileged server-side network request to a founder-selected URL and can reach the server's private network; only configure trusted destinations. Some providers do not implement `/models`, return only the first page, or require permissions beyond chat. Errors are shown without response bodies. The agent and shared settings dialogs each allow choosing a returned model, but the selection must be saved. Discovery and tests consume provider requests outside an individual project's budget.
+Model listing is a privileged server-side network request to a founder-selected URL and can reach the server's private network; only configure trusted destinations. Some providers do not implement `/models`, return only the first page, or require permissions beyond chat. At most 4 MB and 5,000 entries from the first page are processed; truncation and `has_more` are reported, but further pages are not automatically fetched. A listing does not prove a model supports chat, JSON mode, or the account's billing requirements. The agent and shared settings dialogs each allow choosing a returned model, but the selection must be saved. Discovery and tests consume provider requests outside an individual project's budget.
+
+The browser's HTTP 502 is **the local application's response**, not necessarily an upstream 502. Discovery errors retain the legacy `detail` string and include a non-secret `code` (and `upstream_status` only if a response was received). The UI shows actionable messages for HTTP authentication, redirects, timeouts, TLS, DNS, proxy, and malformed responses; network classification is best-effort and a proxy may itself generate the upstream status. Error bodies, raw exception text, URLs and keys are not included in this diagnostic. Never disable TLS verification to work around a certificate problem; review the network's trusted CA configuration instead.
+
+## TokenRouter
+
+These similarly named services are **not interchangeable**. Select the exact domain associated with your API key and verify it with that account's documentation:
+
+| Preset | Base URL | Documentation |
+|---|---|---|
+| `tokenrouter-com` | `https://api.tokenrouter.com/v1` | [.com setup](https://www.tokenrouter.com/docs/zcode-setup/) |
+| `tokenrouter-me` | `https://tokenrouter.me/v1` | [.me API](https://docs.tokenrouter.me/) |
+| `tokenrouter-io` | `https://api.tokenrouter.io/v1` | [.io models](https://www.tokenrouter.io/docs/models) |
+| `token-router-org` | `https://beta.token-router.org/v1` | [.org API](https://docs.token-router.org/reference/api/) |
+
+The configured base URL is editable, and the app sends `GET <base>/models` with `Authorization: Bearer <API key>` to that destination only; do not append `/models` or `/chat/completions` to the base. Redirects are not followed and neither another domain nor a public pricing catalog is silently substituted on failure. Leave the OpenRouter-only zero-price filter unchecked. The caller can select an ID from the `data` list without first naming or saving a model. Local HTTP/TLS doubles exercise this contract for each preset, but **no real TokenRouter account or API key has been tested**; a user's local 502 cannot be diagnosed from the browser status alone.
 
 ## Arena API
 

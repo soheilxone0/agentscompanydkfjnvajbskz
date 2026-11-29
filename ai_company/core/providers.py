@@ -8,8 +8,9 @@ A provider's model list and prices are untrusted and can change.
 from __future__ import annotations
 
 import json
-import math
 import re
+import socket
+import ssl
 from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, List
 from urllib.parse import urlsplit
@@ -68,7 +69,37 @@ def _openrouter_free(row: Dict[str, Any], provider: str, base_url: str) -> bool:
 
 
 class DiscoveryError(ValueError):
-    """Sanitized model-list error safe for the console."""
+    """Sanitized model-list error with a shareable, non-secret category."""
+
+    def __init__(self, message: str, *, code: str = "unknown", upstream_status: int | None = None):
+        super().__init__(message)
+        self.code = code
+        self.upstream_status = upstream_status
+
+
+def _connection_error_code(exc: Exception) -> str:
+    """Classify best-effort without returning URLs or exception text to users."""
+    if isinstance(exc, httpx.ProxyError):
+        return "proxy_error"
+    if isinstance(exc, httpx.ConnectError):
+        current: BaseException | None = exc
+        # HTTPX/httpcore may wrap the OS error more than once. Follow a bounded
+        # cause chain and use message hints only if the native type is hidden.
+        for _ in range(8):
+            if current is None:
+                break
+            if isinstance(current, ssl.SSLError):
+                return "tls_error"
+            if isinstance(current, socket.gaierror):
+                return "dns_error"
+            current = current.__cause__
+        text = str(exc).lower()
+        if any(part in text for part in ("certificate verify failed", "certificate_verify_failed", "ssl: cert")):
+            return "tls_error"
+        if any(part in text for part in ("getaddrinfo", "name or service not known", "name resolution",
+                                          "no such host", "nodename nor servname")):
+            return "dns_error"
+    return "connection_error"
 
 
 async def discover_models(llm: Any, *, free_only: bool = False) -> Dict[str, Any]:
@@ -81,7 +112,7 @@ async def discover_models(llm: Any, *, free_only: bool = False) -> Dict[str, Any
     provider = str(getattr(llm, "provider", ""))
     base_url = str(getattr(llm, "base_url", "")).rstrip("/")
     if not base_url or provider in {"mock", "offline", "deterministic"}:
-        raise DiscoveryError("Model discovery is not available for the simulator")
+        raise DiscoveryError("Model discovery is not available for the simulator", code="simulator")
     key = str(getattr(llm, "api_key", "") or "")
     headers = {"Accept": "application/json"}
     if provider in {"anthropic", "claude"}:
@@ -95,24 +126,27 @@ async def discover_models(llm: Any, *, free_only: bool = False) -> Dict[str, Any
                                      event_hooks=async_hooks("model_discovery", getattr(llm, "db", None))) as client:
             async with client.stream("GET", base_url + "/models", headers=headers) as response:
                 if response.status_code != 200:
-                    raise DiscoveryError(f"Model list returned HTTP {response.status_code}")
+                    raise DiscoveryError(f"Model list returned HTTP {response.status_code}",
+                                         code="upstream_http", upstream_status=response.status_code)
                 async for chunk in response.aiter_bytes():
                     body.extend(chunk)
                     if len(body) > 4_000_000:
-                        raise DiscoveryError("Model list is too large")
+                        raise DiscoveryError("Model list is too large", code="response_too_large")
     except DiscoveryError:
         raise
     except httpx.TimeoutException as exc:
-        raise DiscoveryError("Model list request timed out") from exc
-    except (httpx.HTTPError, ValueError) as exc:
-        raise DiscoveryError("Model list connection failed") from exc
+        raise DiscoveryError("Model list request timed out", code="timeout") from exc
+    except httpx.DecodingError as exc:
+        raise DiscoveryError("Provider did not return a valid model list", code="invalid_response") from exc
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
+        raise DiscoveryError("Model list connection failed", code=_connection_error_code(exc)) from exc
     try:
         payload = json.loads(body)
-    except (ValueError, UnicodeDecodeError) as exc:
-        raise DiscoveryError("Provider did not return a valid model list") from exc
+    except (ValueError, UnicodeDecodeError, RecursionError) as exc:
+        raise DiscoveryError("Provider did not return a valid model list", code="invalid_response") from exc
     rows = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(rows, list):
-        raise DiscoveryError("Provider did not return a compatible model list")
+        raise DiscoveryError("Provider did not return a compatible model list", code="invalid_response")
     result: List[Dict[str, Any]] = []
     seen: set[str] = set()
     # Restrict what the untrusted provider can write into the UI or into a
@@ -134,6 +168,8 @@ async def discover_models(llm: Any, *, free_only: bool = False) -> Dict[str, Any
         result.append({"id": model_id, "name": label[:200], "free_listed": free})
     # Put listed-zero-price models first, so they are easy to find.
     result.sort(key=lambda item: (not item["free_listed"], item["id"].lower()))
-    return {"provider": provider, "models": result[:500], "truncated": len(result) > 500 or len(rows) > 5000,
+    # Return every accepted item in the bounded first page. Previously a
+    # second 500-item cap silently hid later models from large catalogs.
+    return {"provider": provider, "models": result, "truncated": len(rows) > 5000,
             "has_more": bool(payload.get("has_more")) if isinstance(payload, dict) else False,
             "note": "Model availability, pricing and terms can change. Zero listed prices are not a billing guarantee."}

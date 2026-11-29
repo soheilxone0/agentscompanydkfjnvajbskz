@@ -6,12 +6,13 @@ import json
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Body, Header, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, SecretStr
 
 from ..core.bus import get_bus
 from ..core.evaluation import normalize_goals
 from ..core.integrations import Integrations, validate_app_url
-from ..core.llm import build_llm, call_llm, model_credential_audience, model_output_truncated, parse_json, resolve_model_config, safe_model_error, validate_base_url
+from ..core.llm import build_llm, call_llm, model_credential_audience, model_output_truncated, normalize_model_api_key, parse_json, resolve_model_config, safe_model_error, validate_base_url
 from ..core.resource_limits import ResourcePolicy
 from ..core.vault import Vault, VaultError
 from ..models import AppConnection, CompanyProfile, ModelConfig, new_id
@@ -205,7 +206,12 @@ Recommend missing roles only; do not claim they have been hired. The founder mus
             llm = build_llm(settings, cfg, db=service.db, temporary_api_key=key)
             return await discover_models(llm, free_only=payload.free_only)
         except DiscoveryError as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
+            # The local 502 is not necessarily the provider's HTTP status.
+            # Keep the old string detail for API clients, and expose only a
+            # fixed category and optional status, never upstream error bodies.
+            return JSONResponse(status_code=502, headers={"Cache-Control": "no-store"},
+                                content={"detail": str(exc), "code": exc.code,
+                                         "upstream_status": exc.upstream_status})
         except (DirectoryError, ValueError, VaultError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -245,11 +251,12 @@ Recommend missing roles only; do not claim they have been hired. The founder mus
                 vault.delete("company")
                 cfg.api_key_ref = None
             elif payload.api_key and payload.api_key.get_secret_value():
+                secret = normalize_model_api_key(payload.api_key.get_secret_value())
                 effective = resolve_model_config(settings, None, {"default_model": cfg.model_dump()})
-                vault.put("company", payload.api_key.get_secret_value(),
+                vault.put("company", secret,
                           audience=model_credential_audience(effective.provider, effective.base_url))
                 cfg.api_key_ref = "company"
-        except VaultError as exc:
+        except (ValueError, VaultError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         profile.default_model = cfg
         service.db.save_company(profile)

@@ -17,12 +17,14 @@ const headers = {'X-Founder-Token': token};
       observed.push({method:req.method, path:req.url, auth:req.headers.authorization||'',
         model:req.method==='POST' ? JSON.parse(Buffer.concat(chunks).toString('utf8')).model : undefined});
       const rejected = req.method==='GET' && req.headers.authorization==='Bearer local-rejected-key';
+      const upstreamFailure = req.method==='GET' && req.headers.authorization==='Bearer local-upstream-error';
       const body = JSON.stringify(rejected ? {error:'local-rejected-key must never be displayed'}
+        : upstreamFailure ? {error:'local-upstream-error private body'}
         : req.method === 'GET' && req.url === '/v1/models'
-        ? {data:[{id:'local/arena-test'}, {id:'coding-router-preview'}]}
+        ? {data:[{id:'local/arena-test'}, {id:'local/tokenrouter-test'}, {id:'coding-router-preview'}]}
         : {choices:[{message:{content:'Local test model'},finish_reason:'stop'}],
            usage:{prompt_tokens:19,completion_tokens:7}});
-      res.writeHead(rejected ? 401 : 200, {'Content-Type':'application/json','Content-Length':Buffer.byteLength(body)});
+      res.writeHead(rejected ? 401 : upstreamFailure ? 502 : 200, {'Content-Type':'application/json','Content-Length':Buffer.byteLength(body)});
       res.end(body);
     });
   });
@@ -80,14 +82,35 @@ const headers = {'X-Founder-Token': token};
     await page.fill('#model-form [name=api_key]','will-be-cleared');
     await page.fill('#model-url',localUrl+'/changed');
     assert.equal(await page.inputValue('#model-form [name=api_key]'),'');
+    await page.locator('#model-url').pressSequentially('x');
+    assert((await page.locator('#model-discovery-status').innerText()).includes('کلید واردشده برای جلوگیری از ارسال اشتباه پاک شد'));
     await page.fill('#model-url',localUrl);
+    // A malformed pasted token fails locally, without an HTTP request or echo.
+    await page.fill('#model-form [name=api_key]','local invalid key');
+    const priorRequests=observed.length;
+    let discovered=page.waitForResponse(r=>r.url().endsWith('/api/model/discover')&&r.request().method()==='POST');
+    await page.click('#discover-models');assert.equal((await discovered).status(),400);
+    await page.waitForFunction(()=>document.querySelector('#model-discovery-status')?.textContent.includes('کلید API نامعتبر است'));
+    assert.equal(observed.length,priorRequests);
+    assert(!(await page.locator('#model-discovery-status').innerText()).includes('local invalid key'));
     // Authentication errors should be actionable and not reveal a key.
     await page.fill('#model-form [name=api_key]','local-rejected-key');
-    let discovered=page.waitForResponse(r=>r.url().endsWith('/api/model/discover')&&r.request().method()==='POST');
+    discovered=page.waitForResponse(r=>r.url().endsWith('/api/model/discover')&&r.request().method()==='POST');
+    await page.click('#discover-models');
+    const rejection=await discovered;
+    assert.equal(rejection.status(),502);
+    assert.equal((await rejection.json()).upstream_status,401);
+    await page.waitForFunction(()=>document.querySelector('#model-discovery-status')?.textContent.includes('کلید API پذیرفته نشد'));
+    const rejectionText=await page.locator('#model-discovery-status').innerText();
+    assert(rejectionText.includes('HTTP 401')&&rejectionText.includes('upstream_http/401')&&rejectionText.includes('پاسخ محلی راوینکاست'));
+    assert(!(rejectionText.includes('local-rejected-key')));
+    assert(await page.locator('#model-discovery-status').evaluate(el=>el.classList.contains('discovery-error')));
+    await page.fill('#model-form [name=api_key]','local-upstream-error');
+    discovered=page.waitForResponse(r=>r.url().endsWith('/api/model/discover')&&r.request().method()==='POST');
     await page.click('#discover-models');
     assert.equal((await discovered).status(),502);
-    await page.waitForFunction(()=>document.querySelector('#model-discovery-status')?.textContent.includes('کلید API پذیرفته نشد'));
-    assert(!(await page.locator('#model-discovery-status').innerText()).includes('local-rejected-key'));
+    await page.waitForFunction(()=>document.querySelector('#model-discovery-status')?.textContent.includes('upstream_http/502'));
+    assert(!(await page.locator('#model-discovery-status').innerText()).includes('local-upstream-error'));
     await page.fill('#model-form [name=api_key]','local-arena-test-key');
     // Neither the selected provider nor the key has been saved yet.
     let shared=await (await page.request.get(base+'/api/model/shared',{headers})).json();
@@ -119,6 +142,62 @@ const headers = {'X-Founder-Token': token};
     await page.waitForFunction(()=>document.querySelector('#model-test-result')?.textContent.includes('اتصال مدل موفق بود'));
     assert(observed.some(r=>r.method==='GET'&&r.path==='/v1/models'&&r.auth==='Bearer local-arena-test-key'));
     assert(observed.some(r=>r.method==='POST'&&r.path==='/v1/chat/completions'&&r.model==='local/arena-test'&&r.auth==='Bearer local-arena-test-key'));
+
+    // TokenRouter's named preset, before saving and without a model name. All
+    // actual requests go to this disposable stub, not a real account/service.
+    await page.selectOption('#model-provider','tokenrouter-com');
+    assert.equal(await page.inputValue('#model-url'),'https://api.tokenrouter.com/v1');
+    assert.equal(await page.inputValue('#model-name'),'');
+    assert(await page.evaluate(()=>!!(document.querySelector('#discover-models').compareDocumentPosition(document.querySelector('#model-name'))&Node.DOCUMENT_POSITION_FOLLOWING)));
+    await page.fill('#model-url',localUrl);
+    await page.fill('#model-form [name=api_key]','  Bearer local-tokenrouter-key  ');
+    discovered=page.waitForResponse(r=>r.url().endsWith('/api/model/discover')&&r.request().method()==='POST');
+    await page.click('#discover-models');
+    const tokenrouterPreview=await discovered;
+    assert.equal(tokenrouterPreview.status(),200);
+    const previewBody=tokenrouterPreview.request().postDataJSON();
+    assert.equal(previewBody.provider,'tokenrouter-com');assert(!('model' in previewBody));
+    assert.equal((await (await page.request.get(base+'/api/model/shared',{headers})).json()).effective.provider,'arena');
+    await page.waitForSelector('#model-discovered option[value="local/tokenrouter-test"]',{state:'attached'});
+    assert.equal(await page.inputValue('#model-name'),'');
+    await page.selectOption('#model-discovered','local/tokenrouter-test');
+    assert.equal(await page.inputValue('#model-name'),'local/tokenrouter-test');
+    // A changed key invalidates a choice made against the previous listing.
+    await page.fill('#model-form [name=api_key]','different-key');
+    assert.equal(await page.inputValue('#model-name'),'');
+    assert.equal(await page.locator('#model-discovered option[value="local/tokenrouter-test"]').count(),0);
+    await page.fill('#model-form [name=api_key]','  Bearer local-tokenrouter-key  ');
+    discovered=page.waitForResponse(r=>r.url().endsWith('/api/model/discover')&&r.request().method()==='POST');
+    await page.click('#discover-models');assert.equal((await discovered).status(),200);
+    await page.waitForSelector('#model-discovered option[value="local/tokenrouter-test"]',{state:'attached'});
+    await page.selectOption('#model-discovered','local/tokenrouter-test');
+    saved=page.waitForResponse(r=>r.url().endsWith('/api/model/shared')&&r.request().method()==='PUT');
+    await page.click('#model-form button[type=submit]');assert.equal((await saved).status(),200);
+    await page.waitForFunction(()=>document.querySelector('#model-form').getAttribute('aria-busy')==='false');
+    const tokenrouterTest=page.waitForResponse(r=>r.url().endsWith('/api/model/test')&&r.request().method()==='POST');
+    await page.click('#test-model');
+    const tokenrouterResult=await (await tokenrouterTest).json();
+    assert(tokenrouterResult.ok&&tokenrouterResult.provider==='tokenrouter-com'&&tokenrouterResult.model==='local/tokenrouter-test');
+    assert(observed.some(r=>r.method==='GET'&&r.path==='/v1/models'&&r.auth==='Bearer local-tokenrouter-key'));
+    assert(observed.some(r=>r.method==='POST'&&r.path==='/v1/chat/completions'&&r.model==='local/tokenrouter-test'&&r.auth==='Bearer local-tokenrouter-key'));
+    // Inheritance uses the saved shared destination and key, also before an
+    // agent-specific model is saved.
+    await page.click('[data-view=agents]');
+    await page.waitForSelector('[data-agent="researcher"]');await page.click('[data-agent="researcher"]');
+    await page.waitForSelector('#dialog[open] #agent-discover');
+    assert.equal(await page.inputValue('#agent-form select[name=provider]'),'inherit');
+    discovered=page.waitForResponse(r=>r.url().endsWith('/api/model/discover')&&r.request().method()==='POST');
+    await page.click('#agent-discover');assert.equal((await discovered).status(),200);
+    await page.waitForSelector('#agent-discovered option[value="local/tokenrouter-test"]',{state:'attached'});
+    await page.selectOption('#agent-discovered','local/tokenrouter-test');
+    let inheritedSave=page.waitForResponse(r=>r.url().endsWith('/api/agents/researcher/settings')&&r.request().method()==='PATCH');
+    await page.click('#agent-form button[type=submit]');assert.equal((await inheritedSave).status(),200);
+    await page.waitForSelector('#dialog[open]',{state:'hidden'});
+    const inheritedTest=await (await page.request.post(base+'/api/model/test',{headers,data:{agent_id:'researcher'}})).json();
+    assert(inheritedTest.ok&&inheritedTest.provider==='tokenrouter-com'&&inheritedTest.model==='local/tokenrouter-test');
+    assert(observed.some(r=>r.method==='POST'&&r.auth==='Bearer local-tokenrouter-key'&&r.model==='local/tokenrouter-test'));
+    assert.equal((await page.request.patch(base+'/api/agents/researcher/settings',{headers,data:{provider:'inherit',model:'inherit',base_url:null,clear_api_key:true}})).status(),200);
+
     // The local request also exercises the body-byte meter, not an internet
     // bill. Restore mock before creating any project.
     let result = await page.request.put(base+'/api/model/shared', {headers, data:{provider:'mock',model:'company-mock-1',clear_api_key:true}});
@@ -194,6 +273,26 @@ const headers = {'X-Founder-Token': token};
     await page.waitForFunction(()=>document.querySelector('#agent-test-result')?.textContent.includes('اتصال مدل موفق بود'));
     assert(observed.some(r=>r.method==='GET'&&r.path==='/v1/models'&&r.auth==='Bearer local-agent-test-key'));
     assert(observed.some(r=>r.method==='POST'&&r.path==='/v1/chat/completions'&&r.model==='local/arena-test'&&r.auth==='Bearer local-agent-test-key'));
+    // Independent TokenRouter agent: switching domains discards a typed key;
+    // a new key discovers, saves and tests without entering any model name.
+    await page.fill('#agent-form input[name=api_key]','discard-on-switch');
+    await page.selectOption('#agent-form select[name=provider]','tokenrouter-me');
+    assert.equal(await page.inputValue('#agent-form input[name=api_key]'),'');
+    assert.equal(await page.inputValue('#agent-form input[name=base_url]'),'https://tokenrouter.me/v1');
+    assert.equal(await page.inputValue('#agent-form input[name=model]'),'');
+    await page.fill('#agent-form input[name=base_url]',localUrl);
+    await page.fill('#agent-form input[name=api_key]','  Bearer local-agent-router-key  ');
+    discovered=page.waitForResponse(r=>r.url().endsWith('/api/model/discover')&&r.request().method()==='POST');
+    await page.click('#agent-discover');assert.equal((await discovered).status(),200);
+    await page.waitForSelector('#agent-discovered option[value="local/tokenrouter-test"]',{state:'attached'});
+    await page.selectOption('#agent-discovered','local/tokenrouter-test');
+    await saveAndReopenAgent();
+    const routerAgentTest=page.waitForResponse(r=>r.url().endsWith('/api/model/test')&&r.request().method()==='POST');
+    await page.click('#dialog [data-test-agent="researcher"]');
+    const routerAgentResult=await (await routerAgentTest).json();
+    assert(routerAgentResult.ok&&routerAgentResult.provider==='tokenrouter-me'&&routerAgentResult.model==='local/tokenrouter-test');
+    assert(observed.some(r=>r.method==='GET'&&r.path==='/v1/models'&&r.auth==='Bearer local-agent-router-key'));
+    assert(observed.some(r=>r.method==='POST'&&r.path==='/v1/chat/completions'&&r.model==='local/tokenrouter-test'&&r.auth==='Bearer local-agent-router-key'));
     // Restore the simulated provider and delete the temporary agent key before readiness.
     await page.selectOption('#agent-form select[name=provider]','inherit');
     await page.check('#agent-form input[name=clear_api_key]');
@@ -291,16 +390,18 @@ const headers = {'X-Founder-Token': token};
     assert.equal((await mobile.request.put(base+'/api/resources/limits',{headers,data:{}})).status(),200);
     await mobile.click('#mobile-menu');await mobile.click('[data-view=models]');
     await mobile.waitForFunction(()=>document.querySelector('#model-form').getAttribute('aria-busy')==='false');
-    await mobile.selectOption('#model-provider','arena');await mobile.fill('#model-url',localUrl);
-    await mobile.fill('#model-form [name=api_key]','mobile-local-key');
+    await mobile.selectOption('#model-provider','tokenrouter-com');assert.equal(await mobile.inputValue('#model-name'),'');
+    await mobile.fill('#model-url',localUrl);await mobile.fill('#model-form [name=api_key]','mobile-local-key');
     const mobileDiscovery=mobile.waitForResponse(r=>r.url().endsWith('/api/model/discover')&&r.request().method()==='POST');
     await mobile.click('#discover-models');assert.equal((await mobileDiscovery).status(),200);
-    await mobile.waitForSelector('#model-discovered option[value="local/arena-test"]',{state:'attached'});
+    await mobile.waitForSelector('#model-discovered option[value="local/tokenrouter-test"]',{state:'attached'});
+    await mobile.selectOption('#model-discovered','local/tokenrouter-test');
+    assert.equal(await mobile.inputValue('#model-name'),'local/tokenrouter-test');
     assert(observed.some(r=>r.method==='GET'&&r.auth==='Bearer mobile-local-key'));
     assert.equal(await mobile.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, 'mobile model view overflow');
     assert.deepEqual(errors, []);
     await mobile.close();
-    console.log('PASS: Arena preset, discovery and connection via local stub; mock readiness, resource controls and desktop/mobile UI.');
+    console.log('PASS: Arena and TokenRouter discovery/connection via local stub; inheritance, mock readiness, resource controls and desktop/mobile UI.');
   } finally {
     if (releaseOld) releaseOld();
     if (browser) await browser.close();

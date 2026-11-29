@@ -56,6 +56,8 @@ Base URL `http://localhost:8088`; interactive OpenAPI documentation at `/docs`. 
 
 Native installation, registration and execution require founder authentication and `COMPANY_NATIVE_APPS_ENABLED=true`. An agent may propose a small scene only when explicitly granted Blender access and already a member of the chosen project; a separate `{"confirmed":true}` request runs it. Unity registration is not Unity project execution. Native applications are host processes, not a sandbox. The installer and real Blender/Windows/GB10 operation have not been proven here. See [native applications](native-apps.md). Model discovery and GitHub research also require founder authentication and may send data outside the server; they are not part of the project execution budget. Free pricing is provider-reported, not guaranteed.
 
+`POST /api/model/discover` accepts e.g. `{"provider":"tokenrouter-com","api_key":"<key>"}` or an `agent_id` with `provider: "inherit"`; a model name and prior save are not required. With no provider it uses the saved settings. On discovery failure its local 502 preserves the string `detail` and adds `code` plus nullable `upstream_status`: e.g. `{"detail":"Model list returned HTTP 401","code":"upstream_http","upstream_status":401}`. Other fixed codes include `timeout`, `tls_error`, `dns_error`, `proxy_error`, `connection_error`, `invalid_response`, `response_too_large`, and `simulator`. Network classification is best-effort; a status may originate from a proxy. No upstream response body, raw exception, URL, or key is returned. Configuration errors remain 400. See [models](models.md) for key normalization and limits.
+
 ## One-document example
 
 ```bash

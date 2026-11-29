@@ -17,7 +17,7 @@ datas = [
     (str(ROOT / 'LICENSE'), 'ai_company/ui/licenses'),
     (str(NOTICE), 'ai_company/ui/licenses'),
 ]
-datas += collect_data_files('docx') + collect_data_files('pypdf')
+datas += collect_data_files('docx') + collect_data_files('pypdf') + collect_data_files('certifi')
 datas += copy_metadata('openagents')
 
 analysis = Analysis(

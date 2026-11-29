@@ -7,11 +7,14 @@ mock/stub models are used. This does not test a real AI model or real Workspace.
 from __future__ import annotations
 
 import io
+import ipaddress
 import json
 import os
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -43,6 +46,59 @@ class StubModel(BaseHTTPRequestHandler):
 
     def log_message(self, *args) -> None:
         pass
+
+
+class TLSModel(BaseHTTPRequestHandler):
+    received: list[tuple[str, str]] = []
+
+    def do_GET(self) -> None:
+        self.received.append((self.path, self.headers.get("Authorization", "")))
+        valid = self.path == "/v1/models" and self.headers.get("Authorization") == "Bearer tls-test-key"
+        payload = json.dumps({"data": [{"id": "tls/test-model"}]} if valid else {"error": "bad request"}).encode()
+        self.send_response(200 if valid else 401)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def log_message(self, *args) -> None:
+        pass
+
+
+def local_tls_model(root: Path) -> tuple[ThreadingHTTPServer, Path]:
+    """Disposable HTTPS stub with a private CA; never contacts a provider."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+    now = datetime.now(timezone.utc)
+    ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Ravinqa smoke test CA")])
+    ca = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(ca_key.public_key())
+          .serial_number(x509.random_serial_number()).not_valid_before(now - timedelta(minutes=1))
+          .not_valid_after(now + timedelta(days=1))
+          .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+          .sign(ca_key, hashes.SHA256()))
+    leaf_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    leaf = (x509.CertificateBuilder().subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "127.0.0.1")]))
+            .issuer_name(name).public_key(leaf_key.public_key()).serial_number(x509.random_serial_number())
+            .not_valid_before(now - timedelta(minutes=1)).not_valid_after(now + timedelta(days=1))
+            .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+            .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]), critical=False)
+            .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+            .sign(ca_key, hashes.SHA256()))
+    ca_file, cert_file, key_file = root / "test-ca.pem", root / "test-server.pem", root / "test-server-key.pem"
+    ca_file.write_bytes(ca.public_bytes(serialization.Encoding.PEM))
+    cert_file.write_bytes(leaf.public_bytes(serialization.Encoding.PEM))
+    key_file.write_bytes(leaf_key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                                 serialization.NoEncryption()))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), TLSModel)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(certfile=str(cert_file), keyfile=str(key_file))
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, ca_file
 
 
 def request(base: str, path: str, *, method: str = "GET", token: str = "", payload=None,
@@ -150,6 +206,7 @@ def run(executable: Path | None) -> None:
     stub = ThreadingHTTPServer(("127.0.0.1", 0), StubModel)
     threading.Thread(target=stub.serve_forever, daemon=True).start()
     process = None
+    tls_stub = None
     with tempfile.TemporaryDirectory(prefix="ravinqa-win-smoke-") as temp:
         root = Path(temp)
         work = root / "outside checkout"
@@ -162,9 +219,9 @@ def run(executable: Path | None) -> None:
             command = [str(copied)]
         env = dict(os.environ)
         for name in list(env):
-            if name.startswith(("COMPANY_", "OPENAGENTS_", "RAVINQA_")) or name in {"PYTHONPATH", "HOST", "PORT"}:
+            if name.startswith(("COMPANY_", "OPENAGENTS_", "RAVINQA_")) or name in {"PYTHONPATH", "HOST", "PORT", "SSL_CERT_FILE", "SSL_CERT_DIR"}:
                 env.pop(name, None)
-        env.update(LOCALAPPDATA=str(root / "localappdata"), RAVINQA_NO_BROWSER="1", RAVINQA_PORT=str(choose_port()),
+        env.update(NO_PROXY="127.0.0.1,localhost", LOCALAPPDATA=str(root / "localappdata"), RAVINQA_NO_BROWSER="1", RAVINQA_PORT=str(choose_port()),
                    COMPANY_LLM_PROVIDER="mock", COMPANY_EMBEDDING_PROVIDER="hashing", COMPANY_MAX_TURNS="120",
                    COMPANY_MAX_ROUNDS="1", COMPANY_MAX_SECONDS="120", COMPANY_EVOLUTION="true")
         if source_mode:
@@ -296,6 +353,24 @@ def run(executable: Path | None) -> None:
                                                  cwd=ROOT, env=browser_env, capture_output=True, text=True, timeout=120)
                         assert browser.returncode == 0, browser.stdout + browser.stderr
                         print(browser.stdout.strip())
+                # Verify that the actual launcher enforces TLS, reports an
+                # untrusted certificate safely, and accepts the same local
+                # endpoint only after an explicitly trusted test CA is set.
+                TLSModel.received.clear()
+                tls_stub, test_ca = local_tls_model(root)
+                tls_body = {"provider": "tokenrouter-com", "base_url": f"https://127.0.0.1:{tls_stub.server_port}/v1",
+                            "api_key": "  Bearer tls-test-key  "}
+                failure = request(base, "/api/model/discover", method="POST", token=token, payload=tls_body, expected=502)
+                assert failure["code"] == "tls_error" and "tls-test-key" not in json.dumps(failure)
+                assert not TLSModel.received
+                stop(process)
+                env["SSL_CERT_FILE"] = str(test_ca)
+                process = start()
+                wait_ready(process, base)
+                listed = request(base, "/api/model/discover", method="POST", token=token, payload=tls_body)
+                assert listed["models"][0]["id"] == "tls/test-model" and "tls-test-key" not in json.dumps(listed)
+                assert TLSModel.received == [("/v1/models", "Bearer tls-test-key")]
+                print("PASS: verified TLS and unsaved TokenRouter discovery against a local HTTPS stub.")
                 stop(process)
                 # Confirm the packaged SDK is discoverable when Workspace is
                 # enabled; no live Workspace server or credentials are used.
@@ -324,6 +399,9 @@ def run(executable: Path | None) -> None:
                 print(log.read_text(encoding="utf-8", errors="replace")[-16000:], file=sys.stderr)
                 raise
             finally:
+                if tls_stub:
+                    tls_stub.shutdown()
+                    tls_stub.server_close()
                 stub.shutdown()
                 stub.server_close()
 

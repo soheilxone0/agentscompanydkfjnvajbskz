@@ -1089,12 +1089,31 @@ def validate_base_url(url: str) -> None:
     from urllib.parse import urlsplit
     try:
         parsed = urlsplit(url)
+        _ = parsed.port  # also reject malformed or out-of-range ports
         valid = parsed.scheme in {"http", "https"} and parsed.hostname and not parsed.username and not parsed.password
         # Credentials belong in the vault, never in a URL or logs.
         if not valid or parsed.query or parsed.fragment:
             raise ValueError
     except ValueError as exc:
         raise ValueError("Model base URL must be an http(s) URL without credentials, query or fragment") from exc
+
+
+def normalize_model_api_key(value: str) -> str:
+    """Normalize newly entered model keys, never exposing their value in errors.
+
+    API keys are HTTP header tokens. Allow a copied Bearer prefix and outer
+    whitespace, but reject embedded whitespace, control chars and non-ASCII
+    rather than sending a malformed header or accidentally reusing a saved key.
+    Existing vault/environment secrets are left untouched.
+    """
+    message = "The model API key must be a non-empty single-line ASCII key without spaces (maximum 4096 characters)"
+    if not value or len(value) > 4096 or "\r" in value or "\n" in value:
+        raise ValueError(message)
+    key = value.strip()
+    key = re.sub(r"^Bearer(?:[ \t]+|$)", "", key, count=1, flags=re.IGNORECASE).strip()
+    if not key or any(not "!" <= char <= "~" for char in key):
+        raise ValueError(message)
+    return key
 
 
 def build_llm(settings: Settings, model_cfg: Optional[ModelConfig] = None, *, db=None,
@@ -1119,10 +1138,7 @@ def build_llm(settings: Settings, model_cfg: Optional[ModelConfig] = None, *, db
     # A newly typed key belongs to the explicitly selected form destination;
     # never persist it here or fall back to a different saved credential.
     if temporary_api_key is not None:
-        if (not temporary_api_key or len(temporary_api_key) > 4096
-                or "\r" in temporary_api_key or "\n" in temporary_api_key):
-            raise ValueError("The API key must be a non-empty single line of at most 4096 characters")
-        api_key = temporary_api_key
+        api_key = normalize_model_api_key(temporary_api_key)
     else:
         # An environment secret belongs only to its configured provider/URL; a
         # per-agent or company override must not silently send it elsewhere.

@@ -373,3 +373,178 @@ def test_missing_or_unsupported_discovery_is_honest(client, company, monkeypatch
     mock_http(monkeypatch, lambda request: httpx.Response(404, text="private provider body"))
     response = client.post("/api/model/discover", headers=headers, json={})
     assert response.status_code == 502 and "404" in response.text and "private provider body" not in response.text
+
+
+@pytest.mark.parametrize("provider,base_url", [
+    ("tokenrouter-com", "https://api.tokenrouter.com/v1"),
+    ("tokenrouter-me", "https://tokenrouter.me/v1"),
+    ("tokenrouter-io", "https://api.tokenrouter.io/v1"),
+    ("token-router-org", "https://beta.token-router.org/v1"),
+])
+def test_tokenrouter_unsaved_list_select_save_and_inherit(client, company, monkeypatch, provider, base_url):
+    """Endpoint and Bearer contract via a double; this is not a real account."""
+    from ai_company.core.vault import Vault
+
+    headers = auth(company)
+    db = company["service"].db
+    original = db.get_company()
+    seen = []
+    def handler(req):
+        seen.append((req.method, str(req.url), req.headers.get("authorization")))
+        assert req.headers["authorization"] == "Bearer tokenrouter-test-key"
+        if req.method == "GET":
+            assert str(req.url) == base_url + "/models"
+            return httpx.Response(200, json={"object": "list", "data": [
+                {"id": "vendor/model-a", "object": "model"},
+                {"id": "vendor/model-b", "name": "Model B"},
+            ]})
+        assert str(req.url) == base_url + "/chat/completions"
+        assert json.loads(req.content)["model"] == "vendor/model-b"
+        return httpx.Response(200, json={"choices": [{"message": {"content": "test answer"}}]})
+    mock_http(monkeypatch, handler)
+    # No model and no preliminary save. A copied Bearer prefix and surrounding
+    # spaces must not produce a double Bearer header or a different saved key.
+    entered = "  Bearer tokenrouter-test-key  "
+    preview = client.post("/api/model/discover", headers=headers,
+                          json={"provider": provider, "api_key": entered})
+    assert preview.status_code == 200 and "tokenrouter-test-key" not in preview.text
+    assert preview.json()["provider"] == provider
+    assert [row["id"] for row in preview.json()["models"]] == ["vendor/model-a", "vendor/model-b"]
+    assert db.get_company() == original and not Vault(company["settings"], db).has("company")
+    saved = client.put("/api/model/shared", headers=headers,
+                       json={"provider": provider, "model": "vendor/model-b", "api_key": entered})
+    assert saved.status_code == 200 and "tokenrouter-test-key" not in saved.text
+    assert client.post("/api/model/discover", headers=headers, json={}).status_code == 200
+    assert client.post("/api/model/discover", headers=headers,
+                       json={"agent_id": "researcher", "provider": "inherit"}).status_code == 200
+    result = client.post("/api/model/test", headers=headers, json={}).json()
+    assert result["ok"] and result["provider"] == provider and not result["simulated"]
+    assert seen == [("GET", base_url + "/models", "Bearer tokenrouter-test-key")] * 3 + [
+        ("POST", base_url + "/chat/completions", "Bearer tokenrouter-test-key")]
+
+
+def test_tokenrouter_domain_isolation_and_agent_own_key(client, company, monkeypatch):
+    headers = auth(company)
+    seen = []
+    def handler(req):
+        seen.append((str(req.url), req.headers.get("authorization")))
+        return httpx.Response(200, json={"data": [{"id": "vendor/model"}]})
+    mock_http(monkeypatch, handler)
+    assert client.put("/api/model/shared", headers=headers,
+        json={"provider": "tokenrouter-com", "model": "shared", "api_key": "com-key"}).status_code == 200
+    # The saved .com key is never sent to .me, even on an otherwise valid form.
+    other = client.post("/api/model/discover", headers=headers, json={"provider": "tokenrouter-me"})
+    assert other.status_code == 400 and not seen
+    own = client.post("/api/model/discover", headers=headers, json={
+        "agent_id": "researcher", "provider": "tokenrouter-me", "api_key": "  Bearer me-agent-key  "})
+    assert own.status_code == 200
+    assert seen == [("https://tokenrouter.me/v1/models", "Bearer me-agent-key")]
+    assert company["service"].directory.get("researcher").model.provider == "inherit"
+    saved = client.patch("/api/agents/researcher/settings", headers=headers, json={
+        "provider": "tokenrouter-me", "model": "vendor/model", "api_key": "  Bearer me-agent-key  "})
+    assert saved.status_code == 200 and "me-agent-key" not in saved.text
+    assert client.post("/api/model/discover", headers=headers, json={"agent_id": "researcher"}).status_code == 200
+    assert seen[-1] == ("https://tokenrouter.me/v1/models", "Bearer me-agent-key")
+    assert client.post("/api/model/discover", headers=headers, json={}).status_code == 200
+    assert seen[-1] == ("https://api.tokenrouter.com/v1/models", "Bearer com-key")
+
+
+@pytest.mark.parametrize("status", [302, 400, 401, 403, 404, 429, 500, 502])
+def test_discovery_exposes_sanitized_upstream_status_without_fallback(client, company, monkeypatch, status):
+    headers = auth(company)
+    secret = "never-show-this-key"
+    seen = []
+    def handler(req):
+        seen.append(str(req.url))
+        return httpx.Response(status, headers={"location": "https://other.example/models"},
+                              json={"error": f"private upstream body {secret}"})
+    mock_http(monkeypatch, handler)
+    response = client.post("/api/model/discover", headers=headers,
+                           json={"provider": "tokenrouter-com", "api_key": secret})
+    assert response.status_code == 502
+    assert response.json() == {"detail": f"Model list returned HTTP {status}",
+                               "code": "upstream_http", "upstream_status": status}
+    assert response.headers["cache-control"] == "no-store"
+    assert secret not in response.text and "private upstream" not in response.text
+    assert seen == ["https://api.tokenrouter.com/v1/models"]  # no redirects or pricing fallback
+
+
+@pytest.mark.parametrize("exception,code", [
+    (httpx.ConnectTimeout("private connection timed out"), "timeout"),
+    (httpx.ProxyError("private proxy error"), "proxy_error"),
+    (httpx.ConnectError("[SSL: CERTIFICATE_VERIFY_FAILED] private certificate error"), "tls_error"),
+    (httpx.ConnectError("getaddrinfo failed: private address"), "dns_error"),
+    (httpx.ConnectError("private network error"), "connection_error"),
+    (httpx.DecodingError("private malformed encoding"), "invalid_response"),
+])
+def test_discovery_categorizes_network_errors_without_exposing_exception(client, company, monkeypatch, exception, code):
+    headers = auth(company)
+    def handler(req):
+        raise exception
+    mock_http(monkeypatch, handler)
+    response = client.post("/api/model/discover", headers=headers,
+                           json={"provider": "tokenrouter-com", "api_key": "local-test-secret"})
+    assert response.status_code == 502 and response.json()["code"] == code
+    assert response.json()["upstream_status"] is None
+    assert "private" not in response.text and "local-test-secret" not in response.text
+
+
+@pytest.mark.parametrize("body", [b"not-json local-test-secret", b'{"models": []}', b'{"data": {}}'])
+def test_discovery_categorizes_incompatible_payload_without_echoing_it(client, company, monkeypatch, body):
+    headers = auth(company)
+    mock_http(monkeypatch, lambda req: httpx.Response(200, content=body))
+    response = client.post("/api/model/discover", headers=headers,
+                           json={"provider": "tokenrouter-com", "api_key": "local-test-secret"})
+    assert response.status_code == 502 and response.json()["code"] == "invalid_response"
+    assert "local-test-secret" not in response.text and "not-json" not in response.text
+
+
+def test_discovery_stream_size_bound_and_larger_catalog(client, company, monkeypatch):
+    headers = auth(company)
+    class Oversized(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for _ in range(5):
+                yield b"x" * 1_000_000
+    with monkeypatch.context() as patch:
+        mock_http(patch, lambda req: httpx.Response(200, stream=Oversized()))
+        response = client.post("/api/model/discover", headers=headers,
+                               json={"provider": "tokenrouter-com", "api_key": "synthetic-key"})
+        assert response.status_code == 502 and response.json()["code"] == "response_too_large"
+    models = [{"id": f"vendor/model-{n:04d}"} for n in range(601)]
+    mock_http(monkeypatch, lambda req: httpx.Response(200, json={"data": models}))
+    response = client.post("/api/model/discover", headers=headers,
+                           json={"provider": "tokenrouter-com", "api_key": "synthetic-key"})
+    assert response.status_code == 200 and len(response.json()["models"]) == 601
+    assert response.json()["models"][-1]["id"] == "vendor/model-0600"
+    assert response.json()["truncated"] is False
+    models.extend({"id": f"vendor/model-{n:04d}"} for n in range(601, 5001))
+    limited = client.post("/api/model/discover", headers=headers,
+                          json={"provider": "tokenrouter-com", "api_key": "synthetic-key"})
+    assert limited.status_code == 200 and len(limited.json()["models"]) == 5000
+    assert limited.json()["truncated"] is True
+
+
+def test_malformed_new_model_keys_are_rejected_without_reusing_saved_or_changing_it(client, company, monkeypatch):
+    headers = auth(company)
+    seen = []
+    def handler(req):
+        seen.append(req.headers.get("authorization"))
+        return httpx.Response(200, json={"data": [{"id": "m"}]})
+    mock_http(monkeypatch, handler)
+    assert client.put("/api/model/shared", headers=headers,
+        json={"provider": "tokenrouter-com", "model": "m", "api_key": "saved-secret"}).status_code == 200
+    for bad in ("   ", "Bearer ", "contains space", "bad\nkey", "کلید"):
+        listing = client.post("/api/model/discover", headers=headers,
+                              json={"provider": "tokenrouter-com", "api_key": bad})
+        assert listing.status_code == 400 and not seen
+        saved = client.put("/api/model/shared", headers=headers,
+                           json={"provider": "tokenrouter-com", "model": "m", "api_key": bad})
+        assert saved.status_code == 400 and "saved-secret" not in saved.text
+        agent = client.patch("/api/agents/researcher/settings", headers=headers,
+                             json={"provider": "tokenrouter-com", "api_key": bad})
+        assert agent.status_code == 400 and "saved-secret" not in agent.text
+    assert client.post("/api/model/discover", headers=headers, json={}).status_code == 200
+    assert seen == ["Bearer saved-secret"]
+    invalid_url = client.post("/api/model/discover", headers=headers, json={
+        "provider": "tokenrouter-com", "base_url": "https://example.com:not-a-port/v1", "api_key": "temp"})
+    assert invalid_url.status_code == 400 and len(seen) == 1

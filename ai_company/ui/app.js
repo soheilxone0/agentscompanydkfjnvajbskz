@@ -48,7 +48,11 @@ async function api(path, options={}) {
   if (!res.ok) {
     const message = errorMessage(data, `خطای ${res.status}`);
     if (res.status === 403 && state.config?.requires_founder_token && !state.token) showLogin();
-    throw new Error(message);
+    const error = new Error(message);
+    error.status = res.status;
+    error.code = typeof data?.code === 'string' ? data.code : '';
+    error.upstreamStatus = Number.isInteger(data?.upstream_status) ? data.upstream_status : null;
+    throw error;
   }
   return data;
 }
@@ -297,51 +301,86 @@ function renderEvolution(id,agent,records,attempts){
 async function loadProviderPresets(){if(!state.providers.length)state.providers=(await api('/api/model/presets')).providers||[];return state.providers;}
 function providerOptions(current,inherit=false){const options=[...(inherit?[['inherit','مدل مشترک']]:[]),...state.providers.map(p=>[p.id,p.label])];if(current&&!options.some(x=>x[0]===current))options.push([current,current]);return options;}
 function applyProviderPreset(form,provider){const preset=state.providers.find(p=>p.id===provider);if(!preset)return;form.elements.namedItem('base_url').value=preset.base_url||'';form.elements.namedItem('model').value=preset.model_hint||'';}
-function discoveryErrorMessage(message){
-  const text=String(message||'');
-  if(text.includes('simulator'))return 'مدل آزمایشی فهرست واقعی ندارد؛ ابتدا ارائه‌دهندهٔ واقعی را انتخاب کنید.';
-  if(text.includes('not bound')||text.includes('credential is missing'))return 'کلید ذخیره‌شده برای این مقصد در دسترس نیست؛ کلید این ارائه‌دهنده را دوباره وارد کنید.';
-  if(text.includes('requires an API key'))return 'برای این ارائه‌دهنده کلید API را وارد کنید.';
-  if(text.includes('Set a model base URL')||text.includes('Model base URL must'))return 'آدرس پایهٔ معتبر بدون رمز، پرس‌وجو یا قطعه وارد کنید.';
-  if(text.includes('Enable founder authentication'))return 'برای دریافت فهرست، ورود مدیر باید فعال باشد.';
-  const http=text.match(/Model list returned HTTP (\d{3})/);
-  if(http){const code=http[1];if(code==='401')return 'کلید API پذیرفته نشد (HTTP 401)؛ کلید و ارائه‌دهنده را بررسی کنید.';
-    if(code==='403')return 'دسترسی به فهرست رد شد (HTTP 403)؛ مجوز و حساب ارائه‌دهنده را بررسی کنید.';
-    if(code==='404')return 'فهرست در این آدرس پیدا نشد (HTTP 404)؛ آدرس پایه را بررسی کنید.';
-    if(code==='429')return 'محدودیت درخواست ارائه‌دهنده فعال است (HTTP 429)؛ بعداً دوباره تلاش کنید.';
-    return `دریافت فهرست ناموفق بود (HTTP ${code}).`;}
-  if(text.includes('timed out'))return 'دریافت فهرست به پایان زمان انتظار رسید؛ اتصال شبکه را بررسی کنید.';
-  if(text.includes('connection failed'))return 'اتصال به ارائه‌دهنده برقرار نشد؛ آدرس و شبکه را بررسی کنید.';
-  return `دریافت فهرست ناموفق بود: ${text||'خطای ارتباط'}`;
+function discoveryErrorMessage(error){
+  const text=String(error?.message||''), legacyHttp=text.match(/Model list returned HTTP (\d{3})/);
+  let code=error?.code||'', upstream=error?.upstreamStatus;
+  // Support the previous API's string-only errors as well.
+  if(!code && legacyHttp){code='upstream_http';upstream=Number(legacyHttp[1]);}
+  if(!code && text.includes('simulator'))code='simulator';
+  if(!code && text.includes('timed out'))code='timeout';
+  if(!code && text.includes('connection failed'))code='connection_error';
+  let message='';
+  if(code==='upstream_http' && Number.isInteger(upstream) && upstream>=100 && upstream<=599){
+    const advice=upstream===401?'کلید API پذیرفته نشد؛ کلید API همان حساب و دامنه را بررسی کنید، نه توکن ورود مدیر.'
+      :upstream===403?'دسترسی رد شد؛ مجوز حساب، دامنه و محدودیت شبکه را بررسی کنید.'
+      :upstream===404?'نشانی فهرست پیدا نشد؛ آدرس پایه را بدون /models یا /chat/completions وارد کنید.'
+      :upstream===429?'محدودیت درخواست فعال است؛ کمی بعد دوباره تلاش کنید.'
+      :upstream>=300&&upstream<400?'هدایت برای محافظت از کلید دنبال نشد؛ آدرس پایهٔ دقیق همان حساب را وارد کنید.'
+      :upstream>=500?'مقصد یا واسط خطای سرور داد؛ شبکه و وضعیت سرویس را بررسی و دوباره تلاش کنید.'
+      :'درخواست فهرست پذیرفته نشد؛ آدرس و دسترسی حساب را بررسی کنید.';
+    message=`HTTP ${upstream} از مقصد یا واسط دریافت شد. ${advice}`;
+  }else if(code==='simulator')message='مدل آزمایشی فهرست واقعی ندارد؛ ارائه‌دهندهٔ واقعی را انتخاب کنید.';
+  else if(code==='timeout')message='زمان انتظار دریافت فهرست تمام شد؛ اینترنت، VPN یا پراکسی و وضعیت سرویس را بررسی کنید.';
+  else if(code==='dns_error')message='نام دامنه پیدا نشد؛ آدرس، DNS و اتصال اینترنت را بررسی کنید.';
+  else if(code==='tls_error')message='اتصال امن TLS برقرار نشد؛ ساعت سیستم، گواهی‌ها و پراکسی مورداعتماد را بررسی کنید.';
+  else if(code==='proxy_error')message='ارتباط با پراکسی برقرار نشد؛ تنظیمات شبکه و پراکسی سیستم را بررسی کنید.';
+  else if(code==='connection_error')message='راوینکا نتوانست به مقصد متصل شود؛ آدرس، اینترنت، VPN یا پراکسی را بررسی کنید.';
+  else if(code==='response_too_large')message='فهرست دریافتی از سقف امن ۴ مگابایت بزرگ‌تر بود.';
+  else if(code==='invalid_response')message='مقصد فهرست سازگار برنگرداند؛ آدرس پایه و رابط API این حساب را بررسی کنید.';
+  else if(text.includes('not bound')||text.includes('credential is missing'))message='کلید ذخیره‌شده برای این مقصد در دسترس نیست؛ کلید این ارائه‌دهنده را دوباره وارد کنید.';
+  else if(text.includes('model API key must'))message='کلید API نامعتبر است؛ فقط کلید یک‌خطی و بدون فاصلهٔ داخلی را وارد کنید.';
+  else if(text.includes('requires an API key'))message='برای این ارائه‌دهنده کلید API را وارد کنید.';
+  else if(text.includes('Set a model base URL')||text.includes('Model base URL must'))message='آدرس پایهٔ معتبر بدون رمز، پرس‌وجو یا قطعه وارد کنید.';
+  else if(text.includes('Enable founder authentication'))message='برای دریافت فهرست، ورود مدیر باید فعال باشد.';
+  else if(!error?.status)message='مرورگر به برنامه متصل نشد؛ پنجرهٔ راوینکا و اتصال محلی را بررسی کنید.';
+  else message='دریافت فهرست ناموفق بود؛ آدرس، کلید و اتصال را بررسی کنید.';
+  const known=['upstream_http','simulator','timeout','dns_error','tls_error','proxy_error','connection_error','response_too_large','invalid_response'];
+  if(known.includes(code))message+=` شناسهٔ خطا: ${code}${code==='upstream_http'&&Number.isInteger(upstream)?'/'+upstream:''}.`;
+  if(error?.status===502)message+=' کد 502 در کنسول مرورگر پاسخ محلی راوینکاست و به‌تنهایی کد سرویس نیست.';
+  return message+' اگر کمک خواستید، فقط دامنه و شناسهٔ خطا را بفرستید؛ کلید را نفرستید.';
 }
 function setupModelDiscovery(form,agentId,button,select,status,freeOnly){
   const provider=form.elements.namedItem('provider'),url=form.elements.namedItem('base_url');
   const key=form.elements.namedItem('api_key'),clearKey=form.elements.namedItem('clear_api_key');
-  let version=0;
+  const model=form.elements.namedItem('model');
+  let version=0, selectedModel='', keyClearedForDestination=false;
   function invalidate(message='اطلاعات تغییر کرد؛ برای دیدن مدل‌های این مقصد، فهرست را دوباره بگیرید.'){
-    version++;select.innerHTML='<option value="">ابتدا فهرست را دریافت کنید</option>';status.textContent=message;
+    version++;
+    if(selectedModel && model.value===selectedModel)model.value='';
+    selectedModel='';select.innerHTML='<option value="">ابتدا فهرست را دریافت کنید</option>';
+    status.classList.remove('discovery-error');status.textContent=message;
   }
-  function destinationChanged(){const hadKey=!!key.value;key.value='';freeOnly.checked=false;
-    invalidate(hadKey?'مقصد تغییر کرد؛ برای جلوگیری از ارسال اشتباه، کلید واردشده پاک شد. کلید مقصد جدید را وارد کنید.':undefined);
+  function destinationChanged(){
+    if(key.value){key.value='';keyClearedForDestination=true;}
+    freeOnly.checked=false;
+    // Keep the warning visible across every keystroke while editing the URL.
+    invalidate(keyClearedForDestination?'مقصد تغییر کرد؛ کلید واردشده برای جلوگیری از ارسال اشتباه پاک شد. کلید مقصد جدید را دوباره وارد کنید.':undefined);
   }
   provider.addEventListener('change',destinationChanged);
   url.addEventListener('input',destinationChanged);
-  key.addEventListener('input',()=>{if(key.value)clearKey.checked=false;invalidate();});
-  clearKey.addEventListener('change',()=>{if(clearKey.checked)key.value='';invalidate();});
+  key.addEventListener('input',()=>{if(key.value){clearKey.checked=false;keyClearedForDestination=false;}invalidate();});
+  clearKey.addEventListener('change',()=>{if(clearKey.checked){key.value='';keyClearedForDestination=false;}invalidate();});
   freeOnly.addEventListener('change',()=>invalidate());
+  select.addEventListener('change',()=>{
+    if(select.value){selectedModel=select.value;model.value=selectedModel;}
+    else{if(selectedModel&&model.value===selectedModel)model.value='';selectedModel='';}
+  });
+  model.addEventListener('input',()=>{selectedModel='';select.value='';});
   button.addEventListener('click',async()=>{
     const current=++version;
     const body={agent_id:agentId,provider:provider.value,base_url:url.value.trim()||null,
       clear_api_key:clearKey.checked,free_only:freeOnly.checked};
     if(key.value)body.api_key=key.value;
-    select.innerHTML='<option value="">در حال دریافت...</option>';status.textContent='در حال دریافت با ارائه‌دهنده و کلید همین فرم...';
+    if(selectedModel&&model.value===selectedModel)model.value='';selectedModel='';
+    select.innerHTML='<option value="">در حال دریافت...</option>';status.classList.remove('discovery-error');
+    status.textContent='در حال دریافت با ارائه‌دهنده و کلید همین فرم...';
     try{const data=await api('/api/model/discover',{method:'POST',body:json(body)});
       if(current!==version||!form.isConnected)return;
       const models=data.models||[];
       select.innerHTML='<option value="">یک مدل انتخاب کنید</option>'+models.map(m=>`<option value="${esc(m.id)}">${esc(m.id)}${m.free_listed?' · قیمت فهرست‌شده صفر':''}</option>`).join('');
       status.textContent=`${number(models.length)} مدل پیدا شد${data.truncated||data.has_more?'؛ فهرست ممکن است کامل نباشد':''}. ${models.length?'مدل را انتخاب و تنظیمات را ذخیره کنید.':'دسترسی حساب و آدرس را بررسی کنید.'} ${body.free_only?'فیلتر قیمت صفر فقط فهرست رسمی OpenRouter را بررسی می‌کند؛ برای Arena و دیگر سرویس‌ها خاموش باشد.':'قیمت‌ها و سهمیه را در سایت ارائه‌دهنده بررسی کنید.'}`;
     }catch(err){if(current!==version||!form.isConnected)return;select.innerHTML='<option value="">فهرست در دسترس نیست</option>';
-      status.textContent=discoveryErrorMessage(err.message);toast(status.textContent,true);}
+      status.classList.add('discovery-error');status.textContent=discoveryErrorMessage(err);toast(status.textContent,true);}
   });
   return {invalidate};
 }
@@ -373,11 +412,10 @@ async function showAgent(id){
   await loadProviderPresets();
   const {agent:a,usage,evolution,reflection_attempts,readiness,readiness_history}=await api(`/api/agents/${encodeURIComponent(id)}`);const total=(usage.tokens_in||0)+(usage.tokens_out||0);
   const options=providerOptions(a.model.provider,true);
-  openDialog(`تنظیمات ${a.name}`,`<form id="agent-form" class="dialog-form"><div class="form-row"><label>نام<input name="name" required value="${esc(a.name)}"></label><label>نقش<input name="role" required value="${esc(a.role)}"></label></div><label>بخش<input name="department" value="${esc(a.department)}"></label><label>ماموریت<textarea name="mission" rows="3">${esc(a.mission)}</textarea></label><label>دستورالعمل<textarea name="instruction" rows="4">${esc(a.instruction)}</textarea></label><label>حوزه‌های دانش، با کاما جدا کنید<input name="scopes" value="${esc((a.knowledge_scopes||[]).join(', '))}" dir="ltr"></label><label>اهداف اختصاصی (هر خط: هدف | وزن | حداقل امتیاز از ۱۰)<textarea name="goals" rows="3">${esc((a.goals||[]).map(g=>`${g.name || g.metric || ''} | ${g.weight || 1} | ${g.threshold ?? 7}`).join('\n'))}</textarea></label><div class="dialog-section"><h3>مدل و خلاقیت اختصاصی</h3><div class="form-row"><label>ارائه‌دهنده<select name="provider">${options.map(([v,l])=>`<option value="${esc(v)}" ${a.model.provider===v?'selected':''}>${esc(l)}</option>`).join('')}</select></label><label>نام مدل<input name="model" dir="ltr" value="${esc(a.model.model==='inherit'?'':a.model.model)}" placeholder="inherit"></label></div><div class="form-row"><label>آدرس پایه<input name="base_url" dir="ltr" value="${esc(a.model.base_url||'')}" placeholder="آدرس سرور"></label><label>خلاقیت (۰ تا ۱۰۰)<input name="creativity" type="number" min="0" max="100" value="${Math.round(a.creativity*100)}"></label></div><div class="form-row"><label>Temperature اختصاصی (۰ تا ۲)<input name="temperature" type="number" min="0" max="2" step="0.01" value="${esc(a.model.temperature ?? '')}" placeholder="بر اساس خلاقیت"></label><label>حداکثر توکن پاسخ<input name="max_tokens" type="number" min="1" max="131072" step="1" value="${esc(a.model.max_tokens ?? '')}" placeholder="تنظیم مشترک"></label></div><label>کلید مستقل API (اختیاری)<input name="api_key" type="password" autocomplete="new-password" placeholder="کلید این ارائه‌دهنده را وارد کنید"></label><label class="inline-check"><input name="clear_api_key" type="checkbox"> حذف کلید مستقل هنگام ذخیره؛ استفاده از کلید مشترک فقط برای همان مقصد</label><p class="hint">کلید این فرم برای دریافت فهرست استفاده می‌شود و تا ذخیره تغییرات، ذخیره نمی‌شود. برای استفاده از کلید ذخیره‌شدهٔ همان مقصد، کادر را خالی بگذارید.</p><div class="model-discovery"><b>فهرست مدل‌های این عضو</b><p class="hint">ارائه‌دهنده و کلید را وارد کنید، فهرست را بگیرید، مدل را انتخاب و تغییرات را ذخیره کنید.</p><label class="inline-check"><input type="checkbox" id="agent-free-only"> فقط قیمت صفرِ گزارش‌شده</label><button type="button" class="secondary-btn" id="agent-discover">دریافت مدل‌ها</button><select id="agent-discovered" aria-label="مدل‌های پیدا‌شده"><option value="">ابتدا فهرست را دریافت کنید</option></select><p class="hint" id="agent-discovery-status" role="status" aria-live="polite">فیلتر قیمت صفر فقط برای OpenRouter است؛ برای Arena آن را خاموش بگذارید.</p></div><p class="hint">در صورت خالی‌بودن Temperature، از تنظیم مشترک یا میزان خلاقیت استفاده می‌شود. تغییر لغزندهٔ خلاقیت، Temperature اختصاصی را پاک می‌کند.</p><p class="hint">توکن مصرفی این عضو: ${number(total)} · ${number(usage.calls)} فراخوانی · ${esc(costSummary(usage))} · نسخه ${number(a.version)} · ${number((evolution||[]).length)} تغییر ثبت‌شده</p><p class="hint">ذخیره کلید نیازمند فعال بودن ورود مدیر است. ابزارهای دلخواه تنها در صورت داشتن اتصال یا پیاده‌سازی واقعی قابل استفاده‌اند.</p></div><div class="dialog-section"><h3>برنامه‌ها و ابزارهای این عضو</h3><p class="hint">دسترسی به برنامه‌های واقعی با انتخاب و تأیید شما در بخش ابزارها تنظیم می‌شود.</p><button type="button" class="secondary-btn" data-agent-tools="${esc(id)}">بررسی ابزارهای متناسب با این نقش</button></div><div class="button-row"><button class="primary-btn" type="submit">ذخیره تغییرات</button><button class="secondary-btn" type="button" data-test-agent="${esc(id)}">تست مدل ذخیره‌شده</button></div><div id="agent-test-result"></div>${renderReadiness(id,readiness,readiness_history)}${renderEvolution(id,a,evolution||[],reflection_attempts||[])}</form>`);
+  openDialog(`تنظیمات ${a.name}`,`<form id="agent-form" class="dialog-form"><div class="form-row"><label>نام<input name="name" required value="${esc(a.name)}"></label><label>نقش<input name="role" required value="${esc(a.role)}"></label></div><label>بخش<input name="department" value="${esc(a.department)}"></label><label>ماموریت<textarea name="mission" rows="3">${esc(a.mission)}</textarea></label><label>دستورالعمل<textarea name="instruction" rows="4">${esc(a.instruction)}</textarea></label><label>حوزه‌های دانش، با کاما جدا کنید<input name="scopes" value="${esc((a.knowledge_scopes||[]).join(', '))}" dir="ltr"></label><label>اهداف اختصاصی (هر خط: هدف | وزن | حداقل امتیاز از ۱۰)<textarea name="goals" rows="3">${esc((a.goals||[]).map(g=>`${g.name || g.metric || ''} | ${g.weight || 1} | ${g.threshold ?? 7}`).join('\n'))}</textarea></label><div class="dialog-section"><h3>مدل و خلاقیت اختصاصی</h3><label>۱. ارائه‌دهنده<select name="provider">${options.map(([v,l])=>`<option value="${esc(v)}" ${a.model.provider===v?'selected':''}>${esc(l)}</option>`).join('')}</select></label><div class="form-row"><label>۲. آدرس پایه<input name="base_url" dir="ltr" value="${esc(a.model.base_url||'')}" placeholder="آدرس سرور"></label><label>خلاقیت (۰ تا ۱۰۰)<input name="creativity" type="number" min="0" max="100" value="${Math.round(a.creativity*100)}"></label></div><div class="form-row"><label>Temperature اختصاصی (۰ تا ۲)<input name="temperature" type="number" min="0" max="2" step="0.01" value="${esc(a.model.temperature ?? '')}" placeholder="بر اساس خلاقیت"></label><label>حداکثر توکن پاسخ<input name="max_tokens" type="number" min="1" max="131072" step="1" value="${esc(a.model.max_tokens ?? '')}" placeholder="تنظیم مشترک"></label></div><label>۳. کلید مستقل API (اختیاری)<input name="api_key" type="password" autocomplete="new-password" placeholder="کلید این ارائه‌دهنده را وارد کنید"></label><label class="inline-check"><input name="clear_api_key" type="checkbox"> حذف کلید مستقل هنگام ذخیره؛ استفاده از کلید مشترک فقط برای همان مقصد</label><p class="hint">کلید این فرم پیش از ذخیره برای دریافت فهرست فرستاده می‌شود. فضای ابتدا و انتها و پیشوند Bearer حذف می‌شوند. برای کلید ذخیره‌شدهٔ همان مقصد، کادر را خالی بگذارید.</p><div class="model-discovery"><b>۴. دریافت و انتخاب مدل این عضو</b><p class="hint">بدون وارد کردن نام مدل یا ذخیره، فهرست را بگیرید؛ مدل را انتخاب و تغییرات را ذخیره کنید.</p><label class="inline-check"><input type="checkbox" id="agent-free-only"> فقط قیمت صفرِ گزارش‌شده</label><button type="button" class="secondary-btn" id="agent-discover">دریافت مدل‌ها</button><label>مدل‌های پیدا‌شده<select id="agent-discovered"><option value="">ابتدا فهرست را دریافت کنید</option></select></label><p class="hint" id="agent-discovery-status" role="status" aria-live="polite">فیلتر قیمت صفر فقط برای OpenRouter است؛ برای TokenRouter و Arena خاموش بگذارید.</p></div><label>مدل انتخاب‌شده یا ورود دستی (اختیاری)<input name="model" dir="ltr" value="${esc(a.model.model==='inherit'?'':a.model.model)}" placeholder="از فهرست انتخاب کنید یا برای مدل مشترک خالی بگذارید"></label><p class="hint">در صورت خالی‌بودن Temperature، از تنظیم مشترک یا میزان خلاقیت استفاده می‌شود. تغییر لغزندهٔ خلاقیت، Temperature اختصاصی را پاک می‌کند.</p><p class="hint">توکن مصرفی این عضو: ${number(total)} · ${number(usage.calls)} فراخوانی · ${esc(costSummary(usage))} · نسخه ${number(a.version)} · ${number((evolution||[]).length)} تغییر ثبت‌شده</p><p class="hint">ذخیره کلید نیازمند فعال بودن ورود مدیر است. ابزارهای دلخواه تنها در صورت داشتن اتصال یا پیاده‌سازی واقعی قابل استفاده‌اند.</p></div><div class="dialog-section"><h3>برنامه‌ها و ابزارهای این عضو</h3><p class="hint">دسترسی به برنامه‌های واقعی با انتخاب و تأیید شما در بخش ابزارها تنظیم می‌شود.</p><button type="button" class="secondary-btn" data-agent-tools="${esc(id)}">بررسی ابزارهای متناسب با این نقش</button></div><div class="button-row"><button class="primary-btn" type="submit">ذخیره تغییرات</button><button class="secondary-btn" type="button" data-test-agent="${esc(id)}">تست مدل ذخیره‌شده</button></div><div id="agent-test-result"></div>${renderReadiness(id,readiness,readiness_history)}${renderEvolution(id,a,evolution||[],reflection_attempts||[])}</form>`);
   const form=$('#agent-form');
   form.elements.namedItem('provider').addEventListener('change',e=>{if(e.target.value==='inherit'){form.elements.namedItem('model').value='';form.elements.namedItem('base_url').value='';}else applyProviderPreset(form,e.target.value);});
   setupModelDiscovery(form,id,$('#agent-discover'),$('#agent-discovered'),$('#agent-discovery-status'),$('#agent-free-only'));
-  $('#agent-discovered').addEventListener('change',e=>{if(e.target.value)form.elements.namedItem('model').value=e.target.value;});
   $('#agent-form').addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget,b=$('button[type=submit]',f);b.disabled=true;
     try{const goals=f.elements.namedItem('goals').value.split('\n').map(x=>x.trim()).filter(Boolean).map(line=>{const [name,weight,threshold]=line.split('|').map(x=>x.trim());return {name,weight:weight?Number(weight):1,threshold:threshold?Number(threshold):7};});
       await api(`/api/agents/${encodeURIComponent(id)}`,{method:'PATCH',body:json({name:f.elements.namedItem('name').value,role:f.elements.namedItem('role').value,department:f.elements.namedItem('department').value,mission:f.elements.namedItem('mission').value,instruction:f.elements.namedItem('instruction').value,knowledge_scopes:f.elements.namedItem('scopes').value.split(',').map(x=>x.trim()).filter(Boolean)})});
@@ -565,7 +603,6 @@ async function loadModels(){const version=++modelLoadVersion, f=$('#model-form')
 }
 $('#model-provider').addEventListener('change',e=>applyProviderPreset($('#model-form'),e.target.value));
 sharedModelDiscovery=setupModelDiscovery($('#model-form'),null,$('#discover-models'),$('#model-discovered'),$('#model-discovery-status'),$('#model-free-only'));
-$('#model-discovered').addEventListener('change',e=>{if(e.target.value)$('#model-name').value=e.target.value;});
 $('#model-form').addEventListener('submit',async e=>{e.preventDefault();if(modelLoading||modelSaving)return;const f=e.currentTarget;modelSaving=true;updateModelFormBusy();try{const temperature=f.elements.namedItem('temperature').value,maxTokens=f.elements.namedItem('max_tokens').value;const body={provider:f.elements.namedItem('provider').value,model:f.elements.namedItem('model').value,base_url:f.elements.namedItem('base_url').value||null,temperature:temperature===''?null:Number(temperature),max_tokens:maxTokens===''?null:Number(maxTokens),clear_api_key:f.elements.namedItem('clear_api_key').checked};if(f.elements.namedItem('api_key').value)body.api_key=f.elements.namedItem('api_key').value;await api('/api/model/shared',{method:'PUT',body:json(body)});f.elements.namedItem('api_key').value='';state.config=await api('/api/config');updateModelBadge();toast('مدل مشترک ذخیره شد');await loadModels();}catch(err){handleError(err);}finally{modelSaving=false;updateModelFormBusy();}});
 async function testModel(agentId=null,target='#model-test-result'){const el=$(target);if(el)el.innerHTML='<p class="hint">در حال بررسی اتصال...</p>';try{const data=await api('/api/model/test',{method:'POST',body:json({agent_id:agentId})});if(el)el.innerHTML=`<div class="info-banner ${data.ok?'':'warning'}">${svg(data.ok?'check':'alert')}<span>${data.ok?(data.simulated?'موتور آزمایشی پاسخ داد؛ این مدل واقعی نیست.':'اتصال مدل موفق بود.'):'اتصال ناموفق: '+esc(data.error)} ${data.ok?`<br><span dir="auto">${esc(data.response)}</span>`:''}</span></div>`;}catch(err){if(el)el.textContent=err.message;handleError(err);}}
 $('#test-model').addEventListener('click',()=>testModel());

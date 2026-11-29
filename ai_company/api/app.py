@@ -370,7 +370,7 @@ def create_app() -> FastAPI:
         evolution history stays intact.
         """
         service.auth.require_founder_or_session(x_founder_token)
-        from ..core.llm import model_credential_audience, resolve_model_config, validate_base_url
+        from ..core.llm import model_credential_audience, normalize_model_api_key, resolve_model_config, validate_base_url
         from ..core.vault import Vault
         try:
             existing = service.directory.get(agent_id)
@@ -402,6 +402,7 @@ def create_app() -> FastAPI:
             elif secret:
                 if not settings.require_founder_token:
                     raise HTTPException(status_code=403, detail="Enable founder authentication before saving API keys")
+                secret = normalize_model_api_key(secret)
                 cfg["api_key_ref"] = credential_id
             if model_fields & set(payload) or {"api_key", "clear_api_key", "creativity"} & set(payload):
                 patch["model"] = ModelConfig(**cfg).model_dump()

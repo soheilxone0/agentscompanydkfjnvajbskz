@@ -147,7 +147,9 @@ def bind_loopback() -> socket.socket:
 
 def diagnose() -> None:
     """Check frozen dependencies and assets without creating a user database."""
+    import ssl
     import aiohttp  # noqa: F401 -- OpenAgents WorkspaceClient's HTTP transport
+    import certifi
     import docx  # noqa: F401
     import pypdf  # noqa: F401
     import psutil  # noqa: F401 -- process-tree resource metrics in the frozen build
@@ -167,7 +169,12 @@ def diagnose() -> None:
     missing = [str(path) for path in required if not path.is_file()]
     if missing:
         raise RuntimeError("Required packaged assets are missing: " + ", ".join(missing))
-    print("Package diagnostics passed: UI, guide, seeds, native script, SDK and document readers.")
+    # HTTPX verifies HTTPS using this CA bundle unless the operator explicitly
+    # configures another one. Check the frozen bundle is actually loadable.
+    context = ssl.create_default_context(cafile=certifi.where())
+    if not context.cert_store_stats().get("x509_ca"):
+        raise RuntimeError("The packaged TLS certificate bundle is empty")
+    print("Package diagnostics passed: UI, guide, seeds, native script, SDK, document readers and TLS CA bundle.")
 
 
 def _stop_on_input(server) -> None:
