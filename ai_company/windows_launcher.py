@@ -153,6 +153,7 @@ def diagnose() -> None:
     import docx  # noqa: F401
     import pypdf  # noqa: F401
     import psutil  # noqa: F401 -- process-tree resource metrics in the frozen build
+    import socksio  # noqa: F401 -- HTTPX SOCKS5 routes must work in the frozen build
     from openagents.client.workspace_client import WorkspaceClient  # noqa: F401
     from .core.config import REPO_ROOT
 

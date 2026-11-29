@@ -11,6 +11,7 @@ import json
 import re
 import socket
 import ssl
+import time
 from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, List
 from urllib.parse import urlsplit
@@ -71,15 +72,33 @@ def _openrouter_free(row: Dict[str, Any], provider: str, base_url: str) -> bool:
 class DiscoveryError(ValueError):
     """Sanitized model-list error with a shareable, non-secret category."""
 
-    def __init__(self, message: str, *, code: str = "unknown", upstream_status: int | None = None):
+    def __init__(self, message: str, *, code: str = "unknown", upstream_status: int | None = None,
+                 phase: str | None = None):
         super().__init__(message)
         self.code = code
         self.upstream_status = upstream_status
+        self.phase = phase
+
+
+def _timeout_phase(exc: httpx.TimeoutException) -> str:
+    if isinstance(exc, httpx.ConnectTimeout):
+        return "connect"
+    if isinstance(exc, httpx.ReadTimeout):
+        return "read"
+    if isinstance(exc, httpx.WriteTimeout):
+        return "write"
+    if isinstance(exc, httpx.PoolTimeout):
+        return "pool"
+    return "unknown"
 
 
 def _connection_error_code(exc: Exception) -> str:
     """Classify best-effort without returning URLs or exception text to users."""
     if isinstance(exc, httpx.ProxyError):
+        return "proxy_error"
+    if isinstance(exc, ssl.SSLError):
+        return "tls_error"
+    if isinstance(exc, (ValueError, ImportError)) and any(word in str(exc).lower() for word in ("proxy", "socks")):
         return "proxy_error"
     if isinstance(exc, httpx.ConnectError):
         current: BaseException | None = exc
@@ -102,6 +121,33 @@ def _connection_error_code(exc: Exception) -> str:
     return "connection_error"
 
 
+async def check_model_connection(base_url: str, network_route: str) -> Dict[str, Any]:
+    """Probe only HTTP response headers, without any model or vault credential.
+
+    A response (including 401 or a redirect) means only that some HTTP service
+    on the selected route answered. It does not validate an account or model.
+    Redirects, response bodies and exceptions are never exposed or followed.
+    """
+    from .model_network import model_http_options
+
+    started = time.monotonic()
+    result: Dict[str, Any] = {"reached": False, "code": "connection_error", "phase": None,
+                              "upstream_status": None}
+    try:
+        # A short diagnostic is distinct from the longer authenticated listing.
+        async with httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=15.0), follow_redirects=False,
+                                     **model_http_options(network_route)) as client:
+            async with client.stream("GET", base_url.rstrip("/") + "/models",
+                                     headers={"Accept": "application/json"}) as response:
+                result.update(reached=True, code="http_response", upstream_status=response.status_code)
+    except httpx.TimeoutException as exc:
+        result.update(code="timeout", phase=_timeout_phase(exc))
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError, ImportError, OSError) as exc:
+        result["code"] = _connection_error_code(exc)
+    result["elapsed_ms"] = int((time.monotonic() - started) * 1000)
+    return result
+
+
 async def discover_models(llm: Any, *, free_only: bool = False) -> Dict[str, Any]:
     """Read /models from an already-built adapter; never follow redirects.
 
@@ -121,9 +167,13 @@ async def discover_models(llm: Any, *, free_only: bool = False) -> Dict[str, Any
         headers["Authorization"] = f"Bearer {key}"
     body = bytearray()
     try:
+        from .model_network import model_http_options
         from .traffic import async_hooks
-        async with httpx.AsyncClient(timeout=httpx.Timeout(20.0), follow_redirects=False,
-                                     event_hooks=async_hooks("model_discovery", getattr(llm, "db", None))) as client:
+        # Separate connection and response timeouts, rather than failing a slow
+        # catalog after the old fixed 20-second deadline.
+        async with httpx.AsyncClient(timeout=httpx.Timeout(45.0, connect=25.0), follow_redirects=False,
+                                     event_hooks=async_hooks("model_discovery", getattr(llm, "db", None)),
+                                     **model_http_options(getattr(llm, "network_route", "auto"))) as client:
             async with client.stream("GET", base_url + "/models", headers=headers) as response:
                 if response.status_code != 200:
                     raise DiscoveryError(f"Model list returned HTTP {response.status_code}",
@@ -135,10 +185,10 @@ async def discover_models(llm: Any, *, free_only: bool = False) -> Dict[str, Any
     except DiscoveryError:
         raise
     except httpx.TimeoutException as exc:
-        raise DiscoveryError("Model list request timed out", code="timeout") from exc
+        raise DiscoveryError("Model list request timed out", code="timeout", phase=_timeout_phase(exc)) from exc
     except httpx.DecodingError as exc:
         raise DiscoveryError("Provider did not return a valid model list", code="invalid_response") from exc
-    except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError, ImportError, OSError) as exc:
         raise DiscoveryError("Model list connection failed", code=_connection_error_code(exc)) from exc
     try:
         payload = json.loads(body)

@@ -7,7 +7,7 @@ import uuid
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 def new_id(prefix: str) -> str:
@@ -85,12 +85,23 @@ class Skill(BaseModel):
 class ModelConfig(BaseModel):
     """Per-agent model settings. ``api_key_ref`` points into the credential vault."""
 
+    # A malformed route might contain proxy credentials pasted by mistake.
+    # Do not include Pydantic's input-value repr in errors returned by APIs.
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     provider: str = "inherit"
     model: str = "inherit"
     base_url: Optional[str] = None
     temperature: Optional[float] = Field(default=None, ge=0, le=2)
     max_tokens: Optional[int] = Field(default=None, ge=1, le=131072)
     api_key_ref: Optional[str] = None       # credential id, never the secret itself
+    network_route: str = "inherit"          # inherit, auto, direct, or a local proxy URL
+
+    @field_validator("network_route")
+    @classmethod
+    def validate_network_route(cls, value: str) -> str:
+        from .core.model_network import validate_model_network_route
+        return validate_model_network_route(value)
 
 
 class AgentMetrics(BaseModel):

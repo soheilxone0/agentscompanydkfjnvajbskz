@@ -26,7 +26,7 @@ analysis = Analysis(
     binaries=[],
     datas=datas,
     hiddenimports=['uvicorn.loops.asyncio', 'uvicorn.protocols.http.h11_impl',
-                   'uvicorn.lifespan.on', 'uvicorn.logging',
+                   'uvicorn.lifespan.on', 'uvicorn.logging', 'socksio',
                    'openagents.client.workspace_client'],
     hookspath=[],
     hooksconfig={},

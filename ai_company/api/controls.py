@@ -36,6 +36,7 @@ class SharedModelSettings(BaseModel):
     base_url: Optional[str] = Field(default=None, max_length=1000)
     temperature: Optional[float] = Field(default=None, ge=0, le=2)
     max_tokens: Optional[int] = Field(default=None, ge=1, le=131072)
+    network_route: Optional[str] = None
     api_key: Optional[SecretStr] = None
     clear_api_key: bool = False
 
@@ -51,8 +52,17 @@ class ModelDiscovery(BaseModel):
     # provider previews that form destination without persisting any changes.
     provider: Optional[str] = Field(default=None, max_length=80)
     base_url: Optional[str] = Field(default=None, max_length=1000)
+    network_route: Optional[str] = None
     api_key: Optional[SecretStr] = None
     clear_api_key: bool = False
+
+
+class ModelConnectionCheck(BaseModel):
+    """No API-key field: this probe never loads a saved credential."""
+    agent_id: Optional[str] = Field(default=None, max_length=100)
+    provider: Optional[str] = Field(default=None, max_length=80)
+    base_url: Optional[str] = Field(default=None, max_length=1000)
+    network_route: Optional[str] = None
 
 
 class IntegrationIn(BaseModel):
@@ -163,6 +173,53 @@ Recommend missing roles only; do not claim they have been hired. The founder mus
         from ..core.providers import PRESETS
         return {"providers": PRESETS}
 
+    def preview_model_config(payload, *, clear_key: bool = False):
+        """Resolve an unsaved form without loading any model credential."""
+        from ..core.model_network import validate_model_network_route
+        agent = service.directory.get(payload.agent_id) if payload.agent_id else None
+        company = service.db.get_company() or {}
+        if payload.provider is None:
+            if payload.base_url is not None or payload.network_route is not None or clear_key:
+                raise ValueError("Select a provider when supplying temporary model settings")
+            return resolve_model_config(settings, agent.model if agent else None, company)
+        provider = payload.provider.strip().lower()
+        if not provider or (provider == "inherit" and not agent):
+            raise ValueError("Select a model provider")
+        base_url = (payload.base_url or "").strip() or None
+        if base_url:
+            validate_base_url(base_url)
+        changes = {"provider": provider, "base_url": base_url}
+        if payload.network_route is not None:
+            # model_copy(update=...) does not itself validate Pydantic fields.
+            changes["network_route"] = validate_model_network_route(payload.network_route)
+        if clear_key:
+            changes["api_key_ref"] = None
+        if agent:
+            proposed = agent.model.model_copy(update=changes)
+            return resolve_model_config(settings, proposed, company)
+        saved = ModelConfig(**(company.get("default_model") or {}))
+        proposed = saved.model_copy(update=changes)
+        return resolve_model_config(settings, None, {**company, "default_model": proposed.model_dump()})
+
+    @router.post("/api/model/connection-check", tags=["models"])
+    async def model_connection_check(payload: ModelConnectionCheck, x_founder_token: Optional[str] = Header(default=None)):
+        service.auth.require_founder_or_session(x_founder_token)
+        if not settings.require_founder_token:
+            raise HTTPException(status_code=403, detail="Enable founder authentication before checking a model connection")
+        from ..core.providers import check_model_connection, default_base_url
+        try:
+            cfg = preview_model_config(payload)
+            if cfg.provider in {"mock", "offline", "deterministic"}:
+                raise ValueError("Model connection check is not available for the simulator")
+            base_url = cfg.base_url or default_base_url(cfg.provider)
+            if not base_url:
+                raise ValueError("Set a model base URL for this provider")
+            validate_base_url(base_url)
+            result = await check_model_connection(base_url, cfg.network_route)
+            return JSONResponse(headers={"Cache-Control": "no-store"}, content=result)
+        except (DirectoryError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     @router.post("/api/model/discover", tags=["models"])
     async def model_discovery(payload: ModelDiscovery, x_founder_token: Optional[str] = Header(default=None)):
         service.auth.require_founder_or_session(x_founder_token)
@@ -172,34 +229,13 @@ Recommend missing roles only; do not claim they have been hired. The founder mus
             raise HTTPException(status_code=403, detail="Enable founder authentication before discovering models")
         from ..core.providers import DiscoveryError, discover_models
         try:
-            agent = service.directory.get(payload.agent_id) if payload.agent_id else None
-            company = service.db.get_company() or {}
             key = payload.api_key.get_secret_value() if payload.api_key else None
             key = key or None
             if payload.clear_api_key and key:
                 raise ValueError("Choose either a new API key or removal of the saved key")
-            if payload.provider is None:
-                if payload.base_url is not None or payload.api_key is not None or payload.clear_api_key:
-                    raise ValueError("Select a provider when supplying temporary model settings")
-                cfg = resolve_model_config(settings, agent.model if agent else None, company)
-            else:
-                provider = payload.provider.strip().lower()
-                if not provider or (provider == "inherit" and not agent):
-                    raise ValueError("Select a model provider")
-                base_url = (payload.base_url or "").strip() or None
-                if base_url:
-                    validate_base_url(base_url)
-                changes = {"provider": provider, "base_url": base_url}
-                if payload.clear_api_key:
-                    changes["api_key_ref"] = None
-                if agent:
-                    proposed = agent.model.model_copy(update=changes)
-                    cfg = resolve_model_config(settings, proposed, company)
-                else:
-                    saved = ModelConfig(**(company.get("default_model") or {}))
-                    proposed = saved.model_copy(update=changes)
-                    preview_company = {**company, "default_model": proposed.model_dump()}
-                    cfg = resolve_model_config(settings, None, preview_company)
+            if payload.provider is None and payload.api_key is not None:
+                raise ValueError("Select a provider when supplying temporary model settings")
+            cfg = preview_model_config(payload, clear_key=payload.clear_api_key)
             # Explicitly typed keys override only this lookup; no setting or
             # credential is written until a separate founder save. Without a
             # key, build_llm enforces existing provider/URL bindings.
@@ -209,9 +245,10 @@ Recommend missing roles only; do not claim they have been hired. The founder mus
             # The local 502 is not necessarily the provider's HTTP status.
             # Keep the old string detail for API clients, and expose only a
             # fixed category and optional status, never upstream error bodies.
-            return JSONResponse(status_code=502, headers={"Cache-Control": "no-store"},
-                                content={"detail": str(exc), "code": exc.code,
-                                         "upstream_status": exc.upstream_status})
+            content = {"detail": str(exc), "code": exc.code, "upstream_status": exc.upstream_status}
+            if exc.phase:
+                content["phase"] = exc.phase
+            return JSONResponse(status_code=502, headers={"Cache-Control": "no-store"}, content=content)
         except (DirectoryError, ValueError, VaultError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -243,6 +280,13 @@ Recommend missing roles only; do not claim they have been hired. The founder mus
         for field in ("temperature", "max_tokens"):
             if field in payload.model_fields_set:
                 updates[field] = getattr(payload, field)
+        if "network_route" in payload.model_fields_set:
+            from ..core.model_network import validate_model_network_route
+            try:
+                updates["network_route"] = validate_model_network_route(
+                    "inherit" if payload.network_route is None else payload.network_route)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
         cfg = profile.default_model.model_copy(update=updates)
         if payload.api_key and payload.api_key.get_secret_value() and not settings.require_founder_token:
             raise HTTPException(status_code=403, detail="Enable founder authentication before saving API keys")

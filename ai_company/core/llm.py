@@ -942,13 +942,15 @@ class OpenAICompatibleLLM:
     """Any /chat/completions endpoint (OpenAI, Ollama, vLLM, LM Studio, Groq...)."""
 
     def __init__(self, model: str, base_url: str, api_key: str = "", timeout: float = 90.0,
-                 provider_label: str = "openai-compatible", db=None):
+                 provider_label: str = "openai-compatible", db=None, network_route: str = "auto"):
+        from .model_network import validate_model_network_route
         self.model = model
         self.base_url = (base_url or "https://api.openai.com/v1").rstrip("/")
         self.api_key = api_key
         self.timeout = timeout
         self.provider = provider_label
         self.db = db
+        self.network_route = validate_model_network_route(network_route)
 
     async def chat(self, messages, *, temperature=0.6, max_tokens=900, json_mode=False, tools=None, **_) -> LLMResponse:
         started = time.time()
@@ -969,8 +971,10 @@ class OpenAICompatibleLLM:
         raw: Dict[str, Any] = {}
         error = ""
         try:
+            from .model_network import model_http_options
             from .traffic import async_hooks
-            async with httpx.AsyncClient(timeout=self.timeout, event_hooks=async_hooks("model", self.db)) as client:
+            async with httpx.AsyncClient(timeout=self.timeout, event_hooks=async_hooks("model", self.db),
+                                         **model_http_options(self.network_route)) as client:
                 resp = await client.post(f"{self.base_url}/chat/completions", headers=headers, json=body)
                 raw = resp.json() if resp.content else {}
                 if resp.status_code >= 400:
@@ -1003,12 +1007,15 @@ class OpenAICompatibleLLM:
 class AnthropicLLM:
     provider = "anthropic"
 
-    def __init__(self, model: str, api_key: str, base_url: str = "", timeout: float = 90.0, db=None):
+    def __init__(self, model: str, api_key: str, base_url: str = "", timeout: float = 90.0, db=None,
+                 network_route: str = "auto"):
+        from .model_network import validate_model_network_route
         self.model = model
         self.api_key = api_key
         self.base_url = (base_url or "https://api.anthropic.com/v1").rstrip("/")
         self.timeout = timeout
         self.db = db
+        self.network_route = validate_model_network_route(network_route)
 
     async def chat(self, messages, *, temperature=0.6, max_tokens=900, json_mode=False, **_) -> LLMResponse:
         started = time.time()
@@ -1023,8 +1030,10 @@ class AnthropicLLM:
                 "temperature": temperature, "max_tokens": max_tokens}
         text, error, raw = "", "", {}
         try:
+            from .model_network import model_http_options
             from .traffic import async_hooks
-            async with httpx.AsyncClient(timeout=self.timeout, event_hooks=async_hooks("model", self.db)) as client:
+            async with httpx.AsyncClient(timeout=self.timeout, event_hooks=async_hooks("model", self.db),
+                                         **model_http_options(self.network_route)) as client:
                 resp = await client.post(f"{self.base_url}/messages", headers=headers, json=body)
                 raw = resp.json() if resp.content else {}
                 if resp.status_code >= 400:
@@ -1079,10 +1088,15 @@ def resolve_model_config(settings: Settings, agent_cfg: Optional[ModelConfig] = 
                                   (settings.llm_base_url or None if provider == env_provider else None))
     same_destination = model_credential_audience(provider, base_url) == model_credential_audience(shared_provider, shared_url)
     credential = agent.api_key_ref or (shared.api_key_ref if same_destination else None)
+    # Routing is independent of the provider/key binding: an agent normally
+    # uses the shared route, even when it has its own provider and credential.
+    route = agent.network_route if agent.network_route != "inherit" else shared.network_route
+    if route == "inherit":
+        route = "auto"
     return ModelConfig(provider=provider, model=model, base_url=base_url,
                        temperature=agent.temperature if agent.temperature is not None else shared.temperature,
                        max_tokens=agent.max_tokens if agent.max_tokens is not None else shared.max_tokens,
-                       api_key_ref=credential)
+                       api_key_ref=credential, network_route=route)
 
 
 def validate_base_url(url: str) -> None:
@@ -1154,10 +1168,11 @@ def build_llm(settings: Settings, model_cfg: Optional[ModelConfig] = None, *, db
     if provider in {"anthropic", "claude"}:
         if not api_key:
             raise ValueError("Anthropic requires an API key")
-        return AnthropicLLM(model, api_key, base_url, settings.llm_timeout, db=db)
+        return AnthropicLLM(model, api_key, base_url, settings.llm_timeout, db=db, network_route=cfg.network_route)
     if not base_url:
         raise ValueError("Set a model base URL for this provider")
-    return OpenAICompatibleLLM(model, base_url, api_key or "", settings.llm_timeout, provider_label=provider, db=db)
+    return OpenAICompatibleLLM(model, base_url, api_key or "", settings.llm_timeout,
+                               provider_label=provider, db=db, network_route=cfg.network_route)
 
 
 async def call_llm(

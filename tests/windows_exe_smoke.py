@@ -61,6 +61,20 @@ class TLSModel(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(payload)
 
+    def do_POST(self) -> None:
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+        self.received.append((self.path, self.headers.get("Authorization", "")))
+        valid = (self.path == "/v1/chat/completions" and self.headers.get("Authorization") == "Bearer tls-test-key"
+                 and body.get("model") == "tls/test-model")
+        payload = json.dumps({"choices": [{"message": {"content": "local tls reply"}}],
+                              "usage": {"prompt_tokens": 2, "completion_tokens": 1}}
+                             if valid else {"error": "bad request"}).encode()
+        self.send_response(200 if valid else 401)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
     def log_message(self, *args) -> None:
         pass
 
@@ -207,6 +221,7 @@ def run(executable: Path | None) -> None:
     threading.Thread(target=stub.serve_forever, daemon=True).start()
     process = None
     tls_stub = None
+    proxy_stub = None
     with tempfile.TemporaryDirectory(prefix="ravinqa-win-smoke-") as temp:
         root = Path(temp)
         work = root / "outside checkout"
@@ -370,7 +385,30 @@ def run(executable: Path | None) -> None:
                 listed = request(base, "/api/model/discover", method="POST", token=token, payload=tls_body)
                 assert listed["models"][0]["id"] == "tls/test-model" and "tls-test-key" not in json.dumps(listed)
                 assert TLSModel.received == [("/v1/models", "Bearer tls-test-key")]
-                print("PASS: verified TLS and unsaved TokenRouter discovery against a local HTTPS stub.")
+                # Real loopback tunnels prove the packaged HTTP and SOCKS5
+                # transports work for both discovery and the saved chat call.
+                # The CA and proxy are test-only, and cannot reach the internet.
+                from model_proxy_stubs import TunnelServer
+                proxy_stub = TunnelServer(tls_stub.server_port)
+                clean_body = {"provider": "tokenrouter-com", "base_url": tls_body["base_url"]}
+                for scheme in ("direct", "http", "socks5"):
+                    route = scheme if scheme == "direct" else f"{scheme}://127.0.0.1:{proxy_stub.port}"
+                    check = request(base, "/api/model/connection-check", method="POST", token=token,
+                                    payload={**clean_body, "network_route": route})
+                    assert check["reached"] and check["upstream_status"] == 401, check
+                    assert TLSModel.received[-1] == ("/v1/models", ""), "diagnostic must not send a key"
+                    listed = request(base, "/api/model/discover", method="POST", token=token,
+                                     payload={**tls_body, "network_route": route})
+                    assert listed["models"][0]["id"] == "tls/test-model"
+                    saved = request(base, "/api/model/shared", method="PUT", token=token,
+                                    payload={**tls_body, "model": "tls/test-model", "network_route": route})
+                    assert saved["model"]["network_route"] == route
+                    tested = request(base, "/api/model/test", method="POST", token=token, payload={})
+                    assert tested["ok"] and tested["response"] == "local tls reply", tested
+                    assert TLSModel.received[-1] == ("/v1/chat/completions", "Bearer tls-test-key")
+                assert sum(item[0] == "http" for item in proxy_stub.requests) >= 3
+                assert sum(item[0] == "socks5" for item in proxy_stub.requests) >= 3
+                print("PASS: TLS, keyless diagnostics, discovery and chat through local HTTP/SOCKS5 tunnels.")
                 stop(process)
                 # Confirm the packaged SDK is discoverable when Workspace is
                 # enabled; no live Workspace server or credentials are used.
@@ -399,6 +437,8 @@ def run(executable: Path | None) -> None:
                 print(log.read_text(encoding="utf-8", errors="replace")[-16000:], file=sys.stderr)
                 raise
             finally:
+                if proxy_stub:
+                    proxy_stub.close()
                 if tls_stub:
                     tls_stub.shutdown()
                     tls_stub.server_close()

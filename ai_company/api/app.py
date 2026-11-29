@@ -306,7 +306,10 @@ def create_app() -> FastAPI:
         if patch.mission:
             profile.mission = patch.mission
         if patch.default_model is not None:
-            cfg = ModelConfig(**patch.default_model)
+            try:
+                cfg = ModelConfig(**patch.default_model)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
             if cfg.api_key_ref and cfg.api_key_ref != "company":
                 raise HTTPException(status_code=400, detail="Company model may only use the shared credential")
             if cfg.base_url:
@@ -376,7 +379,7 @@ def create_app() -> FastAPI:
             existing = service.directory.get(agent_id)
             cfg = existing.model.model_dump()
             patch: Dict[str, Any] = {}
-            model_fields = {"provider", "model", "base_url", "temperature", "max_tokens"}
+            model_fields = {"provider", "model", "base_url", "temperature", "max_tokens", "network_route"}
             for key in model_fields & set(payload):
                 value = payload[key]
                 cfg[key] = (None if value == "" and key in {"base_url", "temperature", "max_tokens"} else value)

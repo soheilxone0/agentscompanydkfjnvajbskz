@@ -88,7 +88,7 @@ function within(promise, ms) {
     if (original) {
       const restore = await page.request.put(base + '/api/model/shared', {headers: {'X-Founder-Token': token},
         data: {provider: original.provider, model: original.model, base_url: original.base_url,
-          temperature: original.temperature, max_tokens: original.max_tokens}});
+          temperature: original.temperature, max_tokens: original.max_tokens, network_route: original.network_route}});
       if (restore.status() !== 200) console.error('Could not restore the isolated preview model settings');
     }
     await browser.close();
