@@ -1,6 +1,6 @@
 # Bounded agent reflection and rollback
 
-The CEO and specialists can revise a small set of working practices after participating in projects. This is **not** model fine-tuning, autonomous code/tool rewriting, proof of better results, or a continuously running training service. A model can select an irrelevant practice or misread its evidence; the founder must review important work.
+The CEO and specialists can revise a small set of working practices after participating in projects. This is **not** model fine-tuning, autonomous code/tool rewriting, proof of better results, or a continuously running training service. A model can select an irrelevant practice or misread its evidence; the founder must review important work. The CEO can select practices for its **own** profile and managers review project outputs, but the CEO does not automatically upgrade or rewrite other agents' profiles. The founder can manually edit their roles, instructions and models, and roll back an eligible practice change.
 
 ## When it runs
 

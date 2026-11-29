@@ -4,6 +4,10 @@ A self-hostable control plane for an AI CEO and twelve configurable specialists,
 
 > **Acceptance status: not yet proven.** The requested scenario requires a genuine model to staff at least five specialists, have them meaningfully disagree and directly discuss, respond to a critique, revise, undergo a QA re-review and report to the founder in the actual Workspace UI. In the latest Qwen 1.5B pilot eight CEO-proposed specialists spoke, but repeated an unsupported financial claim; the two artifact versions were identical and QA's approvals lacked valid quotations. The run failed its quality gate. The CEO output was visible in the official UI but repetitive and cut off. Deterministic mock tests are useful engineering tests, **not** evidence of real-model acceptance. See the [acceptance report](docs/acceptance-report.md) and [testing](docs/testing.md) for the actual evidence and limitations.
 
+## Windows download (experimental)
+
+A single-file Windows x64 build is available with its Persian instructions and SHA-256 checksums on the [GitHub Releases page](https://github.com/soheilxone0/agentscompanydkfjnvajbskz/releases). See the [Windows desktop guide](docs/windows-desktop.fa.md) for launch, authentication, data storage, licensing and limitations. The unsigned executable starts a local-only server, opens the browser, and displays a per-user randomly generated founder token; Python is not needed on the target machine. The default model is **simulated**. Workspace/PostgreSQL and any actual AI model are separate. The Windows build workflow verifies the binary on a hosted Windows runner; check the corresponding successful run and release notes rather than assuming compatibility with every Windows machine.
+
 ## Quick start: isolated founder console
 
 Python 3.10+; no paid service is required. The default `mock` model is **simulated**, not an AI model. The console and local engine can run without OpenAgents, so this quick start alone does **not** satisfy the Workspace acceptance criterion.

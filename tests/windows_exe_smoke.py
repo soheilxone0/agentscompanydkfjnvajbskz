@@ -1,0 +1,313 @@
+"""Destructive smoke test for the frozen Windows EXE, using disposable local data.
+
+Run on Windows after building: python tests/windows_exe_smoke.py dist/Ravinqa-Windows-x64.exe
+A source-mode Linux/Windows development check is available via --source. Only
+mock/stub models are used. This does not test a real AI model or real Workspace.
+"""
+from __future__ import annotations
+
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.error import HTTPError, URLError
+from urllib.request import ProxyHandler, Request, build_opener
+
+ROOT = Path(__file__).resolve().parents[1]
+OPENER = build_opener(ProxyHandler({}))
+
+
+class StubModel(BaseHTTPRequestHandler):
+    received: list[tuple[str, str]] = []
+
+    def do_POST(self) -> None:
+        body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        self.received.append((self.path, self.headers.get("Authorization", "")))
+        assert json.loads(body)["model"] == "stub-model"
+        payload = json.dumps({"choices": [{"message": {"role": "assistant", "content": "local stub replied"},
+                                              "finish_reason": "stop"}],
+                              "model": "stub-model", "usage": {"prompt_tokens": 5, "completion_tokens": 4}}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def log_message(self, *args) -> None:
+        pass
+
+
+def request(base: str, path: str, *, method: str = "GET", token: str = "", payload=None,
+            data: bytes | None = None, content_type: str | None = None, expected: int = 200):
+    headers = {}
+    if token:
+        headers["X-Founder-Token"] = token
+    if payload is not None:
+        data = json.dumps(payload).encode()
+        headers["Content-Type"] = "application/json"
+    elif content_type:
+        headers["Content-Type"] = content_type
+    req = Request(base + path, data=data, headers=headers, method=method)
+    try:
+        with OPENER.open(req, timeout=10) as response:
+            status, raw, kind = response.status, response.read(), response.headers.get("Content-Type", "")
+    except HTTPError as error:
+        status, raw, kind = error.code, error.read(), error.headers.get("Content-Type", "")
+    if status != expected:
+        raise AssertionError(f"{method} {path}: HTTP {status}, expected {expected}: {raw[:800]!r}")
+    return json.loads(raw) if "json" in kind else raw
+
+
+def multipart(filename: str, data: bytes, fields: dict[str, str] | None = None) -> tuple[bytes, str]:
+    boundary = "ravinqa-smoke-boundary"
+    chunks = []
+    for key, value in (fields or {}).items():
+        chunks.extend([f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n'.encode(),
+                       value.encode(), b"\r\n"])
+    chunks.extend([f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{filename}"\r\n'
+                   'Content-Type: application/octet-stream\r\n\r\n'.encode(), data,
+                   f"\r\n--{boundary}--\r\n".encode()])
+    return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
+
+
+def documents() -> tuple[bytes, bytes]:
+    # The runner's installed libraries are used only to prepare fixtures; the
+    # executable must extract them using its own frozen dependencies.
+    from docx import Document
+    from pypdf import PdfWriter
+    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+    word = Document()
+    word.add_paragraph("A DOCX knowledge source from the Windows smoke test.")
+    word_buffer = io.BytesIO()
+    word.save(word_buffer)
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+    font = DictionaryObject({NameObject("/Type"): NameObject("/Font"),
+                             NameObject("/Subtype"): NameObject("/Type1"),
+                             NameObject("/BaseFont"): NameObject("/Helvetica")})
+    page[NameObject("/Resources")] = DictionaryObject({NameObject("/Font"):
+                                                       DictionaryObject({NameObject("/F1"): font})})
+    content = DecodedStreamObject()
+    content.set_data(b"BT /F1 12 Tf 72 720 Td (PDF knowledge source from the Windows smoke test.) Tj ET")
+    page[NameObject("/Contents")] = writer._add_object(content)
+    pdf_buffer = io.BytesIO()
+    writer.write(pdf_buffer)
+    return word_buffer.getvalue(), pdf_buffer.getvalue()
+
+
+def choose_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def wait_ready(process: subprocess.Popen, base: str) -> None:
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise AssertionError(f"Executable exited before startup (exit {process.returncode})")
+        try:
+            if request(base, "/api/health").get("status") == "ok":
+                return
+        except (OSError, URLError):
+            pass
+        time.sleep(0.25)
+    raise AssertionError("Executable did not start within 90 seconds")
+
+
+def stop(process: subprocess.Popen) -> None:
+    if process.poll() is not None:
+        if process.returncode != 0:
+            raise AssertionError(f"Executable unexpectedly exited {process.returncode}")
+        return
+    assert process.stdin is not None
+    process.stdin.write(b"q\n")
+    process.stdin.flush()
+    try:
+        code = process.wait(timeout=25)
+    except subprocess.TimeoutExpired:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True, check=False)
+        else:
+            process.kill()
+        process.wait(timeout=10)
+        raise AssertionError("Graceful Q+Enter shutdown timed out")
+    if code != 0:
+        raise AssertionError(f"Graceful shutdown returned {code}")
+
+
+def run(executable: Path | None) -> None:
+    source_mode = executable is None
+    stub = ThreadingHTTPServer(("127.0.0.1", 0), StubModel)
+    threading.Thread(target=stub.serve_forever, daemon=True).start()
+    process = None
+    with tempfile.TemporaryDirectory(prefix="ravinqa-win-smoke-") as temp:
+        root = Path(temp)
+        work = root / "outside checkout"
+        work.mkdir()
+        if source_mode:
+            command = [sys.executable, str(ROOT / "scripts" / "windows_entry.py")]
+        else:
+            copied = work / executable.name
+            shutil.copy2(executable, copied)
+            command = [str(copied)]
+        env = dict(os.environ)
+        for name in list(env):
+            if name.startswith(("COMPANY_", "OPENAGENTS_", "RAVINQA_")) or name in {"PYTHONPATH", "HOST", "PORT"}:
+                env.pop(name, None)
+        env.update(LOCALAPPDATA=str(root / "localappdata"), RAVINQA_NO_BROWSER="1", RAVINQA_PORT=str(choose_port()),
+                   COMPANY_LLM_PROVIDER="mock", COMPANY_EMBEDDING_PROVIDER="hashing", COMPANY_MAX_TURNS="120",
+                   COMPANY_MAX_ROUNDS="1", COMPANY_MAX_SECONDS="120", COMPANY_EVOLUTION="true")
+        if source_mode:
+            env["PYTHONPATH"] = str(ROOT)
+        home = Path(env["LOCALAPPDATA"]) / "Ravinqa"
+        base = "http://127.0.0.1:" + env["RAVINQA_PORT"]
+        log = root / "desktop.log"
+        diag = subprocess.run(command + ["--diagnose"], env=env, cwd=work, capture_output=True, timeout=60, text=True)
+        assert diag.returncode == 0 and "Package diagnostics passed" in diag.stdout, diag.stdout + diag.stderr
+        assert not home.exists(), "diagnostics must not create a user database"
+        with log.open("w+b") as output:
+            def start():
+                return subprocess.Popen(command, env=env, cwd=work, stdin=subprocess.PIPE, stdout=output, stderr=subprocess.STDOUT)
+            try:
+                process = start()
+                wait_ready(process, base)
+                token_file = home / "founder-token.txt"
+                token = token_file.read_text(encoding="ascii").strip()
+                assert len(token) >= 32 and token != "admin"
+                request(base, "/api/agents", expected=403)
+                request(base, "/api/agents", token="incorrect", expected=403)
+                session = request(base, "/api/auth/session", method="POST", token=token, payload={})["token"]
+                assert len(request(base, "/api/agents", token=session)["agents"]) == 13
+                assert len(request(base, "/api/knowledge", token=token)["documents"]) == 12
+                assert len(list((home / "agents").glob("*.yaml"))) == 13
+                assert b"RAVINQA" in request(base, "/")
+                for asset in ("app.js", "styles.css", "guide.html", "company-illustration.jpg"):
+                    assert request(base, "/static/" + asset)
+                if not source_mode:
+                    assert b"Apache License" in request(base, "/static/licenses/LICENSE")
+                    assert b"CPython" in request(base, "/static/licenses/THIRD-PARTY-NOTICES.txt")
+                bundle = request(base, "/api/openagents/bundle", token=token)
+                assert "class NetworkMod" in bundle["mod_files"]["mod.py"]
+                created = request(base, "/api/agents", method="POST", token=token,
+                                  payload={"agent_id": "windows_tester", "name": "Tester", "role": "Research Specialist"})
+                assert created["agent"]["agent_id"] == "windows_tester"
+                request(base, "/api/agents/windows_tester", method="PATCH", token=token,
+                        payload={"mission": "Founder edited mission"})
+                model_url = f"http://127.0.0.1:{stub.server_port}/v1"
+                request(base, "/api/model/shared", method="PUT", token=token,
+                        payload={"provider": "openai-compatible", "model": "stub-model", "base_url": model_url,
+                                 "api_key": "not-a-real-api-key"})
+                assert (home / "data" / ".vault.key").is_file()
+                stop(process)
+                process = start()
+                wait_ready(process, base)
+                assert token_file.read_text(encoding="ascii").strip() == token
+                assert request(base, "/api/agents/windows_tester", token=token)["agent"]["mission"] == "Founder edited mission"
+                assert request(base, "/api/model/shared", token=token)["has_shared_key"]
+                model_test = request(base, "/api/model/test", method="POST", token=token, payload={})
+                assert model_test["ok"] and model_test["response"] == "local stub replied"
+                assert StubModel.received[-1] == ("/v1/chat/completions", "Bearer not-a-real-api-key")
+                request(base, "/api/model/shared", method="PUT", token=token,
+                        payload={"provider": "mock", "model": "company-mock-1", "clear_api_key": True})
+                assert request(base, "/api/config")["simulated"] is True
+
+                word, pdf = documents()
+                for name, content in (("smoke.docx", word), ("smoke.pdf", pdf)):
+                    data, kind = multipart(name, content, {"scope": "shared"})
+                    doc = request(base, "/api/knowledge/upload", method="POST", token=token,
+                                  data=data, content_type=kind)["document"]
+                    assert doc["chunks"] > 0 and "knowledge source" in doc["preview"]
+                    if name.endswith(".pdf"):
+                        assert doc["pages"] == 1
+                        pdf_id = doc["doc_id"]
+                study_id = request(base, "/api/document-studies", method="POST", token=token,
+                                   payload={"doc_id": pdf_id, "agent_id": "researcher"})["study"]["study_id"]
+                request(base, f"/api/document-studies/{study_id}/advance", method="POST", token=token,
+                        payload={"max_calls": 1})
+                deadline = time.monotonic() + 30
+                while time.monotonic() < deadline:
+                    study = request(base, f"/api/document-studies/{study_id}", token=token)["study"]
+                    if study["status"] != "running":
+                        break
+                    time.sleep(0.2)
+                assert study["status"] == "completed" and study["cursor"] == study["total_chunks"], study
+
+                data, kind = multipart("brief.txt", b"Build a small research service. Keep claims verifiable.",
+                                       {"workflow_mode": "flat", "execution_mode": "local"})
+                intake = request(base, "/api/ceo/document", method="POST", token=token, data=data, content_type=kind)
+                assert intake["run"]["status"] == "running"
+                project_id = intake["project"]["project_id"]
+                deadline = time.monotonic() + 75
+                while time.monotonic() < deadline:
+                    report = request(base, f"/api/projects/{project_id}/report", token=token)
+                    metadata = report["project"].get("metadata", {})
+                    if metadata.get("reflection") and metadata.get("ceo_staffing"):
+                        break
+                    time.sleep(0.25)
+                assert metadata.get("ceo_staffing", {}).get("simulated") is True, metadata
+                assert metadata["ceo_staffing"]["created"] or metadata["ceo_staffing"]["reused"], metadata
+                assert metadata["reflection"]["updated"] and report["evolution"], metadata
+                record = report["evolution"][0]
+                assert record["simulated"] is True
+                rolled = request(base, f"/api/agents/{record['agent_id']}/rollback/{record['evolution_id']}",
+                                 method="POST", token=token)
+                assert rolled["agent"]["learning_strategies"] == record["before_state"]["learning_strategies"]
+                if os.environ.get("RAVINQA_BROWSER_SMOKE") == "1":
+                    browser_env = dict(os.environ, COMPANY_UI_URL=base, COMPANY_FOUNDER_TOKEN=token)
+                    browser = subprocess.run(["node", str(ROOT / "tests" / "browser_document_workflow.cjs")],
+                                             cwd=ROOT, env=browser_env, capture_output=True, text=True, timeout=120)
+                    assert browser.returncode == 0, browser.stdout + browser.stderr
+                    print(browser.stdout.strip())
+                stop(process)
+                # Confirm the packaged SDK is discoverable when Workspace is
+                # enabled; no live Workspace server or credentials are used.
+                env.update(OPENAGENTS_WORKSPACE_ENABLED="true", OPENAGENTS_WORKSPACE_AGENTS_ENABLED="true",
+                           OPENAGENTS_WORKSPACE_URL="http://127.0.0.1:1", OPENAGENTS_WORKSPACE_ID="test-only",
+                           OPENAGENTS_WORKSPACE_TOKEN="not-a-real-workspace-token",
+                           OPENAGENTS_WORKSPACE_OWNER_EMAIL="test@example.invalid")
+                process = start()
+                wait_ready(process, base)
+                workspace = request(base, "/api/openagents/workspace/status", token=token)
+                assert workspace["agents_enabled"] and not workspace["agents_error"], workspace
+                assert not workspace["reachable"], workspace
+                stop(process)
+                process = None
+                target = "source launcher" if source_mode else "frozen executable"
+                print(f"PASS: {target}, auth, assets, persistence, agent editing, stub model/vault, PDF/DOCX, "
+                      "document study, mock CEO staffing/reflection, rollback, SDK discovery and graceful shutdown.")
+            except Exception:
+                if process and process.poll() is None:
+                    try:
+                        stop(process)
+                    except Exception:
+                        pass
+                output.flush()
+                print("--- disposable desktop log ---", file=sys.stderr)
+                print(log.read_text(encoding="utf-8", errors="replace")[-16000:], file=sys.stderr)
+                raise
+            finally:
+                stub.shutdown()
+                stub.server_close()
+
+
+def main() -> None:
+    if len(sys.argv) != 2:
+        raise SystemExit("Pass the Windows executable path or --source")
+    target = None if sys.argv[1] == "--source" else Path(sys.argv[1]).resolve()
+    if target is not None and not target.is_file():
+        raise SystemExit("Executable not found")
+    run(target)
+
+
+if __name__ == "__main__":
+    main()

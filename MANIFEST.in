@@ -1,6 +1,7 @@
 # Source releases include setup guides and the self-hosting files, but never
 # runtime databases, local model weights, or secret environment files.
-include .env.example Dockerfile docker-compose.yml Makefile requirements.txt requirements-dev.txt
+include .env.example Dockerfile docker-compose.yml Makefile requirements.txt requirements-dev.txt requirements-windows.txt
+recursive-include packaging *.spec *.txt
 recursive-include docs *.md *.json
 recursive-include scripts *.py
 recursive-include agents *.yaml

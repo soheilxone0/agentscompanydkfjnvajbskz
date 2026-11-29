@@ -33,7 +33,8 @@ def test_wheel_includes_ui_seeds_and_openagents_extensions(tmp_path):
                     'ai_company/core/providers.py', 'ai_company/core/native_apps.py', 'ai_company/core/native_installer.py',
                     'ai_company/core/github_tools.py', 'ai_company/api/native_apps.py', 'ai_company/native/blender_scene.py',
                     'ai_company/org/departments.py', 'ai_company/runtime/departmental.py',
-                    'ai_company/core/document_study.py', 'ai_company/api/document_study.py', 'ai_company/ui/guide.html'):
+                    'ai_company/core/document_study.py', 'ai_company/api/document_study.py', 'ai_company/ui/guide.html',
+                    'ai_company/windows_launcher.py'):
             assert wheel.read(rel) == (root / rel).read_bytes()
     assert {
         'ai_company/ui/index.html', 'ai_company/ui/app.js', 'ai_company/ui/styles.css',
@@ -109,9 +110,13 @@ def test_sdist_includes_guides_and_self_hosting_files_without_runtime_data(tmp_p
     assert len(archives) == 1
     with tarfile.open(archives[0], 'r:gz') as archive:
         members = {name.split('/', 1)[1]: name for name in archive.getnames() if '/' in name}
-        required = {'.env.example', 'Dockerfile', 'docker-compose.yml', 'requirements.txt',
+        required = {'.env.example', 'Dockerfile', 'docker-compose.yml', 'requirements.txt', 'requirements-windows.txt',
+                    'packaging/windows.spec', 'packaging/licenses/python-3.11-LICENSE.txt',
                     'docs/README.fa.md', 'docs/openagents-integration.md', 'docs/acceptance-report.md',
-                    'docs/native-apps.md', 'docs/setup-windows-linux-gb10.fa.md', 'scripts/build_guide.py',
+                    'docs/native-apps.md', 'docs/setup-windows-linux-gb10.fa.md', 'docs/windows-desktop.fa.md',
+                    'docs/windows-release-notes.fa.md', 'scripts/build_guide.py', 'scripts/windows_notices.py',
+                    'scripts/windows_entry.py', 'scripts/package_windows.py', 'tests/test_windows_launcher.py',
+                    'tests/test_windows_packaging.py', 'tests/windows_exe_smoke.py',
                     'docs/evidence/qwen15-workspace-pilot.json', 'docs/evidence/qwen15-reflection-probe.json',
                     'scripts/workspace_real_pilot.py', 'agents/ceo.yaml', 'tests/conftest.py',
                     'tests/browser_model_settings.cjs', 'tests/browser_document_workflow.cjs',
