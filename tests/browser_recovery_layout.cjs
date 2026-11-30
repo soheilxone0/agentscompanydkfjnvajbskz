@@ -180,12 +180,19 @@ async function assertRoomFits(page, label) {
       data.readiness={status:'error',ready:false};
       data.readiness_history=[{status:'error',score:null,threshold:7,minimum_question_score:6,role:'Researcher',
         provider:'gemini-compatible',model:'synthetic',reason:'Readiness assessment timed out; provider usage may be unknown',
-        stage:'review_model',failure_kind:'timeout',stage_timeout_seconds:90,deadline_kind:'model',questions:[],sources:[]}];
+        stage:'review_model',failure_kind:'timeout',stage_timeout_seconds:90,deadline_kind:'model',questions:[],sources:[]},
+        {status:'error',score:null,threshold:7,minimum_question_score:6,role:'Researcher',provider:'tokenrouter-com',model:'synthetic',
+          reason:'Readiness model output was truncated',stage:'answer_model',failure_kind:'output_truncated',
+          stage_output_tokens:8192,stage_output_limit_kind:'budget',configured_output_tokens:12000,questions:[],sources:[]}];
       return route.fulfill({response:upstream,json:data});
     });
     await page.click('[data-agent="researcher"]');await page.waitForSelector('#dialog[open] .readiness-section');
     let detail=await page.locator('#dialog .readiness-section').innerText();
     assert(detail.includes('داوری پاسخ‌های آزمون')&&detail.includes('ممکن است درخواست')&&detail.includes('تکرار خودکار انجام نمی‌شود'));
+    await page.locator('#dialog .readiness-section details').nth(1).locator('summary').click();
+    detail=await page.locator('#dialog .readiness-section').innerText();
+    assert(detail.includes('سقف خروجی ارسالی')&&detail.includes('بودجهٔ باقی‌مانده')&&detail.includes('پاسخ ناقص پذیرفته نشد'));
+    assert(detail.includes(await page.evaluate(()=>new Intl.NumberFormat('fa-IR').format(8192))));
     await page.unroute(agentRoute);
     await page.selectOption('#dialog [data-readiness-timeout]','180');
     page.once('dialog',dialog=>dialog.accept());

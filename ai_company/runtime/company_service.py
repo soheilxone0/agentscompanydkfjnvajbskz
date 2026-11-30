@@ -331,12 +331,13 @@ class CompanyService:
                                   targets: List[str], text: str) -> None:
         # Follow-ups have their own budget so a finished project's exhausted
         # budget doesn't lock its room. Every mentioned member can be tried,
-        # but explicit server turn limits and a 120s/60k-token ceiling apply.
+        # but explicit server turn/time limits and the configured direct token
+        # budget apply (60k by default, subject to the server ceiling).
         # Cold assessments consume part of this same budget (up to two calls
         # per recipient); none of those costs are hidden from accounting.
         budget = BudgetState(max_rounds=1, max_turns=max(0, min(3 * len(targets), self.settings.max_turns)),
                              max_seconds=max(0, min(120, self.settings.max_seconds)),
-                             max_tokens=max(0, min(60000, self.settings.max_tokens_budget)))
+                             max_tokens=self.resources.direct_token_budget(60_000))
         for index, agent_id in enumerate(targets):
             stop = budget.check()
             if stop:
@@ -452,7 +453,7 @@ class CompanyService:
         # budget must not make its room permanently unusable.
         budget = BudgetState(max_rounds=1, max_turns=max(0, min(3, self.settings.max_turns)),
                              max_seconds=max(0, min(120, self.settings.max_seconds)),
-                             max_tokens=max(0, min(20000, self.settings.max_tokens_budget)))
+                             max_tokens=self.resources.direct_token_budget(20_000))
         outcome = await self._safe_turn(
             agent, project, room, instructions=question,
             round_no=int((project.usage or {}).get("rounds", 0)) + 1, budget=budget,
@@ -486,7 +487,7 @@ class CompanyService:
         agent = self.directory.get(agent_id)
         budget = BudgetState(max_rounds=1, max_turns=max(0, min(3, self.settings.max_turns)),
                              max_seconds=max(0, min(180, self.settings.max_seconds)),
-                             max_tokens=max(0, min(30000, self.settings.max_tokens_budget)))
+                             max_tokens=self.resources.direct_token_budget(30_000))
         project = Project(project_id=project_id or f"room_{room.room_id}", name=room.name,
                           goal=(room.topic or question)[:400], team=[agent_id],
                           room_id=room.room_id)
@@ -509,7 +510,7 @@ class CompanyService:
         budget = BudgetState(
             max_rounds=1, max_turns=max(0, min(3, self.settings.max_turns)),
             max_seconds=max(0, min(120, self.settings.max_seconds)),
-            max_tokens=max(0, min(20000, self.settings.max_tokens_budget)),
+            max_tokens=self.resources.direct_token_budget(20_000),
         )
         project = Project(project_id=f"consult_{agent_id}", name="Consultation",
                           goal=question[:400], team=[agent_id], room_id=room.room_id)
@@ -584,7 +585,7 @@ class CompanyService:
             project_id=f"readiness_{agent_id}", name="Readiness", goal=agent.mission or agent.role, team=[agent_id])
         budget = BudgetState(max_rounds=1, max_turns=max(0, min(2, self.settings.max_turns)),
                              max_seconds=max(0, min(120, self.settings.max_seconds)),
-                             max_tokens=max(0, min(30000, self.settings.max_tokens_budget)))
+                             max_tokens=self.resources.direct_token_budget(30_000))
         return await self.engine.ensure_ready(agent_id, project, budget, record_project=False)
 
     def agent_detail(self, agent_id: str) -> Dict[str, Any]:
@@ -594,8 +595,14 @@ class CompanyService:
         recent = [
             m for m in (Message(**row) for row in self.db.list_messages_by_sender(agent_id, limit=20))
         ]
+        company = self.db.get_company() or {}
+        from ..core.llm import resolve_model_config
+        effective = resolve_model_config(self.settings, agent.model, company)
         return {
             "agent": agent.model_dump(),
+            "effective_model": effective.model_dump(),
+            "effective_output_tokens": effective.max_tokens or self.settings.llm_max_tokens,
+            "shared_model_for_all": company.get("shared_model_for_all") is True,
             "readiness": self.engine.readiness.status(agent),
             "readiness_history": self.engine.readiness.history(agent_id),
             "intents": intents,

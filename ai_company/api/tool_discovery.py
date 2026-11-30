@@ -96,7 +96,7 @@ def discovery_router(service, settings) -> APIRouter:
                 verify(authorize(x_founder_token, payload.agent_id), ready)
             response = await asyncio.wait_for(call_llm(llm,
                 [{"role": "system", "content": agent.system_prompt}, {"role": "user", "content": prompt}],
-                max_tokens=min(700, cfg.max_tokens or settings.llm_max_tokens), json_mode=True,
+                max_tokens=cfg.max_tokens or settings.llm_max_tokens, json_mode=True,
                 agent_id=agent.agent_id, kind="github_inspection", retries=0, preflight=preflight), timeout=settings.llm_timeout)
         except GitHubDiscoveryError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc

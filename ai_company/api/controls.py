@@ -41,6 +41,9 @@ class SharedModelSettings(BaseModel):
     network_route: Optional[str] = None
     api_key: Optional[SecretStr] = None
     clear_api_key: bool = False
+    # Saving a shared model applies it to the whole company unless the founder
+    # deliberately enables the legacy per-member override mode.
+    apply_to_all: bool = True
 
 
 class ModelTest(BaseModel):
@@ -198,7 +201,9 @@ Recommend missing roles only; do not claim they have been hired. The founder mus
             changes["api_key_ref"] = None
         if agent:
             proposed = agent.model.model_copy(update=changes)
-            return resolve_model_config(settings, proposed, company)
+            # An explicit unsaved member destination is a preview, not the
+            # active company-wide setting. Bind typed keys to the form.
+            return resolve_model_config(settings, proposed, company, preview_agent_override=True)
         saved = ModelConfig(**(company.get("default_model") or {}))
         proposed = saved.model_copy(update=changes)
         return resolve_model_config(settings, None, {**company, "default_model": proposed.model_dump()})
@@ -262,6 +267,8 @@ Recommend missing roles only; do not claim they have been hired. The founder mus
         raw = ModelConfig(**(profile.get("default_model") or {}))
         effective = resolve_model_config(settings, None, profile)
         return {"configured": raw.model_dump(), "effective": effective.model_dump(),
+                "effective_output_tokens": effective.max_tokens or settings.llm_max_tokens,
+                "shared_model_for_all": profile.get("shared_model_for_all"),
                 "has_shared_key": vault.has("company") or bool(settings.llm_api_key),
                 "simulated": effective.provider in {"mock", "offline", "deterministic"},
                 "authentication_enabled": settings.require_founder_token}
@@ -307,8 +314,10 @@ Recommend missing roles only; do not claim they have been hired. The founder mus
         except (ValueError, VaultError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         profile.default_model = cfg
+        profile.shared_model_for_all = payload.apply_to_all
         service.db.save_company(profile)
-        return {"model": cfg.model_dump(), "has_shared_key": vault.has("company") or bool(settings.llm_api_key)}
+        return {"model": cfg.model_dump(), "shared_model_for_all": profile.shared_model_for_all,
+                "has_shared_key": vault.has("company") or bool(settings.llm_api_key)}
 
     @router.post("/api/model/test", tags=["models"])
     async def test_model(payload: ModelTest, x_founder_token: Optional[str] = Header(default=None)):
@@ -317,13 +326,17 @@ Recommend missing roles only; do not claim they have been hired. The founder mus
             agent = service.directory.get(payload.agent_id) if payload.agent_id else None
             cfg = resolve_model_config(settings, agent.model if agent else None, service.db.get_company())
             llm = build_llm(settings, cfg, db=service.db)
+            limit = cfg.max_tokens or settings.llm_max_tokens
             result = await call_llm(llm, [{"role": "user", "content": "Reply with a short greeting."}],
-                                    max_tokens=64, agent_id=payload.agent_id, kind="connection_test", retries=0)
+                                    max_tokens=limit, agent_id=payload.agent_id, kind="connection_test", retries=0)
         except (DirectoryError, ValueError, VaultError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return {"ok": not bool(result.error), "provider": result.provider, "model": result.model,
-                "response": result.text[:600] if not result.error else "",
-                "error": safe_model_error(result.error) if result.error else "",
+        truncated = (model_output_truncated(result) is True
+                     and result.error in {"", "The model returned no text"})
+        error = "Model test output was truncated" if truncated else safe_model_error(result.error) if result.error else ""
+        return {"ok": not bool(error), "provider": result.provider, "model": result.model,
+                "response": result.text[:600] if not error else "",
+                "error": error, "output_truncated": truncated, "max_output_tokens": limit,
                 "error_code": safe_model_error_code(result),
                 "simulated": result.provider == "mock"}
 

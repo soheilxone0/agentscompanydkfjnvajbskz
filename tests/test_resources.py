@@ -58,7 +58,8 @@ def test_limits_api_auth_validation_persistence_and_project_defaults(client, com
     old_project = service.create_project(goal="Before resource settings")
     policy = {"cpu_percent": 65, "memory_mib": 1024, "hard_enabled": True,
               "project_max_turns": 11, "project_max_tokens": 50_000, "project_max_seconds": 40,
-              "project_max_rounds": 2, "network_24h_mib": 30, "disk_min_free_mib": 10}
+              "project_max_rounds": 2, "network_24h_mib": 30, "disk_min_free_mib": 10,
+              "direct_max_tokens": 75_000}
     result = client.put("/api/resources/limits", headers=headers, json=policy)
     assert result.status_code == 200, result.text
     data = result.json()
@@ -75,6 +76,8 @@ def test_limits_api_auth_validation_persistence_and_project_defaults(client, com
     restored = ResourceController(service.db, settings, hard_backend=FakeHard())
     restored.apply_saved()
     assert restored.policy.cpu_percent == 65 and restored.hard["memory"]["active"]
+    assert restored.policy.direct_max_tokens == 75_000
+    assert restored.direct_budgets()["readiness"] == min(75_000, settings.max_tokens_budget)
     assert restored.hard_backend.calls[0][1] == 1024 * MIB
 
 

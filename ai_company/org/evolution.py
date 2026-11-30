@@ -293,7 +293,7 @@ class EvolutionEngine:
                     self.readiness.assert_ready(agent.agent_id, ready["assessment_id"])
                 response = await asyncio.wait_for(call_llm(
                     llm, [{"role": "system", "content": baseline.system_prompt}, {"role": "user", "content": prompt}],
-                    temperature=0.3, max_tokens=min(400, config.max_tokens or self.settings.llm_max_tokens,
+                    temperature=0.3, max_tokens=min(config.max_tokens or self.settings.llm_max_tokens,
                                                     max(1, remaining - input_upper)),
                     json_mode=True, agent_id=agent.agent_id, project_id=project.project_id,
                     kind="reflection", retries=0, preflight=preflight), timeout=timeout)

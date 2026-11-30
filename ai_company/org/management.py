@@ -180,7 +180,7 @@ class ManagementEngine:
                     self.readiness.assert_ready(ceo.agent_id, ready["assessment_id"])
                 result = await asyncio.wait_for(call_llm(llm,
                     [{"role": "system", "content": ceo.system_prompt}, {"role": "user", "content": prompt}],
-                    temperature=0.2, max_tokens=min(700, config.max_tokens or self.settings.llm_max_tokens,
+                    temperature=0.2, max_tokens=min(config.max_tokens or self.settings.llm_max_tokens,
                         budget.max_tokens - budget.tokens - len((ceo.system_prompt + prompt).encode("utf-8")) - 256),
                     json_mode=True, agent_id=ceo.agent_id, project_id=project.project_id,
                     kind="ceo_practice_review", retries=0, preflight=preflight),

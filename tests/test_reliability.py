@@ -153,7 +153,7 @@ def test_invalid_credential_update_does_not_replace_valid_key(client, company, m
     _mock_http(monkeypatch, handler)
     headers = _auth(company)
     assert client.put("/api/model/shared", headers=headers, json={"provider": "ollama", "model": "local",
-                      "base_url": "http://llm:11434/v1"}).status_code == 200
+                      "base_url": "http://llm:11434/v1", "apply_to_all": False}).status_code == 200
     assert client.patch("/api/agents/researcher/settings", headers=headers,
                         json={"api_key": "original-secret"}).status_code == 200
     bad = client.patch("/api/agents/researcher/settings", headers=headers,

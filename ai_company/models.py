@@ -209,6 +209,10 @@ class CompanyProfile(BaseModel):
     founder: str = "Founder"
     mission: str = "Turn founder requests into shipped, reviewed work."
     default_model: ModelConfig = Field(default_factory=ModelConfig)
+    # None preserves legacy installations until the founder saves model scope.
+    # True applies the shared destination/key/settings without erasing any
+    # previously configured per-member overrides.
+    shared_model_for_all: Optional[bool] = None
     policies: Dict[str, Any] = Field(
         default_factory=lambda: {
             "founder_approval_required_for": ["publish", "spend", "delete_data", "hire", "fire"],

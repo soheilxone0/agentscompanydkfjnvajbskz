@@ -289,7 +289,7 @@ def test_arena_auth_failure_is_sanitized(client, company, monkeypatch):
 def test_arena_agent_uses_its_own_saved_key_not_the_shared_provider_key(client, company, monkeypatch):
     headers = auth(company)
     assert client.put("/api/model/shared", headers=headers,
-        json={"provider": "openrouter", "model": "m", "api_key": "shared-test-key"}).status_code == 200
+        json={"provider": "openrouter", "model": "m", "api_key": "shared-test-key", "apply_to_all": False}).status_code == 200
     assert client.patch("/api/agents/researcher/settings", headers=headers,
         json={"provider": "arena", "model": "coding-router-preview", "api_key": "agent-test-key"}).status_code == 200
     def handler(req):
@@ -353,7 +353,7 @@ def test_discovery_never_redirects_or_leaks_key_on_destination_change(client, co
 
 def test_agent_discovery_uses_only_its_own_destination_and_key(client, company, monkeypatch):
     headers = auth(company)
-    assert client.put("/api/model/shared", headers=headers, json={"provider":"gapgpt", "model":"m", "api_key":"shared-secret"}).status_code == 200
+    assert client.put("/api/model/shared", headers=headers, json={"provider":"gapgpt", "model":"m", "api_key":"shared-secret", "apply_to_all":False}).status_code == 200
     assert client.patch("/api/agents/researcher/settings", headers=headers, json={"provider":"kaya", "model":"x", "api_key":"agent-secret"}).status_code == 200
     def handler(req):
         assert str(req.url) == "https://kayaai.ir/api/v1/models"
@@ -431,7 +431,7 @@ def test_tokenrouter_domain_isolation_and_agent_own_key(client, company, monkeyp
         return httpx.Response(200, json={"data": [{"id": "vendor/model"}]})
     mock_http(monkeypatch, handler)
     assert client.put("/api/model/shared", headers=headers,
-        json={"provider": "tokenrouter-com", "model": "shared", "api_key": "com-key"}).status_code == 200
+        json={"provider": "tokenrouter-com", "model": "shared", "api_key": "com-key", "apply_to_all": False}).status_code == 200
     # The saved .com key is never sent to .me, even on an otherwise valid form.
     other = client.post("/api/model/discover", headers=headers, json={"provider": "tokenrouter-me"})
     assert other.status_code == 400 and not seen

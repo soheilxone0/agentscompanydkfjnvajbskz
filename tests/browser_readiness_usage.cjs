@@ -152,6 +152,7 @@ const headers = {'X-Founder-Token': token};
     // Neither the selected provider nor the key has been saved yet.
     let shared=await (await page.request.get(base+'/api/model/shared',{headers})).json();
     assert.equal(shared.effective.provider,'mock');assert.equal(shared.has_shared_key,false);
+    assert.equal(await page.locator('#model-form [name=apply_to_all]').isChecked(),true, 'shared scope is the default on a fresh installation');
     await page.check('#model-free-only');
     discovered = page.waitForResponse(r=>r.url().endsWith('/api/model/discover')&&r.request().method()==='POST');
     await page.click('#discover-models');
@@ -268,6 +269,25 @@ const headers = {'X-Founder-Token': token};
     assert(tokenrouterResult.ok&&tokenrouterResult.provider==='tokenrouter-com'&&tokenrouterResult.model==='local/tokenrouter-test');
     assert(observed.some(r=>r.method==='GET'&&r.path==='/v1/models'&&r.auth==='Bearer local-tokenrouter-key'));
     assert(observed.some(r=>r.method==='POST'&&r.path==='/v1/chat/completions'&&r.model==='local/tokenrouter-test'&&r.auth==='Bearer local-tokenrouter-key'));
+    // Saving the shared model really applies it to everyone, with old member
+    // settings preserved but clearly disabled. No model call occurs on save.
+    assert.equal((await (await page.request.get(base+'/api/model/shared',{headers})).json()).shared_model_for_all,true);
+    await page.click('[data-view=agents]');
+    await page.waitForSelector('[data-agent="researcher"]');await page.click('[data-agent="researcher"]');
+    await page.waitForSelector('#dialog[open] #agent-discover');
+    assert.equal(await page.locator('#agent-form select[name=provider]').isDisabled(),true);
+    const effectiveText=await page.locator('#dialog').innerText();
+    assert(effectiveText.includes('مدل مؤثر این عضو')&&effectiveText.includes('local/tokenrouter-test'));
+    assert(effectiveText.includes('تنظیمات اختصاصی قبلی حفظ شده‌اند'));
+    await page.click('#dialog [data-close-dialog]');
+    // Advanced member-specific mode must be an explicit founder choice.
+    await page.click('[data-view=models]');
+    await page.waitForFunction(()=>document.querySelector('#model-form').getAttribute('aria-busy')==='false');
+    await page.uncheck('#model-form [name=apply_to_all]');
+    saved=page.waitForResponse(r=>r.url().endsWith('/api/model/shared')&&r.request().method()==='PUT');
+    await page.click('#model-form button[type=submit]');assert.equal((await saved).status(),200);
+    await page.waitForFunction(()=>document.querySelector('#model-form').getAttribute('aria-busy')==='false');
+    assert.equal((await (await page.request.get(base+'/api/model/shared',{headers})).json()).shared_model_for_all,false);
     // Inheritance uses the saved shared destination and key, also before an
     // agent-specific model is saved.
     await page.click('[data-view=agents]');
@@ -297,7 +317,7 @@ const headers = {'X-Founder-Token': token};
 
     // The local request also exercises the body-byte meter, not an internet
     // bill. Restore mock before creating any project.
-    let result = await page.request.put(base+'/api/model/shared', {headers, data:{provider:'mock',model:'company-mock-1',clear_api_key:true}});
+    let result = await page.request.put(base+'/api/model/shared', {headers, data:{provider:'mock',model:'company-mock-1',clear_api_key:true,apply_to_all:false}});
     assert.equal(result.status(), 200);
     const overview = await (await page.request.get(base+'/api/usage/overview', {headers})).json();
     assert(overview.tokens.calls >= 1 && overview.network.transfers >= 1);
@@ -320,17 +340,24 @@ const headers = {'X-Founder-Token': token};
     await page.fill('#resource-form [name=memory_value]', '4096');
     await page.uncheck('#resource-form [name=hard_enabled]');
     await page.fill('#resource-form [name=network_24h_mib]', '1024');
-    await page.locator('#resource-form details summary').click();
+    await page.locator('#resource-form details summary').filter({hasText:'بودجهٔ توکن گفتگو و آزمون مستقیم'}).click();
+    assert((await page.locator('#resource-direct-defaults').innerText()).includes('آزمون مجدد'));
+    await page.fill('#resource-form [name=direct_max_tokens]', '45000');
+    await page.locator('#resource-form details summary').filter({hasText:'بودجهٔ پیش‌فرض پروژه‌های جدید'}).click();
     await page.fill('#resource-form [name=project_max_turns]', '30');
     const savedLimits=page.waitForResponse(r=>r.url().endsWith('/api/resources/limits')&&r.request().method()==='PUT');
     await page.click('#resource-form button[type=submit]');
     const limits=await (await savedLimits).json();
     assert.equal(limits.limits.cpu_percent,97);assert.equal(limits.limits.memory_mib,4096);
     assert.equal(limits.limits.hard_enabled,false);assert.equal(limits.project_budget_defaults.max_turns,30);
+    assert.equal(limits.limits.direct_max_tokens,45000);assert.equal(limits.direct_budget_tokens.readiness,45000);
     await page.waitForFunction(()=>document.querySelector('#resource-save-status')?.textContent.includes('ذخیره شد'));
     await page.fill('#resource-form [name=cpu_percent]', '85');
     await page.waitForTimeout(3400);
     assert.equal(await page.inputValue('#resource-form [name=cpu_percent]'), '85', 'live polling must not overwrite edits');
+    const resavedLimits=page.waitForResponse(r=>r.url().endsWith('/api/resources/limits')&&r.request().method()==='PUT');
+    await page.click('#resource-form button[type=submit]');
+    assert.equal((await (await resavedLimits).json()).limits.direct_max_tokens,45000, 'saving another resource setting must preserve the direct budget');
     assert.equal((await page.request.put(base+'/api/resources/limits',{headers,data:{}})).status(),200);
     await page.click('#refresh-usage');
 

@@ -108,7 +108,7 @@ def native_router(manager: NativeManager) -> APIRouter:
                     raise NativeError(str(exc)) from None
             response = await asyncio.wait_for(call_llm(llm,
                 [{"role": "system", "content": reviewer.system_prompt}, {"role": "user", "content": prompt}],
-                max_tokens=min(400, cfg.max_tokens or settings.llm_max_tokens), json_mode=True,
+                max_tokens=cfg.max_tokens or settings.llm_max_tokens, json_mode=True,
                 agent_id=reviewer.agent_id, kind="download_review", retries=0, preflight=preflight_review), timeout=settings.llm_timeout)
             preflight_review()
             data = parse_json(response.text, {})
@@ -170,7 +170,7 @@ def native_router(manager: NativeManager) -> APIRouter:
                     raise NativeError(str(exc)) from None
             response = await asyncio.wait_for(call_llm(llm,
                 [{"role": "system", "content": agent.system_prompt}, {"role": "user", "content": prompt}],
-                max_tokens=min(1200, cfg.max_tokens or settings.llm_max_tokens), json_mode=True,
+                max_tokens=cfg.max_tokens or settings.llm_max_tokens, json_mode=True,
                 agent_id=agent.agent_id, project_id=project.project_id, kind="native_scene_proposal", retries=0,
                 preflight=preflight_scene), timeout=settings.llm_timeout)
         except asyncio.CancelledError:

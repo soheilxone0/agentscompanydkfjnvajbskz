@@ -55,7 +55,7 @@ def test_shared_and_per_agent_keys_reach_real_http_adapter_without_leaks(client,
     shared = "shared-credential-not-for-logs"
     personal = "personal-credential-not-for-logs"
     result = client.put("/api/model/shared", headers=headers, json={"provider":"ollama", "model":"llama3.1:8b",
-                         "base_url":"http://model-server:11434/v1", "api_key":shared})
+                         "base_url":"http://model-server:11434/v1", "api_key":shared, "apply_to_all":False})
     assert result.status_code == 200, result.text
     assert shared not in result.text
     assert client.post("/api/model/test", headers=headers, json={}).json()["ok"]
@@ -277,7 +277,7 @@ def test_model_keys_are_never_inherited_across_provider_or_endpoint(client, comp
     settings.llm_base_url = 'https://environment.example/v1'
     settings.llm_api_key = 'env-secret'
     headers = _auth(company)
-    shared = {'provider': 'openai-compatible', 'model': 'm', 'base_url': 'https://shared.example/v1'}
+    shared = {'provider': 'openai-compatible', 'model': 'm', 'base_url': 'https://shared.example/v1', 'apply_to_all': False}
     assert client.put('/api/model/shared', headers=headers, json={**shared, 'api_key': 'shared-secret'}).status_code == 200
     assert client.post('/api/model/test', headers=headers, json={}).json()['ok']
     assert seen[-1][1] == 'Bearer shared-secret'
@@ -372,7 +372,7 @@ def test_shared_and_agent_sampling_settings_are_validated_and_honored(client, co
             })}}], 'usage': {'prompt_tokens': 10, 'completion_tokens': 10},
         })
     _mock_http(monkeypatch, handler)
-    shared = {'provider': 'openai-compatible', 'model': 'test', 'base_url': 'http://model/v1'}
+    shared = {'provider': 'openai-compatible', 'model': 'test', 'base_url': 'http://model/v1', 'apply_to_all': False}
     saved = client.put('/api/model/shared', json={**shared, 'temperature': 0.25, 'max_tokens': 150})
     assert saved.status_code == 200
     assert client.get('/api/model/shared').json()['configured']['temperature'] == 0.25

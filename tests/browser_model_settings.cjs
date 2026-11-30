@@ -21,14 +21,15 @@ function within(promise, ms) {
     args: ['--no-sandbox', '--disable-dev-shm-usage']});
   const page = await browser.newPage({viewport: {width: 1440, height: 900}}), errors = [];
   page.on('pageerror', error => errors.push(String(error)));
-  let original, releaseSlow;
+  let original, originalScope, releaseSlow;
   try {
     const config = await page.request.get(base + '/api/config');
     assert.equal(config.status(), 200);
     assert.equal((await config.json()).simulated, true, 'Use only an isolated mock console');
     const response = await page.request.get(base + '/api/model/shared', {headers: {'X-Founder-Token': token}});
     assert.equal(response.status(), 200);
-    original = (await response.json()).configured;
+    const initial = await response.json();
+    original = initial.configured; originalScope = initial.shared_model_for_all === true;
     await page.goto(base + '/', {waitUntil: 'domcontentloaded'});
     await page.fill('#login-form input[name=token]', token);
     await page.click('#login-form button[type=submit]');
@@ -88,7 +89,8 @@ function within(promise, ms) {
     if (original) {
       const restore = await page.request.put(base + '/api/model/shared', {headers: {'X-Founder-Token': token},
         data: {provider: original.provider, model: original.model, base_url: original.base_url,
-          temperature: original.temperature, max_tokens: original.max_tokens, network_route: original.network_route}});
+          temperature: original.temperature, max_tokens: original.max_tokens, network_route: original.network_route,
+          apply_to_all: originalScope}});
       if (restore.status() !== 200) console.error('Could not restore the isolated preview model settings');
     }
     await browser.close();

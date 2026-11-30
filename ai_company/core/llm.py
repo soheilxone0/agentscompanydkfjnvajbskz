@@ -26,7 +26,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 import httpx
 
-from .config import Settings, get_settings
+from .config import DEFAULT_MODEL_OUTPUT_TOKENS, Settings, get_settings
 from ..models import ModelConfig, UsageRecord
 
 logger = logging.getLogger(__name__)
@@ -381,7 +381,7 @@ class MockLLM:
         messages: List[Dict[str, Any]],
         *,
         temperature: float = 0.6,
-        max_tokens: int = 900,
+        max_tokens: int = DEFAULT_MODEL_OUTPUT_TOKENS,
         json_mode: bool = False,
         **_: Any,
     ) -> LLMResponse:
@@ -967,7 +967,7 @@ class OpenAICompatibleLLM:
         self.db = db
         self.network_route = validate_model_network_route(network_route)
 
-    async def chat(self, messages, *, temperature=0.6, max_tokens=900, json_mode=False, tools=None, **_) -> LLMResponse:
+    async def chat(self, messages, *, temperature=0.6, max_tokens=DEFAULT_MODEL_OUTPUT_TOKENS, json_mode=False, tools=None, **_) -> LLMResponse:
         started = time.time()
         headers = {"Content-Type": "application/json"}
         if self.api_key:
@@ -1038,7 +1038,7 @@ class AnthropicLLM:
         self.db = db
         self.network_route = validate_model_network_route(network_route)
 
-    async def chat(self, messages, *, temperature=0.6, max_tokens=900, json_mode=False, **_) -> LLMResponse:
+    async def chat(self, messages, *, temperature=0.6, max_tokens=DEFAULT_MODEL_OUTPUT_TOKENS, json_mode=False, **_) -> LLMResponse:
         started = time.time()
         system = "\n".join(m.get("content", "") for m in messages if m.get("role") == "system")
         user_messages = [m for m in messages if m.get("role") != "system"]
@@ -1093,14 +1093,19 @@ def model_credential_audience(provider: str, base_url: Optional[str]) -> str:
 
 
 def resolve_model_config(settings: Settings, agent_cfg: Optional[ModelConfig] = None,
-                         company: Optional[Dict[str, Any]] = None) -> ModelConfig:
-    """Merge agent > company > environment without redirecting shared secrets.
+                         company: Optional[Dict[str, Any]] = None, *,
+                         preview_agent_override: bool = False) -> ModelConfig:
+    """Resolve the active model without redirecting credentials.
 
-    URL and shared key inheritance require the effective provider/endpoint to
-    match. Explicit per-agent credentials are checked against their encrypted
-    destination binding by build_llm before they can leave this process.
+    A founder can apply the shared configuration to every member, including
+    new members. Individual settings remain stored but are ignored in that
+    mode. A *preview* of an individual form resolves the proposed destination
+    separately so a typed or newly saved key is bound to the intended endpoint,
+    never silently to the shared provider. URL and shared-key inheritance
+    still require an exact destination match; build_llm enforces vault binding.
     """
-    agent = agent_cfg or ModelConfig()
+    shared_for_all = (company or {}).get("shared_model_for_all") is True
+    agent = (agent_cfg if not shared_for_all or preview_agent_override else None) or ModelConfig()
     shared = ModelConfig(**((company or {}).get("default_model") or {}))
     env_provider = settings.llm_provider.lower()
     shared_provider = (shared.provider if shared.provider != "inherit" else env_provider).lower()
@@ -1205,7 +1210,7 @@ async def call_llm(
     messages: List[Dict[str, Any]],
     *,
     temperature: float = 0.6,
-    max_tokens: int = 900,
+    max_tokens: int = DEFAULT_MODEL_OUTPUT_TOKENS,
     json_mode: bool = False,
     agent_id: Optional[str] = None,
     project_id: Optional[str] = None,

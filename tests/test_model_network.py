@@ -200,7 +200,7 @@ def test_proxy_preview_save_and_agent_inheritance_reach_real_local_tls_server(cl
             listed = client.post("/api/model/discover", headers=headers, json=preview)
             assert listed.status_code == 200 and listed.json()["models"][0]["id"] == "tls/test-model"
             assert company["service"].db.get_company() == original_company or scheme == "socks5"
-            saved = client.put("/api/model/shared", headers=headers, json={**preview, "model": "tls/test-model"})
+            saved = client.put("/api/model/shared", headers=headers, json={**preview, "model": "tls/test-model", "apply_to_all": False})
             assert saved.status_code == 200 and saved.json()["model"]["network_route"] == route
             tested = client.post("/api/model/test", headers=headers, json={})
             assert tested.status_code == 200 and tested.json()["ok"] and tested.json()["response"] == "local tls reply"

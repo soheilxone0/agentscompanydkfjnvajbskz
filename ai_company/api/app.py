@@ -124,6 +124,7 @@ class CompanyPatch(BaseModel):
     name: Optional[str] = None
     mission: Optional[str] = None
     default_model: Optional[Dict[str, Any]] = None
+    shared_model_for_all: Optional[bool] = None
     policies: Optional[Dict[str, Any]] = None
 
 
@@ -257,11 +258,15 @@ def create_app() -> FastAPI:
     @app.get("/api/config", tags=["system"])
     async def config() -> Dict[str, Any]:
         from ..core.llm import resolve_model_config
-        effective = resolve_model_config(settings, None, service.db.get_company())
+        company = service.db.get_company() or {}
+        effective = resolve_model_config(settings, None, company)
         return {
             "provider": effective.provider,
             "model": effective.model,
             "base_url": effective.base_url,
+            "effective_output_tokens": effective.max_tokens or settings.llm_max_tokens,
+            "shared_model_for_all": company.get("shared_model_for_all") is True,
+            "direct_budget_tokens": service.resources.direct_budgets(),
             "simulated": effective.provider in {"mock", "offline", "deterministic"},
             "embedding": settings.embedding_provider,
             "evolution": settings.evolution_enabled,
@@ -325,6 +330,11 @@ def create_app() -> FastAPI:
                 except ValueError as exc:
                     raise HTTPException(status_code=400, detail=str(exc)) from exc
             profile.default_model = cfg
+            # Selecting a shared model means all members by default; an
+            # explicit false retains the advanced per-member override mode.
+            profile.shared_model_for_all = patch.shared_model_for_all if patch.shared_model_for_all is not None else True
+        elif patch.shared_model_for_all is not None:
+            profile.shared_model_for_all = patch.shared_model_for_all
         if patch.policies is not None:
             profile.policies = patch.policies
         service.db.save_company(profile)
@@ -393,7 +403,7 @@ def create_app() -> FastAPI:
                 validate_base_url(cfg["base_url"])
             if "creativity" in payload:
                 patch["creativity"] = float(payload["creativity"])
-                if "temperature" not in payload:
+                if "temperature" not in payload and not (service.db.get_company() or {}).get("shared_model_for_all"):
                     cfg["temperature"] = None
             if "instruction" in payload:
                 patch["instruction"] = str(payload["instruction"])
@@ -422,7 +432,10 @@ def create_app() -> FastAPI:
             if clear_key:
                 vault.delete(credential_id)
             elif secret:
-                effective = resolve_model_config(settings, ModelConfig(**cfg), service.db.get_company())
+                # A deliberately staged member key is bound to that member's
+                # intended endpoint, not the active company-wide destination.
+                effective = resolve_model_config(settings, ModelConfig(**cfg), service.db.get_company(),
+                                                 preview_agent_override=True)
                 vault.put(credential_id, secret,
                           audience=model_credential_audience(effective.provider, effective.base_url))
             agent = service.directory.update(agent_id, patch)
@@ -430,7 +443,8 @@ def create_app() -> FastAPI:
             raise
         except (ValueError, DirectoryError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return {"agent": agent.model_dump(), "has_agent_key": vault.has(credential_id)}
+        return {"agent": agent.model_dump(), "has_agent_key": vault.has(credential_id),
+                "model_override_active": not (service.db.get_company() or {}).get("shared_model_for_all")}
 
     @app.post("/api/agents/{agent_id}/pause", tags=["agents"])
     async def pause_agent(agent_id: str, x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
@@ -508,7 +522,7 @@ def create_app() -> FastAPI:
             total = max(120, timeout * 2 + 30) if timeout is not None else 120
             budget = BudgetState(max_rounds=1, max_turns=max(0, min(2, settings.max_turns)),
                                  max_seconds=max(0, min(total, settings.max_seconds)),
-                                 max_tokens=max(0, min(30000, settings.max_tokens_budget)))
+                                 max_tokens=service.resources.direct_token_budget(30_000))
             assessment = await service.engine.readiness.ensure(agent_id, budget=budget, force=True,
                                                                model_timeout_seconds=timeout)
         except DirectoryError as exc:

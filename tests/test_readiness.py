@@ -94,7 +94,7 @@ async def test_failed_invalid_or_truncated_assessment_never_grants_work(company,
 
 
 @pytest.mark.asyncio
-async def test_insufficient_budget_is_deferred_and_later_run_retries_automatically(company):
+async def test_deferred_after_a_model_stage_requires_explicit_retry(company):
     from ai_company.org.readiness import ReadinessError
     engine = company["engine"]
     too_small = budget(turns=1)
@@ -103,8 +103,27 @@ async def test_insufficient_budget_is_deferred_and_later_run_retries_automatical
     state = engine.readiness.status(company["directory"].get("researcher"))
     assert state["status"] == "deferred" and not state["ready"]
     assert len(state["latest"]["questions"]) == 3 and too_small.turns == 1
-    record = await engine.readiness.ensure("researcher", budget=budget())
+    # The first answer has already used a model call; a new task or model
+    # change must not cause a second potentially billable attempt silently.
+    company["directory"].update("researcher", {"mission": "Updated after the deferred attempt"})
+    with pytest.raises(ReadinessError, match="explicitly retry"):
+        await engine.readiness.ensure("researcher", budget=budget())
+    assert len(engine.readiness.history("researcher")) == 1
+    record = await engine.readiness.ensure("researcher", budget=budget(), force=True)
     assert record["status"] == "passed" and len(engine.readiness.history("researcher")) == 2
+
+
+@pytest.mark.asyncio
+async def test_deferred_before_any_model_stage_can_be_tried_when_budget_changes(company):
+    from ai_company.org.readiness import ReadinessError
+    engine = company["engine"].readiness
+    with pytest.raises(ReadinessError, match="Token budget insufficient"):
+        await engine.ensure("researcher", budget=budget(tokens=1))
+    previous = engine.history("researcher")[0]
+    assert previous["status"] == "deferred" and previous["stage"] == "source_retrieval"
+    assert not company["service"].db.list_usage()
+    record = await engine.ensure("researcher", budget=budget())
+    assert record["status"] == "passed" and len(engine.history("researcher")) == 2
 
 
 @pytest.mark.asyncio

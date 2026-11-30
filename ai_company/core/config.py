@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+# A configurable output ceiling, not a promise that a provider supports it.
+DEFAULT_MODEL_OUTPUT_TOKENS = 8192
 
 
 def _env_str(name: str, default: str) -> str:
@@ -57,7 +59,7 @@ class Settings:
     llm_model: str = field(default_factory=lambda: _env_str("COMPANY_LLM_MODEL", "company-mock-1"))
     llm_base_url: str = field(default_factory=lambda: _env_str("COMPANY_LLM_BASE_URL", ""))
     llm_api_key: str = field(default_factory=lambda: _env_str("COMPANY_LLM_API_KEY", ""))
-    llm_max_tokens: int = field(default_factory=lambda: _env_int("COMPANY_LLM_MAX_TOKENS", 900))
+    llm_max_tokens: int = field(default_factory=lambda: max(1, min(131072, _env_int("COMPANY_LLM_MAX_TOKENS", DEFAULT_MODEL_OUTPUT_TOKENS))))
     llm_timeout: float = field(default_factory=lambda: _env_float("COMPANY_LLM_TIMEOUT", 90.0))
     embedding_provider: str = field(default_factory=lambda: _env_str("COMPANY_EMBEDDING_PROVIDER", "hashing"))
     embedding_model: str = field(

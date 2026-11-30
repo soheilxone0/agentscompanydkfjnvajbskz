@@ -38,6 +38,10 @@ class ResourcePolicy(BaseModel):
     project_max_turns: Optional[int] = Field(default=None, ge=1, le=1_000_000)
     project_max_tokens: Optional[int] = Field(default=None, ge=1, le=2_000_000_000)
     project_max_seconds: Optional[int] = Field(default=None, ge=1, le=31_536_000)
+    # A founder may raise or lower the per-operation token budget for direct
+    # chat/readiness, always under the configured server ceiling. None keeps
+    # the existing 20k/30k/60k operation-specific defaults.
+    direct_max_tokens: Optional[int] = Field(default=None, ge=1, le=2_000_000_000)
 
     @model_validator(mode="after")
     def one_memory_unit(self):
@@ -112,6 +116,16 @@ class ResourceController:
                     "max_turns": effective(p.project_max_turns, self.settings.max_turns),
                     "max_tokens": effective(p.project_max_tokens, self.settings.max_tokens_budget),
                     "max_seconds": effective(p.project_max_seconds, self.settings.max_seconds)}
+
+    def direct_token_budget(self, default: int) -> int:
+        """Effective aggregate budget for a founder-initiated non-project operation."""
+        with self.lock:
+            configured = self.policy.direct_max_tokens
+            return max(0, min(configured if configured is not None else default, self.settings.max_tokens_budget))
+
+    def direct_budgets(self) -> dict:
+        return {"consult": self.direct_token_budget(20_000), "room": self.direct_token_budget(30_000),
+                "readiness": self.direct_token_budget(30_000), "multi_recipient": self.direct_token_budget(60_000)}
 
     def _sample(self, force: bool = False) -> dict:
         now = time.monotonic()
@@ -225,7 +239,7 @@ class ResourceController:
             return {"scope": "server_process_and_descendants", "sample": sample,
                     "limits": p.model_dump(), "memory_limit_bytes": memory,
                     "blocked": bool(reasons), "blocked_reasons": reasons, "hard": dict(self.hard),
-                    "project_budget_defaults": self.project_budget(),
+                    "project_budget_defaults": self.project_budget(), "direct_budget_tokens": self.direct_budgets(),
                     "server_budget_limits": {"max_rounds": self.settings.max_rounds,
                         "max_turns": self.settings.max_turns, "max_tokens": self.settings.max_tokens_budget,
                         "max_seconds": self.settings.max_seconds}}
