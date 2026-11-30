@@ -1128,10 +1128,15 @@ def resolve_model_config(settings: Settings, agent_cfg: Optional[ModelConfig] = 
     route = agent.network_route if agent.network_route != "inherit" else shared.network_route
     if route == "inherit":
         route = "auto"
+    same_model_destination = (provider == shared_provider and model == shared.model
+                              and (base_url or "").rstrip("/") == (shared_url or "").rstrip("/"))
+    context_window = agent.context_window
+    if context_window is None and same_model_destination:
+        context_window = shared.context_window
     return ModelConfig(provider=provider, model=model, base_url=base_url,
                        temperature=agent.temperature if agent.temperature is not None else shared.temperature,
                        max_tokens=agent.max_tokens if agent.max_tokens is not None else shared.max_tokens,
-                       api_key_ref=credential, network_route=route)
+                       context_window=context_window, api_key_ref=credential, network_route=route)
 
 
 def validate_base_url(url: str) -> None:

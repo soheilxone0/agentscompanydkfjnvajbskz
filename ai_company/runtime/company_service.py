@@ -391,6 +391,24 @@ class CompanyService:
                 "sampled_at": now_ts()}
 
 
+    def clear_interrupted_document_permissions(self) -> int:
+        """Revoke one-run retry consent at startup; a restart needs fresh consent."""
+        cleared = 0
+        with self.db.transaction() as conn:
+            rows = conn.execute("SELECT project_id,data FROM projects").fetchall()
+            for row in rows:
+                project = Project(**json.loads(row["data"]))
+                processing = project.metadata.get("ceo_document_processing") or {}
+                if "auto_retry_once" not in processing:
+                    continue
+                processing.pop("auto_retry_once", None)
+                project.metadata["ceo_document_processing"] = processing
+                project.updated_at = now_ts()
+                conn.execute("UPDATE projects SET data=?,updated_at=? WHERE project_id=?",
+                             (self.db.dump(project), project.updated_at, project.project_id))
+                cleared += 1
+        return cleared
+
     def document_resume_problem(self, project: Project) -> str:
         """Only resume local intake before any potentially billable plan/work.
 
@@ -405,6 +423,8 @@ class CompanyService:
         if self.is_running(project.project_id):
             return "Project is still running"
         phase = (project.metadata.get("ceo_document_processing") or {}).get("phase")
+        if phase == "queued" and not intake.get("full_text_workflow_version"):
+            phase = None  # legacy records carry no durable evidence about the new pre-plan phase
         if phase is None and not intake.get("full_text_workflow_version"):
             # Older builds did not persist the pre-call phase. Only their
             # explicit readiness/startup failures demonstrate that planning
@@ -414,7 +434,7 @@ class CompanyService:
                                  "project could not be started" in project.stop_reason.lower()))
             if not known_early_stop:
                 return "Planning state of this older project is uncertain; create a new project rather than replay it"
-        if phase not in {None, "studying", "synthesizing", "ready_to_plan", "resume_requested"}:
+        if phase not in {None, "queued", "studying", "synthesizing", "ready_to_plan", "resume_requested"}:
             return "Planning or later work already began; create a new project rather than replay it"
         if project.metadata.get("ceo_staffing") or self.db.list_tasks(project.project_id):
             return "Planning or staffing already began; create a new project rather than replay it"
@@ -440,7 +460,8 @@ class CompanyService:
             return "Inspect and explicitly retry CEO readiness before continuing this project"
         return ""
 
-    def resume_document_project(self, project_id: str, *, use_current_budget: bool = False) -> RunHandle:
+    def resume_document_project(self, project_id: str, *, use_current_budget: bool = False,
+                                auto_retry: bool = False) -> RunHandle:
         """Explicitly start a new bounded intake run using the saved source.
 
         Completed study batches and synthesis steps are retained. An uncertain
@@ -459,7 +480,7 @@ class CompanyService:
             project.stop_reason = ""
             project.updated_at = now_ts()
             project.metadata.setdefault("ceo_document_processing", {}).update(
-                phase="resume_requested", explicit_resume=True)
+                phase="resume_requested", explicit_resume=True, auto_retry_once=bool(auto_retry))
             if current_budget is not None:
                 project.budget = current_budget
             conn.execute("UPDATE projects SET data=?,status=?,updated_at=? WHERE project_id=? AND status=?",

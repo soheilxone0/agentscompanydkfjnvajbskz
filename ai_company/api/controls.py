@@ -38,6 +38,7 @@ class SharedModelSettings(BaseModel):
     base_url: Optional[str] = Field(default=None, max_length=1000)
     temperature: Optional[float] = Field(default=None, ge=0, le=2)
     max_tokens: Optional[int] = Field(default=None, ge=1, le=131072)
+    context_window: Optional[int] = Field(default=None, ge=256, le=2_000_000)
     network_route: Optional[str] = None
     api_key: Optional[SecretStr] = None
     clear_api_key: bool = False
@@ -288,7 +289,7 @@ Recommend missing roles only; do not claim they have been hired. The founder mus
         updates = {"provider": payload.provider.strip().lower(), "model": payload.model.strip(), "base_url": base_url}
         # Omitted optional settings keep their value; explicit null returns to
         # per-agent creativity or the environment's output-token default.
-        for field in ("temperature", "max_tokens"):
+        for field in ("temperature", "max_tokens", "context_window"):
             if field in payload.model_fields_set:
                 updates[field] = getattr(payload, field)
         if "network_route" in payload.model_fields_set:
@@ -298,6 +299,11 @@ Recommend missing roles only; do not claim they have been hired. The founder mus
                     "inherit" if payload.network_route is None else payload.network_route)
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
+        previous = profile.default_model
+        destination_changed = (updates["provider"] != previous.provider or updates["model"] != previous.model
+                               or (updates["base_url"] or "").rstrip("/") != (previous.base_url or "").rstrip("/"))
+        if destination_changed and "context_window" not in payload.model_fields_set:
+            updates["context_window"] = None
         cfg = profile.default_model.model_copy(update=updates)
         if payload.api_key and payload.api_key.get_secret_value() and not settings.require_founder_token:
             raise HTTPException(status_code=403, detail="Enable founder authentication before saving API keys")

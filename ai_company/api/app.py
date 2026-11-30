@@ -61,6 +61,7 @@ class ReadinessRetry(BaseModel):
 
 class DocumentProjectResume(BaseModel):
     use_current_budget: bool = False
+    auto_retry: bool = False
 
 
 class AgentPatch(BaseModel):
@@ -407,10 +408,14 @@ def create_app() -> FastAPI:
             existing = service.directory.get(agent_id)
             cfg = existing.model.model_dump()
             patch: Dict[str, Any] = {}
-            model_fields = {"provider", "model", "base_url", "temperature", "max_tokens", "network_route"}
+            model_fields = {"provider", "model", "base_url", "temperature", "max_tokens", "context_window", "network_route"}
+            destination_changed = any(key in payload and payload[key] != cfg.get(key)
+                                      for key in ("provider", "model", "base_url"))
             for key in model_fields & set(payload):
                 value = payload[key]
-                cfg[key] = (None if value == "" and key in {"base_url", "temperature", "max_tokens"} else value)
+                cfg[key] = (None if value == "" and key in {"base_url", "temperature", "max_tokens", "context_window"} else value)
+            if destination_changed and "context_window" not in payload:
+                cfg["context_window"] = None
             if cfg.get("base_url"):
                 validate_base_url(cfg["base_url"])
             if "creativity" in payload:
@@ -579,7 +584,7 @@ def create_app() -> FastAPI:
 
     @app.post("/api/ceo/document", tags=["setup", "projects"])
     async def send_document_to_ceo(file: UploadFile = File(...), execution_mode: str = Form(default="auto"),
-                                   workflow_mode: str = Form(default="flat"),
+                                   workflow_mode: str = Form(default="flat"), auto_retry: bool = Form(default=False),
                                    x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
         """One authenticated submission authorizes virtual staffing and starts work."""
         service.auth.require_founder_or_session(x_founder_token)
@@ -662,6 +667,9 @@ def create_app() -> FastAPI:
                 "model_read_all_pages": False,  # indexing is not proof of comprehension or OCR
                 "full_text_workflow_version": 1,
                 "autonomous_roles_authorized": True, "original_file_retained": False,
+            }
+            project.metadata["ceo_document_processing"] = {
+                "phase": "queued", "auto_retry_once": bool(auto_retry),
             }
             service.db.create_document_project(project, doc, chunks, artifact)
         except KnowledgeError as exc:
@@ -756,7 +764,8 @@ def create_app() -> FastAPI:
         service.auth.require_founder_or_session(x_founder_token)
         try:
             handle = service.resume_document_project(project_id,
-                use_current_budget=bool(payload and payload.use_current_budget))
+                use_current_budget=bool(payload and payload.use_current_budget),
+                auto_retry=bool(payload and payload.auto_retry))
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except (ProjectRunningError, ProjectConfigurationError) as exc:
@@ -1187,7 +1196,8 @@ def create_app() -> FastAPI:
         except (DirectoryError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except ProjectExecutionError as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
+            status = 409 if "token budget insufficient" in str(exc).lower() else 502
+            raise HTTPException(status_code=status, detail=str(exc)) from exc
         return {"message": message.model_dump()}
 
     @app.get("/api/openagents/bundle", tags=["openagents"])
@@ -1228,6 +1238,7 @@ def create_app() -> FastAPI:
     async def recover_native_jobs():
         native_manager.recover_interrupted()
         study_manager.recover_interrupted()
+        service.clear_interrupted_document_permissions()
 
     @app.on_event("shutdown")
     async def stop_native_jobs():

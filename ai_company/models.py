@@ -94,6 +94,7 @@ class ModelConfig(BaseModel):
     base_url: Optional[str] = None
     temperature: Optional[float] = Field(default=None, ge=0, le=2)
     max_tokens: Optional[int] = Field(default=None, ge=1, le=131072)
+    context_window: Optional[int] = Field(default=None, ge=256, le=2_000_000)
     api_key_ref: Optional[str] = None       # credential id, never the secret itself
     network_route: str = "inherit"          # inherit, auto, direct, or a local proxy URL
 
