@@ -32,7 +32,7 @@ jobs:
       COMPANY_LLM_BASE_URL: https://api.tokenrouter.com/v1
       COMPANY_LLM_MAX_TOKENS: "64"
       COMPANY_LLM_TIMEOUT: "45"
-      COMPANY_DATA_DIR: ${{ runner.temp }}/ravinqa-tokenrouter-live-data
+      COMPANY_DATA_DIR: /tmp/ravinqa-tokenrouter-live-data
     steps:
       - uses: actions/checkout@v4
       - name: Check explicit one-shot push marker
