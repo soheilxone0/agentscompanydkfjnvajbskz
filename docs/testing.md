@@ -2,12 +2,16 @@
 
 ## Company regression suite
 
-Executed in the local Python 3.11 virtualenv on the working tree following `2f98670`, including the shared-model scope, readiness-output and direct-budget changes:
+Executed in the local Python 3.11 virtualenv on the working tree following `3fa8543`, including the explicit split-readiness and full-document processing changes:
 
 ```text
 $ COMPANY_LLM_PROVIDER=mock .venv/bin/python -m pytest -q
-565 passed in 188.97s (0:03:08)
+588 passed in 221.53s (0:03:41)
 ```
+
+The new tests sent a synthetic >92,000-character document's indexed chunk IDs in order to local model doubles, checked first/middle/last markers, saved batch coverage, included every batch in bounded synthesis, and verified delivery of the digest to local and fake-Workspace participant prompts. They cover incomplete/truncated responses, budget exhaustion, explicit continuation, reuse of committed batches/reductions, cross-connection cancellation, and revocation/index/deletion during a capacity wait. Both general run modes reject already-started document projects, including review and awaiting-approval states; a stale in-memory draft is also rejected. A local HTTP adapter double rejected empty length-truncated output and passed a six-call split retry; no real provider was contacted. These are coverage and lifecycle tests, not proof of comprehension, OCR or correct model output.
+
+A separate synthetic upgrade smoke ran the actual Python sources from previous commit `3fa8543` to create a failed readiness project, then started the updated sources against that same temporary database and agent directory. After an explicit six-call **mock** readiness retry and explicit continuation, all 280 indexed chunks of its 127,707-character extracted text were recorded in 32 batches and planning ran. The project later stopped in `review` on its token budget, so this is not a successful end-to-end deliverable. The user's database and real provider were not used. The desktop launcher source smoke with five Chromium scripts also passed with disposable mock data, including the confirmed split retry, resume, saved-batch reuse, full-text download and PDF gap warnings. Source mode on Linux is not a Windows EXE test; consult the corresponding Windows CI run for that binary.
 
 The earlier 293-, 326-, 339-, 345-, 378-, 421-, 423-, 436-, 437-, 441-, 471-, 506-, 518- and 545-test results predate this run. New targeted tests cover sequential departmental gates and handoffs, quality specialists, labelled peer fallback, founder room access, cancellation, private consultations, planner truncation, 35-role proposals and a 35-assignment **fake-SDK** Workspace setup. Five-recipient founder messaging, budget skips, the room-specific Workspace relay and acknowledgement races were exercised with local models and an ONM/SDK double; the separate live-transport smoke below used the actual Workspace backend with mock models. A generated 600-page PDF with more than two million extracted characters was indexed and page-cited. Separately, a short synthetic 600-page PDF was sent chunk-by-chunk to the **mock** model over multiple study advances; coverage, scope, blank pages, same-count index replacement, in-flight change/deletion, access revocation, budgets, cancellation, restart, legacy migration and quiesced backup/restore were checked. These tests do not prove a real model read or understood a long document, OCR accuracy, or that a real Workspace supports 35 agents.
 

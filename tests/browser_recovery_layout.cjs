@@ -195,13 +195,23 @@ async function assertRoomFits(page, label) {
     assert(detail.includes(await page.evaluate(()=>new Intl.NumberFormat('fa-IR').format(8192))));
     await page.unroute(agentRoute);
     await page.selectOption('#dialog [data-readiness-timeout]','180');
+    await page.check('#dialog [data-readiness-split]');
+    let retryRequests=0;
+    const countRetries=req=>{if(req.url().endsWith('/api/agents/researcher/readiness/retry')&&req.method()==='POST')retryRequests++;};
+    page.on('request',countRetries);
+    page.once('dialog',async dialog=>{assert(dialog.message().includes('۶')&&dialog.message().includes('هزینه'));await dialog.dismiss();});
+    await page.click('#dialog [data-readiness-retry="researcher"]');
+    assert.equal(retryRequests,0,'dismissing a billable retry must not send it');
     page.once('dialog',dialog=>dialog.accept());
     const retried=page.waitForResponse(r=>r.url().endsWith('/api/agents/researcher/readiness/retry')&&r.request().method()==='POST');
     await page.click('#dialog [data-readiness-retry="researcher"]');
     const retryResponse=await retried,retryData=await retryResponse.json();
-    assert.equal(retryResponse.status(),200);assert.deepEqual(retryResponse.request().postDataJSON(),{model_timeout_seconds:180});
+    assert.equal(retryResponse.status(),200);assert.deepEqual(retryResponse.request().postDataJSON(),{model_timeout_seconds:180,split_questions:true});
     assert.equal(retryData.assessment.model_timeout_seconds,180);
-    assert.equal(retryData.usage.max_seconds,Math.min(config.budgets.max_seconds,390));
+    assert.equal(retryData.assessment.protocol,'split_questions');
+    assert.equal(retryData.usage.turns,6);
+    assert.equal(retryData.usage.max_seconds,Math.min(config.budgets.max_seconds,1110));
+    assert.equal(retryRequests,1);page.off('request',countRetries);
     await page.waitForFunction(()=>document.querySelector('#dialog .readiness-section')?.textContent.includes('حد آستانه را گذرانده'));
     await page.click('#dialog [data-close-dialog]');
 
@@ -239,7 +249,8 @@ async function assertRoomFits(page, label) {
     await page.click('#ceo-document-submit');
     await page.waitForFunction(()=>document.querySelector('#ceo-intake-status').textContent.includes('نتیجهٔ ارسال نامشخص'));
     assert((await page.locator('#ceo-intake-status').innerText()).includes('پیش از ارسال دوباره'));
-    assert((await (await page.request.get(base+'/api/projects',{headers})).json()).projects.some(p=>p.name==='uncertain-intake'));
+    const uncertainProject=(await (await page.request.get(base+'/api/projects',{headers})).json()).projects.find(p=>p.name==='uncertain-intake');
+    assert(uncertainProject);
     await page.unroute(ceoRoute);
     await page.locator('#ceo-document-form input[type=file]').setInputFiles({name:'scan.pdf',mimeType:'application/pdf',buffer:makePdf(false)});
     let submitted=page.waitForResponse(r=>r.url().endsWith('/api/ceo/document')&&r.request().method()==='POST');
@@ -254,9 +265,83 @@ async function assertRoomFits(page, label) {
     await page.click('#room-report');await page.waitForSelector('#dialog[open] .intake-report');
     const reportText=await page.locator('#dialog .intake-report').innerText();
     assert(reportText.includes('OCR')&&reportText.includes('نمایه‌سازی به معنی')&&reportText.includes('صفحه‌های ۲'));
-    await page.locator('#dialog .intake-report summary').click();
-    assert((await page.locator('#dialog .intake-report .report-text').innerText()).includes('Extracted PDF preview evidence'));
+    await page.locator('#dialog #full-extracted-details summary').click();
+    await page.waitForFunction(()=>document.querySelector('#full-extracted-text')?.textContent.includes('Extracted PDF preview evidence'));
+    assert((await page.locator('#dialog #full-extracted-text').innerText()).includes('Extracted PDF preview evidence'));
+    await page.click('#dialog [data-close-dialog]');
+
+    // Real mocked backend recovery: a one-turn project stops after its first
+    // saved study batch, then the founder explicitly grants a fresh budget.
+    // Never run this destructive settings/project test against real accounts.
+    // A project can report completed or review while its background task is
+    // still reflecting and changing a profile. Wait for every prior mock task
+    // to finish before warming readiness; never suppress a readiness failure.
+    let running;
+    for(let i=0;i<240;i++){
+      const dashboard=await (await page.request.get(base+'/api/dashboard',{headers})).json();
+      assert(Array.isArray(dashboard.running),'dashboard must report background runs');
+      running=dashboard.running;
+      if(!running.length)break;
+      await new Promise(resolve=>setTimeout(resolve,250));
+    }
+    assert.deepEqual(running,[],`previous mock projects are still running: ${running}`);
+    const savedLimits=(await (await page.request.get(base+'/api/resources',{headers})).json()).limits;
+    let recoveryId;
+    try{
+      const warmed=await page.request.post(base+'/api/agents/ceo/readiness/retry',{headers,data:{}});
+      assert.equal(warmed.status(),200,await warmed.text());
+      const limited=await page.request.put(base+'/api/resources/limits',{headers,data:{...savedLimits,project_max_turns:1}});
+      assert.equal(limited.status(),200,await limited.text());
+      await page.click('[data-view=company]');
+      const longDoc='Evidence-led product requirements. Preserve the numbered constraint.\n'.repeat(400);
+      await page.locator('#ceo-document-form input[type=file]').setInputFiles({name:'recovery.txt',mimeType:'text/plain',buffer:Buffer.from(longDoc)});
+      const submittedRecovery=page.waitForResponse(r=>r.url().endsWith('/api/ceo/document')&&r.request().method()==='POST');
+      await page.click('#ceo-document-submit');
+      const upload=await submittedRecovery;assert.equal(upload.status(),200);
+      recoveryId=(await upload.json()).project.project_id;
+      let before;
+      for(let i=0;i<240;i++){
+        before=await (await page.request.get(base+`/api/projects/${recoveryId}/report`,{headers})).json();
+        if(before.project.status==='failed'&&(before.document_resume?.available||
+          !/still running/i.test(before.document_resume?.reason||'')))break;
+        await new Promise(resolve=>setTimeout(resolve,250));
+      }
+      const recoveryDiagnostic=JSON.stringify({stop:before.project.stop_reason,resume:before.document_resume,
+        phase:before.project.metadata?.ceo_document_processing,readiness:before.ceo_current_readiness?.status,
+        study:before.founder_document_study});
+      assert.equal(before.project.status,'failed',recoveryDiagnostic);assert.equal(before.document_resume.available,true,recoveryDiagnostic);
+      assert(before.founder_document_study.cursor>0&&before.founder_document_study.cursor<before.founder_document_study.total_chunks);
+      const sid=before.founder_document_study.study_id;
+      const savedBatch=(await (await page.request.get(base+`/api/document-studies/${sid}`,{headers})).json()).study.results[0];
+      assert.equal((await page.request.put(base+'/api/resources/limits',{headers,data:savedLimits})).status(),200);
+      await page.waitForSelector('#view-workspace.active');
+      await page.click('#room-report');await page.waitForSelector('#resume-document-form');
+      await page.check('#resume-document-form [name=use_current_budget]');
+      let continuations=0;
+      const countContinuations=req=>{if(req.url().endsWith(`/api/projects/${recoveryId}/resume-document`)&&req.method()==='POST')continuations++;};
+      page.on('request',countContinuations);
+      page.once('dialog',async dialog=>{assert(dialog.message().includes('هزینه')&&dialog.message().includes('نامطمئن'));await dialog.dismiss();});
+      await page.click('#resume-document-form button[type=submit]');assert.equal(continuations,0);
+      page.once('dialog',dialog=>dialog.accept());
+      const continuing=page.waitForResponse(r=>r.url().endsWith(`/api/projects/${recoveryId}/resume-document`)&&r.request().method()==='POST');
+      await page.click('#resume-document-form button[type=submit]');
+      const response=await continuing;assert.equal(response.status(),200,await response.text());
+      assert.deepEqual(response.request().postDataJSON(),{use_current_budget:true});assert.equal(continuations,1);
+      page.off('request',countContinuations);
+      let after;
+      for(let i=0;i<240;i++){
+        after=await (await page.request.get(base+`/api/projects/${recoveryId}/report`,{headers})).json();
+        if(after.project.metadata?.ceo_document_processing?.phase==='planned')break;
+        await new Promise(resolve=>setTimeout(resolve,250));
+      }
+      assert.equal(after.project.metadata.ceo_document_processing.phase,'planned');
+      assert.equal(after.founder_document_study.cursor,after.founder_document_study.total_chunks);
+      const resumed=(await (await page.request.get(base+`/api/document-studies/${sid}`,{headers})).json()).study;
+      assert.deepEqual(resumed.results[0].chunk_ids,savedBatch.chunk_ids);
+    }finally{
+      assert.equal((await page.request.put(base+'/api/resources/limits',{headers,data:savedLimits})).status(),200);
+    }
     assert.deepEqual(errors,[]);
-    console.log('PASS: mock/stub readiness, Arena 402, PDF coverage, terminal stop and desktop/mobile text layout.');
+    console.log('PASS: mock/stub readiness, explicit document recovery, Arena 402, PDF coverage, terminal stop and desktop/mobile text layout.');
   } finally {await browser.close();}
 })().catch(error=>{console.error(error.stack);process.exitCode=1;});

@@ -373,6 +373,10 @@ def run(executable: Path | None) -> None:
                         break
                     time.sleep(0.25)
                 assert metadata.get("ceo_staffing", {}).get("simulated") is True, metadata
+                coverage = report["founder_document_study"]
+                assert coverage["status"] == "completed" and coverage["cursor"] == coverage["total_chunks"], coverage
+                assert metadata["ceo_document_processing"]["phase"] == "planned"
+                assert metadata["ceo_document_processing"]["digest"], metadata
                 assert metadata["ceo_staffing"]["created"] or metadata["ceo_staffing"]["reused"], metadata
                 assert metadata["reflection"]["updated"] and report["evolution"], metadata
                 assert report["readiness"]["ceo"]["status"] == "passed"

@@ -54,9 +54,13 @@ class ProjectCreate(BaseModel):
 
 
 class ReadinessRetry(BaseModel):
-    # Applies to this explicit retry only. The total attempt remains bounded by
-    # the server's max_seconds and at most two model calls.
+    # Both options apply only to this explicit, potentially billable retry.
     model_timeout_seconds: Optional[int] = Field(default=None, ge=10, le=300)
+    split_questions: bool = False
+
+
+class DocumentProjectResume(BaseModel):
+    use_current_budget: bool = False
 
 
 class AgentPatch(BaseModel):
@@ -517,14 +521,16 @@ def create_app() -> FastAPI:
         try:
             service.directory.get(agent_id)
             timeout = payload.model_timeout_seconds if payload else None
-            # Preserve the old 120-second total by default. Only an explicit
-            # retry may reserve more time, still under the configured server cap.
-            total = max(120, timeout * 2 + 30) if timeout is not None else 120
-            budget = BudgetState(max_rounds=1, max_turns=max(0, min(2, settings.max_turns)),
+            split = bool(payload and payload.split_questions)
+            calls = 6 if split else 2
+            # A split retry is explicitly authorized; all six calls still share
+            # the server's direct-token, turn and time budgets.
+            total = max(120, timeout * calls + 30) if timeout is not None else (settings.max_seconds if split else 120)
+            budget = BudgetState(max_rounds=1, max_turns=max(0, min(calls, settings.max_turns)),
                                  max_seconds=max(0, min(total, settings.max_seconds)),
                                  max_tokens=service.resources.direct_token_budget(30_000))
             assessment = await service.engine.readiness.ensure(agent_id, budget=budget, force=True,
-                                                               model_timeout_seconds=timeout)
+                                                               model_timeout_seconds=timeout, split_questions=split)
         except DirectoryError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ReadinessError as exc:
@@ -645,7 +651,8 @@ def create_app() -> FastAPI:
                 "characters": len(text), "upload_sha256": hashlib.sha256(raw).hexdigest(),
                 "pages": doc.pages, "pages_without_text": doc.pages_without_text,
                 "initial_context_excerpt": long_document,
-                "model_read_all_pages": False,  # indexing is not an exhaustive model reading
+                "model_read_all_pages": False,  # indexing is not proof of comprehension or OCR
+                "full_text_workflow_version": 1,
                 "autonomous_roles_authorized": True, "original_file_retained": False,
             }
             service.db.create_document_project(project, doc, chunks, artifact)
@@ -734,6 +741,22 @@ def create_app() -> FastAPI:
             logger.error("Project execution failed unexpectedly (%s)", type(exc).__name__)
             raise HTTPException(status_code=502, detail="Unexpected project execution error") from None
         return {"project": updated.model_dump()}
+
+    @app.post("/api/projects/{project_id}/resume-document", tags=["projects"])
+    async def resume_document_project(project_id: str, payload: Optional[DocumentProjectResume] = Body(default=None),
+                                      x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+        service.auth.require_founder_or_session(x_founder_token)
+        try:
+            handle = service.resume_document_project(project_id,
+                use_current_budget=bool(payload and payload.use_current_budget))
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (ProjectRunningError, ProjectConfigurationError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except Exception as exc:
+            logger.error("Document project continuation failed (%s)", type(exc).__name__)
+            raise HTTPException(status_code=502, detail="Could not continue the document project") from None
+        return {"run": handle.model_dump()}
 
     @app.post("/api/projects/{project_id}/cancel", tags=["projects"])
     async def cancel_project(project_id: str, active_only: bool = Query(default=False),
@@ -1184,9 +1207,8 @@ def create_app() -> FastAPI:
     from .native_apps import native_router
     from .document_study import study_router
     from ..core.native_apps import NativeManager
-    from ..core.document_study import DocumentStudy
     native_manager = NativeManager(service, settings)
-    study_manager = DocumentStudy(service, settings)
+    study_manager = service.document_study
     app.state.study_manager = study_manager
     app.state.native_manager = native_manager
     app.router.routes.extend(control_router(service, settings).routes)

@@ -605,7 +605,12 @@ def test_one_document_creates_workers_and_reflects_through_workspace_events(clie
         transport=httpx.MockTransport(world.handler), base_url="http://workspace.test"))
     monkeypatch.setattr(module, "POLL_INTERVAL", 0.01)
     monkeypatch.setattr(module, "QUIET_SECONDS", 0.08)
-    practice_requests = []
+    practice_requests, document_prompts = [], []
+    original_call = module.call_llm
+    async def capture_workspace_prompt(llm, messages, **kwargs):
+        document_prompts.append((kwargs.get("agent_id"), kwargs.get("kind"), messages[-1]["content"]))
+        return await original_call(llm, messages, **kwargs)
+    monkeypatch.setattr(module, "call_llm", capture_workspace_prompt)
     original_request = module.WorkspaceAgentRun._request_response
     async def observed_request(runtime, agent_id, phase, instruction):
         if phase in {"management", "reflection"}:
@@ -630,6 +635,12 @@ def test_one_document_creates_workers_and_reflects_through_workspace_events(clie
     project = report["project"]
     assert project["metadata"]["execution_mode"] == MODE
     assert project["metadata"]["workspace_runtime"]["acceptance_verified"] is False
+    processing = project["metadata"]["ceo_document_processing"]
+    assert processing["phase"] == "planned" and processing["digest"]
+    assert report["founder_document_study"]["cursor"] == report["founder_document_study"]["total_chunks"]
+    assert document_prompts and any(aid != "ceo" for aid, _kind, _prompt in document_prompts)
+    assert all(processing["digest"] in prompt and "FOUNDER DOCUMENT DIGEST" in prompt
+               for _aid, _kind, prompt in document_prompts)
     created = project["metadata"]["ceo_staffing"]["created"]
     assert len(created) == 1 and created[0] in project["team"]
     assert len(sdk.joined) == len(project["team"]) + 1 and len(sdk.left) == len(sdk.joined)
@@ -842,3 +853,53 @@ async def test_workspace_founder_ack_race_does_not_lose_finished_recipient(compa
         run._stop.set()
         worker.cancel()
         await asyncio.gather(worker, post, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_workspace_founder_digest_revocation_after_capacity_wait(company, monkeypatch):
+    """A separate SQLite connection revokes access before the mock model call."""
+    from ai_company.core.db import Database
+
+    run, world = fake_founder_runtime(company, monkeypatch, ["researcher"])
+    service, project = run.service, run.project
+    doc = service.knowledge.add_document(title="Founder evidence", text="Private project constraints and evidence.",
+                                         scope=f"project:{project.project_id}")
+    study = service.document_study.create(doc.doc_id, "ceo", project.project_id)
+    ready = await service.ensure_direct_agent("ceo", project.project_id)
+    completed = await service.document_study.run_for_project(
+        study["study_id"], BudgetState(max_turns=8, max_seconds=30, max_tokens=60_000), ready)
+    assert completed["status"] == "completed"
+    project.metadata["ceo_intake"] = {"document_id": doc.doc_id}
+    project.metadata["ceo_document_processing"] = {
+        "phase": "planned", "study_id": study["study_id"], "digest": "Sensitive bounded study digest"}
+    run._checkpoint()
+    await service.ensure_direct_agent("researcher", project.project_id)
+    before_usage = len(service.db.list_usage(project_id=project.project_id))
+    before_events = len(world.events)
+    entered, release = asyncio.Event(), asyncio.Event()
+    gates = 0
+
+    async def capacity():
+        nonlocal gates
+        gates += 1
+        if gates == 2:
+            entered.set()
+            await release.wait()
+
+    monkeypatch.setattr(service.resources, "wait_for_capacity", capacity)
+    incoming = {"content": "Please check the founder's requirements", "senderName": run.coordinator,
+                "messageId": "local-test-message"}
+    work = asyncio.create_task(run._model_response("researcher", incoming, {"phase": "discussion", "round": 1}))
+    await asyncio.wait_for(entered.wait(), 10)
+    other = Database(company["settings"])
+    try:
+        current = other.get_knowledge_doc(doc.doc_id)
+        current["allowed_agents"] = ["ceo"]
+        other.execute("UPDATE knowledge_docs SET data=? WHERE doc_id=?", (json.dumps(current), doc.doc_id))
+    finally:
+        other.close()
+        release.set()
+    with pytest.raises(WorkspaceAgentsError, match="document"):
+        await work
+    assert len(service.db.list_usage(project_id=project.project_id)) == before_usage
+    assert len(world.events) == before_events

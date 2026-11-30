@@ -34,7 +34,8 @@ def test_wheel_includes_ui_seeds_and_openagents_extensions(tmp_path):
                     'ai_company/core/native_apps.py', 'ai_company/core/native_installer.py',
                     'ai_company/core/github_tools.py', 'ai_company/api/native_apps.py', 'ai_company/native/blender_scene.py',
                     'ai_company/org/departments.py', 'ai_company/runtime/departmental.py',
-                    'ai_company/core/document_study.py', 'ai_company/api/document_study.py', 'ai_company/ui/guide.html',
+                    'ai_company/core/document_study.py', 'ai_company/core/document_analysis.py',
+                    'ai_company/api/document_study.py', 'ai_company/ui/guide.html',
                     'ai_company/windows_launcher.py'):
             assert wheel.read(rel) == (root / rel).read_bytes()
     assert {
@@ -126,7 +127,8 @@ def test_sdist_includes_guides_and_self_hosting_files_without_runtime_data(tmp_p
                     'tests/model_proxy_stubs.py', 'tests/live_workspace_document_smoke.py',
                     'tests/live_workspace_founder_smoke.py', 'tests/test_document_intake.py',
                     'tests/test_departmental.py', 'tests/test_departmental_intake.py', 'tests/test_large_documents.py',
-                    'tests/test_document_study.py', 'tests/test_founder_rooms.py', 'tests/browser_departmental.cjs',
+                    'tests/test_document_study.py', 'tests/test_founder_document_processing.py',
+                    'tests/test_founder_rooms.py', 'tests/browser_departmental.cjs',
                     'tests/browser_recovery_layout.cjs', 'tests/test_readiness_diagnostics.py',
                     'tests/test_model_funding.py', 'tests/test_project_stop_ui_contract.py',
                     'integrations/openagents/patches/workspace-agent-replies.patch'}

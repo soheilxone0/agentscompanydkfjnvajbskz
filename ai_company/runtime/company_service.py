@@ -89,6 +89,11 @@ class CompanyService:
         self.auth = FounderAuth(self.settings)
         self.guard = AgentGuard(self.settings)
         self.evolution = self.engine.evolution
+        # Project intake and the explicit study UI share the same durable
+        # cursor/ownership records and in-process task registry.
+        from ..core.document_study import DocumentStudy
+        self.document_study = DocumentStudy(self, self.settings)
+        self.engine.document_study = self.document_study
         self._runs: Dict[str, asyncio.Task] = {}
         self._workspace_runtimes: Dict[str, Any] = {}
 
@@ -186,10 +191,25 @@ class CompanyService:
                             "WHERE project_id=? AND run_id=? AND state='running'",
                             (state, now_ts(), project_id, run_id))
 
+    @staticmethod
+    def _require_fresh_document_run(project: Project) -> None:
+        if ((project.metadata.get("ceo_intake") or {}).get("document_id")
+                and project.status != ProjectStatus.DRAFT):
+            raise ProjectConfigurationError(
+                "Document intake was already started; inspect its report and use explicit continuation only when eligible")
+
     async def run_project_async(self, project: Project, request_text: Optional[str] = None,
                                 plan: Optional[Dict[str, Any]] = None,
                                 workspace_run_id: Optional[str] = None) -> Project:
         from .workspace_agents import MODE, WorkspaceAgentRun
+        # Document work is either an initial draft or a separately authorized
+        # pre-plan continuation that has been reset to draft. In particular a
+        # flat project awaiting approval must never re-enter planning through
+        # this general execution path. Check the stored status as well as the
+        # caller's snapshot before doing anything that could mutate the project.
+        if (project.metadata.get("ceo_intake") or {}).get("document_id"):
+            self._require_fresh_document_run(project)
+            self._require_fresh_document_run(self.get_project(project.project_id))
         budget = self.budget_for(project)
         request_text = request_text or project.goal
         if project.metadata.get("execution_mode") == MODE and workspace_run_id is None:
@@ -198,6 +218,8 @@ class CompanyService:
         try:
             if min(budget.max_rounds, budget.max_turns, budget.max_seconds, budget.max_tokens) < 1:
                 raise GuardrailError("Project budgets must all be positive")
+            if plan is not None and (project.metadata.get("ceo_intake") or {}).get("document_id"):
+                raise GuardrailError("A supplied plan cannot bypass founder document processing")
             try:
                 await asyncio.wait_for(self.resources.wait_for_capacity(), timeout=budget.max_seconds)
             except asyncio.TimeoutError as exc:
@@ -258,7 +280,10 @@ class CompanyService:
         project = self.get_project(project_id)
         if project.status == ProjectStatus.CANCELLED:
             raise ProjectConfigurationError("Cancelled projects cannot be restarted; create a new project")
-        if self.is_running(project_id) or project.status in {ProjectStatus.RUNNING, ProjectStatus.PLANNING}:
+        if self.is_running(project_id):
+            return RunHandle(project_id=project_id, status="already_running")
+        self._require_fresh_document_run(project)
+        if project.status in {ProjectStatus.RUNNING, ProjectStatus.PLANNING}:
             return RunHandle(project_id=project_id, status="already_running")
         workspace_run_id = self._claim_workspace_run(project)
 
@@ -293,7 +318,10 @@ class CompanyService:
         project = self.get_project(project_id)
         if project.status == ProjectStatus.CANCELLED:
             raise ProjectConfigurationError("Cancelled projects cannot be restarted; create a new project")
-        if self.is_running(project_id) or project.status in {ProjectStatus.RUNNING, ProjectStatus.PLANNING}:
+        if self.is_running(project_id):
+            raise ProjectRunningError("Project is already running")
+        self._require_fresh_document_run(project)
+        if project.status in {ProjectStatus.RUNNING, ProjectStatus.PLANNING}:
             raise ProjectRunningError("Project is already running")
         workspace_run_id = self._claim_workspace_run(project)
         task = asyncio.current_task()
@@ -312,6 +340,91 @@ class CompanyService:
 
     def running_projects(self) -> List[str]:
         return [pid for pid, task in self._runs.items() if not task.done()]
+
+    def document_resume_problem(self, project: Project) -> str:
+        """Only resume local intake before any potentially billable plan/work.
+
+        This is deliberately not a general project replay mechanism. A crash
+        after planning began remains ambiguous and requires a new project.
+        """
+        intake = project.metadata.get("ceo_intake") or {}
+        if not intake.get("document_id") or project.metadata.get("execution_mode") != "local":
+            return "Only local founder-document intake can be continued here"
+        if project.status not in {ProjectStatus.FAILED, ProjectStatus.PLANNING}:
+            return "Only failed or interrupted document intake can be continued"
+        if self.is_running(project.project_id):
+            return "Project is still running"
+        phase = (project.metadata.get("ceo_document_processing") or {}).get("phase")
+        if phase is None and not intake.get("full_text_workflow_version"):
+            # Older builds did not persist the pre-call phase. Only their
+            # explicit readiness/startup failures demonstrate that planning
+            # was not reached; absence of a usage record alone proves nothing.
+            known_early_stop = (project.status == ProjectStatus.FAILED and
+                                ("readiness" in project.stop_reason.lower() or
+                                 "project could not be started" in project.stop_reason.lower()))
+            if not known_early_stop:
+                return "Planning state of this older project is uncertain; create a new project rather than replay it"
+        if phase not in {None, "studying", "synthesizing", "ready_to_plan", "resume_requested"}:
+            return "Planning or later work already began; create a new project rather than replay it"
+        if project.metadata.get("ceo_staffing") or self.db.list_tasks(project.project_id):
+            return "Planning or staffing already began; create a new project rather than replay it"
+        if self.db.query("SELECT 1 FROM usage WHERE project_id=? AND json_extract(data,'$.kind') IN ('plan','workspace_plan') LIMIT 1",
+                         (project.project_id,)):
+            return "A planning call was already recorded; create a new project rather than replay it"
+        if self.db.query("SELECT 1 FROM messages WHERE project_id=? AND json_extract(data,'$.sender_kind')='agent' LIMIT 1",
+                         (project.project_id,)):
+            return "Agent work already began; create a new project rather than replay it"
+        if self.db.query("SELECT 1 FROM document_studies WHERE project_id=? AND doc_id=? AND status='running' LIMIT 1",
+                         (project.project_id, intake["document_id"])):
+            return "Document study is still running"
+        ceo = self.directory.get_ceo()
+        from ..core.document_study import StudyError
+        try:
+            self.document_study._authorize(intake["document_id"], ceo.agent_id, project.project_id)
+        except StudyError:
+            return "The saved document or active CEO is unavailable; inspect the project and document"
+        state = self.engine.readiness.status(ceo)
+        if state["status"] == "running":
+            return "CEO readiness assessment is still running; inspect its recovery deadline"
+        if self.engine.readiness._requires_explicit_retry(state.get("latest") or {}):
+            return "Inspect and explicitly retry CEO readiness before continuing this project"
+        return ""
+
+    def resume_document_project(self, project_id: str, *, use_current_budget: bool = False) -> RunHandle:
+        """Explicitly start a new bounded intake run using the saved source.
+
+        Completed study batches and synthesis steps are retained. An uncertain
+        last call may have been billed and is repeated only after this action.
+        """
+        current_budget = self.resources.project_budget() if use_current_budget else None
+        with self.db.transaction() as conn:
+            row = conn.execute("SELECT data,status FROM projects WHERE project_id=?", (project_id,)).fetchone()
+            if not row:
+                raise KeyError(f"Unknown project {project_id}")
+            project = Project(**json.loads(row["data"]))
+            problem = self.document_resume_problem(project)
+            if problem:
+                raise ProjectConfigurationError(problem)
+            project.status = ProjectStatus.DRAFT
+            project.stop_reason = ""
+            project.updated_at = now_ts()
+            project.metadata.setdefault("ceo_document_processing", {}).update(
+                phase="resume_requested", explicit_resume=True)
+            if current_budget is not None:
+                project.budget = current_budget
+            conn.execute("UPDATE projects SET data=?,status=?,updated_at=? WHERE project_id=? AND status=?",
+                         (self.db.dump(project), project.status.value, project.updated_at, project_id, row["status"]))
+        try:
+            return self.start_project(project_id)
+        except BaseException:
+            # Keep the saved document recoverable if scheduling itself fails.
+            project.status = ProjectStatus.FAILED
+            project.stop_reason = "Could not schedule document continuation; inspect and retry explicitly"
+            project.metadata["ceo_document_processing"].pop("explicit_resume", None)
+            project.updated_at = now_ts()
+            self.db.execute("UPDATE projects SET data=?,status='failed',updated_at=? WHERE project_id=? AND status='draft'",
+                            (self.db.dump(project), project.updated_at, project_id))
+            raise
 
     # ============================================================== discussion
     async def _safe_turn(self, *args, **kwargs):
@@ -692,6 +805,25 @@ class CompanyService:
                        for aid, assessment_id in (project.metadata.get("readiness") or {}).items()}
         assessment_attempts = [json.loads(row["data"]) for row in self.db.query(
             "SELECT data FROM readiness_assessments WHERE project_id=? ORDER BY rowid DESC LIMIT 200", (project_id,))]
+        intake = project.metadata.get("ceo_intake") or {}
+        founder_study = None
+        resume_problem = None
+        ceo_readiness = None
+        if intake.get("document_id"):
+            ceo = self.directory.get_ceo()
+            rows = self.db.query("SELECT s.study_id FROM document_studies s LEFT JOIN knowledge_docs d ON d.doc_id=s.doc_id "
+                "WHERE s.doc_id=? AND s.agent_id=? AND s.project_id=? "
+                "ORDER BY (s.index_generation=d.index_generation) DESC,s.rowid DESC LIMIT 1",
+                (intake["document_id"], ceo.agent_id, project_id))
+            if rows:
+                founder_study = self.document_study.get(rows[0]["study_id"], include_batches=False)
+            else:
+                doc = self.db.get_knowledge_doc(intake["document_id"]) or {}
+                founder_study = {"status": "not_started", "cursor": 0, "total_chunks": doc.get("chunks", 0),
+                                 "batches": 0, "pages_without_text": doc.get("pages_without_text") or []}
+            if project.status in {ProjectStatus.FAILED, ProjectStatus.PLANNING}:
+                resume_problem = self.document_resume_problem(project)
+            ceo_readiness = self.engine.readiness.status(ceo)
         outputs = {}
         for aid in dict.fromkeys(project.team):
             messages = self.db.list_project_agent_messages(project_id, aid, limit=20)
@@ -714,6 +846,10 @@ class CompanyService:
             "network": self.db.network_totals(project_id=project_id),
             "readiness": assessments,
             "readiness_attempts": assessment_attempts,
+            "ceo_current_readiness": ceo_readiness,
+            "founder_document_study": founder_study,
+            "document_resume": ({"available": not resume_problem, "reason": resume_problem}
+                                if resume_problem is not None else None),
             "outputs_by_agent": outputs,
             "management_attempt": next((json.loads(row["data"]) for row in self.db.query(
                 "SELECT data FROM management_attempts WHERE project_id=?", (project_id,))), None),

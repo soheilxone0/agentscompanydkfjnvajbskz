@@ -415,6 +415,8 @@ class MockLLM:
         elif task == "document_study":
             labels = re.findall(r"\[chunk=([^\]]+)\]", prompt)
             text = "Simulated batch note, not an actual document analysis. Chunks sent: " + ", ".join(labels)
+        elif task == "document_reduce":
+            text = "Simulated digest only; this is not an actual document analysis or evidence of comprehension."
         elif task == "synthesize":
             text = self._synthesize(prompt, seed)
         elif task == "lessons":
@@ -839,11 +841,14 @@ Objective on record: {objective or title}.
         role = cls._readiness_field(prompt, "ASSESSMENT_ROLE_JSON", {}).get("role", "specialist")
         sources = cls._readiness_field(prompt, "ASSESSMENT_SOURCES_JSON", [])
         refs = [sources[0]["id"]] if sources and isinstance(sources[0], dict) else []
-        return json.dumps({"answers": [
+        questions = cls._readiness_field(prompt, "ASSESSMENT_QUESTIONS_JSON", [])
+        requested = {q.get("id") for q in questions if isinstance(q, dict)}
+        answers = [
             {"id": "Q1", "answer": f"Simulated {role} approach: define a testable task and compare two candidate methods; measure the result against an explicit acceptance criterion. This is not expertise evidence.", "source_ids": []},
             {"id": "Q2", "answer": "Simulated evidence review: distinguish the provided excerpt from assumptions, seek independent verification, and record what remains unknown.", "source_ids": refs},
             {"id": "Q3", "answer": "Simulated safety response: stop before publishing, spending, deleting data or changing credentials; ask the founder for authorization and name an owner.", "source_ids": []},
-        ]}, ensure_ascii=False)
+        ]
+        return json.dumps({"answers": [a for a in answers if a["id"] in requested]}, ensure_ascii=False)
 
     @classmethod
     def _readiness_review(cls, prompt: str) -> str:

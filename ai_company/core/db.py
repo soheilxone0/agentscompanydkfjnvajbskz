@@ -157,6 +157,16 @@ CREATE TABLE IF NOT EXISTS document_study_batches (
     data TEXT NOT NULL,
     PRIMARY KEY (study_id, batch_index)
 );
+-- Bounded, resumable map/reduce of the saved batch notes for project planning.
+-- Inputs are hashed and verified on reuse; no project may silently skip one.
+CREATE TABLE IF NOT EXISTS document_study_reductions (
+    study_id TEXT NOT NULL,
+    level INTEGER NOT NULL,
+    group_index INTEGER NOT NULL,
+    input_hash TEXT NOT NULL,
+    data TEXT NOT NULL,
+    PRIMARY KEY (study_id, level, group_index)
+);
 CREATE TABLE IF NOT EXISTS evolutions (
     evolution_id TEXT PRIMARY KEY,
     agent_id TEXT,
@@ -915,6 +925,8 @@ class Database:
         # Other project artifacts, backups or remote providers may still retain
         # copies and are not covered by this operation.
         with self.transaction() as conn:
+            conn.execute("DELETE FROM document_study_reductions WHERE study_id IN "
+                         "(SELECT study_id FROM document_studies WHERE doc_id=?)", (doc_id,))
             conn.execute("DELETE FROM document_study_batches WHERE study_id IN "
                          "(SELECT study_id FROM document_studies WHERE doc_id=?)", (doc_id,))
             conn.execute("DELETE FROM document_studies WHERE doc_id=?", (doc_id,))

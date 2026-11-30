@@ -34,9 +34,12 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
   await page.click('#room-report');await page.waitForSelector('#project-study-form');assert((await page.locator('#dialog').innerText()).includes('واحدها، خروجی‌ها و بازبینی مدیران'));
   const departmentReport=page.locator('#dialog .report-block').filter({has:page.locator('h3',{hasText:'واحدها، خروجی‌ها و بازبینی مدیران'})});
   await departmentReport.locator('.department-report').nth(1).locator('summary').click();assert((await departmentReport.innerText()).includes('همکار جایگزین'));await page.unroute(reportRoute);
-  await page.click('#project-study-form button');await page.waitForSelector('#study-view');await page.fill('#study-advance-form input[name=max_calls]','2');await page.click('#study-advance-form button');
-  await page.waitForFunction(()=>document.querySelector('#study-view')?.textContent.includes('همهٔ بخش‌های متنی ارسال شدند'),null,{timeout:30000});
-  assert((await page.locator('#study-view').innerText()).includes('آزمایشی'));await page.click('#dialog [data-close-dialog]');
+  // CEO intake has already studied its extractable chunks before planning.
+  // Opening its history must not offer a second automatic/independent run.
+  await page.click('#project-study-form button');await page.waitForSelector('#study-view');
+  assert((await page.locator('#study-view').innerText()).includes('همهٔ بخش‌های متنی ارسال شدند'));
+  assert((await page.locator('#study-view').innerText()).includes('آزمایشی'));
+  assert.equal(await page.locator('#study-advance-form').count(),0);await page.click('#dialog [data-close-dialog]');
   await page.click('[data-view=agents]');await page.waitForSelector('[data-agent-desk="researcher"]');await page.click('[data-agent-desk="researcher"]');await page.waitForSelector('#agent-text-form');
   const title='یادداشت خصوصی browser '+Date.now();await page.fill('#agent-text-form input[name=title]',title);await page.fill('#agent-text-form textarea[name=text]','اطلاعات اختصاصی دربارهٔ پوشش آموزشی و نشانه yttest574');await page.click('#agent-text-form button');
   await page.waitForFunction(title=>document.querySelector('.private-docs')?.textContent.includes(title),title);
