@@ -386,10 +386,11 @@ def run(executable: Path | None) -> None:
                 assert rolled["agent"]["learning_strategies"] == record["before_state"]["learning_strategies"]
                 if os.environ.get("RAVINQA_BROWSER_SMOKE") == "1":
                     browser_env = dict(os.environ, COMPANY_UI_URL=base, COMPANY_FOUNDER_TOKEN=token)
-                    for script in ("browser_document_workflow.cjs", "browser_readiness_usage.cjs"):
+                    for script in ("browser_document_workflow.cjs", "browser_readiness_usage.cjs",
+                                   "browser_departmental.cjs", "browser_recovery_layout.cjs"):
                         checkpoint(f"starting {script}")
                         browser = subprocess.run(["node", str(ROOT / "tests" / script)],
-                                                 cwd=ROOT, env=browser_env, capture_output=True, text=True, timeout=120)
+                                                 cwd=ROOT, env=browser_env, capture_output=True, text=True, timeout=180)
                         assert browser.returncode == 0, browser.stdout + browser.stderr
                         checkpoint(f"passed {script}")
                         print(browser.stdout.strip())

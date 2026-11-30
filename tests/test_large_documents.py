@@ -67,6 +67,40 @@ def test_partial_image_or_blank_pdf_page_is_reported_not_silently_claimed(client
     assert document["doc_id"] in {d["doc_id"] for d in detail["knowledge"]}
 
 
+def test_partial_pdf_remains_inspectable_when_ceo_readiness_fails(client, company, monkeypatch):
+    import time
+    import ai_company.org.readiness as readiness
+    from ai_company.core.llm import LLMResponse
+    calls = []
+    async def fail_model(_llm, _messages, *, kind, **_kwargs):
+        calls.append(kind)
+        return LLMResponse(text="", provider="mock", model="local-test", error="ReadTimeout: private network detail")
+    monkeypatch.setattr(readiness, "call_llm", fail_model)
+    response = client.post("/api/ceo/document", data={"execution_mode": "local", "workflow_mode": "departmental"},
+                           files={"file": ("partial.pdf", pdf_with_pages(3, blank_page=2), "application/pdf")})
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["document"]["pages"] == 3 and payload["document"]["pages_without_text"] == [2]
+    assert payload["document"]["chunks"] == 2
+    project_id = payload["project"]["project_id"]
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        report = client.get(f"/api/projects/{project_id}/report").json()
+        if report["project"]["status"] == "failed":
+            break
+        time.sleep(0.05)
+    assert report["project"]["status"] == "failed"
+    assert report["project"]["metadata"]["ceo_intake"]["pages_without_text"] == [2]
+    assert report["project"]["metadata"]["ceo_intake"]["model_read_all_pages"] is False
+    artifact = next(a for a in report["artifacts"] if a["key"] == "founder_document")
+    assert "uniquepage1" in artifact["content"] and "uniquepage3" in artifact["content"]
+    attempt = report["readiness_attempts"][0]
+    assert attempt["stage"] == "answer_model" and attempt["status"] == "error"
+    assert "ReadTimeout" in attempt["reason"] and "private network detail" not in attempt["reason"]
+    assert calls == ["readiness_answer"]  # no planning or document interpretation
+    assert not report["readiness"]
+
+
 def test_embedding_failure_does_not_replace_existing_document(company, monkeypatch):
     kb = company["knowledge"]
     text = "word " * 400

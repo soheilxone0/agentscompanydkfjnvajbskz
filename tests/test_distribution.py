@@ -127,6 +127,8 @@ def test_sdist_includes_guides_and_self_hosting_files_without_runtime_data(tmp_p
                     'tests/live_workspace_founder_smoke.py', 'tests/test_document_intake.py',
                     'tests/test_departmental.py', 'tests/test_departmental_intake.py', 'tests/test_large_documents.py',
                     'tests/test_document_study.py', 'tests/test_founder_rooms.py', 'tests/browser_departmental.cjs',
+                    'tests/browser_recovery_layout.cjs', 'tests/test_readiness_diagnostics.py',
+                    'tests/test_model_funding.py', 'tests/test_project_stop_ui_contract.py',
                     'integrations/openagents/patches/workspace-agent-replies.patch'}
         assert required <= members.keys()
         for rel in ('docs/README.fa.md', 'docs/acceptance-report.md', 'docs/testing.md',

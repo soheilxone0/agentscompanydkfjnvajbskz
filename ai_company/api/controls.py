@@ -12,7 +12,9 @@ from pydantic import BaseModel, Field, SecretStr
 from ..core.bus import get_bus
 from ..core.evaluation import normalize_goals
 from ..core.integrations import Integrations, validate_app_url
-from ..core.llm import build_llm, call_llm, model_credential_audience, model_output_truncated, normalize_model_api_key, parse_json, resolve_model_config, safe_model_error, validate_base_url
+from ..core.llm import (build_llm, call_llm, model_credential_audience, model_output_truncated,
+                        normalize_model_api_key, parse_json, resolve_model_config, safe_model_error,
+                        safe_model_error_code, validate_base_url)
 from ..core.resource_limits import ResourcePolicy
 from ..core.vault import Vault, VaultError
 from ..models import AppConnection, CompanyProfile, ModelConfig, new_id
@@ -322,6 +324,7 @@ Recommend missing roles only; do not claim they have been hired. The founder mus
         return {"ok": not bool(result.error), "provider": result.provider, "model": result.model,
                 "response": result.text[:600] if not result.error else "",
                 "error": safe_model_error(result.error) if result.error else "",
+                "error_code": safe_model_error_code(result),
                 "simulated": result.provider == "mock"}
 
     @router.get("/api/resources", tags=["resources"])

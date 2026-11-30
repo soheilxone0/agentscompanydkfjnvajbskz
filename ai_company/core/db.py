@@ -527,19 +527,27 @@ class Database:
         )
         return cursor.rowcount == 1
 
-    def cancel_project(self, project_id: str, timestamp: int, reason: str = "cancelled by founder") -> Dict[str, Any]:
-        """Atomically cancel a project and its Workspace claim, retaining latest data."""
+    def cancel_project(self, project_id: str, timestamp: int, reason: str = "cancelled by founder",
+                       *, active_only: bool = False) -> Dict[str, Any]:
+        """Atomically cancel a project and its Workspace claim, retaining latest data.
+
+        A UI acting on an old active-state snapshot can request active_only to
+        avoid changing a project that completed or failed in the meantime.
+        """
         with self._lock:
             conn = self._conn()
             try:
                 conn.execute("BEGIN IMMEDIATE")
                 cursor = conn.execute(
                     "UPDATE projects SET data=json_set(data, '$.status', 'cancelled', '$.stop_reason', ?, "
-                    "'$.updated_at', ?), status='cancelled', updated_at=? WHERE project_id=?",
-                    (reason, timestamp, timestamp, project_id),
+                    "'$.updated_at', ?), status='cancelled', updated_at=? WHERE project_id=? "
+                    "AND (?=0 OR status IN ('draft','planning','running','review','awaiting_approval','cancelled'))",
+                    (reason, timestamp, timestamp, project_id, int(active_only)),
                 )
                 if cursor.rowcount != 1:
-                    raise KeyError(f"Unknown project {project_id}")
+                    if not conn.execute("SELECT 1 FROM projects WHERE project_id=?", (project_id,)).fetchone():
+                        raise KeyError(f"Unknown project {project_id}")
+                    raise ValueError("Project has already completed or failed; refresh its status")
                 conn.execute("UPDATE workspace_agent_runs SET state='cancelled', finished_at=? "
                              "WHERE project_id=? AND state='running'", (timestamp, project_id))
                 # Pending requests must not remain actionable after stopping the

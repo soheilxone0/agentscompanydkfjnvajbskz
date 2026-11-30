@@ -134,10 +134,10 @@ class CompanyService:
             raise KeyError(f"Unknown project {project_id}")
         return Project(**row)
 
-    def cancel_project(self, project_id: str) -> Project:
+    def cancel_project(self, project_id: str, *, active_only: bool = False) -> Project:
         # Change the project and its durable Workspace claim in one transaction;
         # do not overwrite a newer budget checkpoint with a stale Python object.
-        project = Project(**self.db.cancel_project(project_id, now_ts()))
+        project = Project(**self.db.cancel_project(project_id, now_ts(), active_only=active_only))
         task = self._runs.get(project_id)
         if task and not task.done():
             task.cancel()

@@ -243,7 +243,10 @@ async def test_source_timeout_is_recorded_and_late_worker_cannot_grant_readiness
         with pytest.raises(ReadinessError, match="timed out"):
             await engine.ensure("researcher", budget=b)
         assert entered.is_set() and b.turns == 0
-        assert engine.history("researcher")[0]["status"] == "error"
+        record = engine.history("researcher")[0]
+        assert record["status"] == "error" and record["failure_kind"] == "timeout"
+        assert record["stage"] == "source_retrieval" and record["deadline_kind"] == "budget"
+        assert "no readiness model call was started" in record["reason"]
         assert company["service"].db.usage_totals()["calls"] == 0
     finally:
         release.set()
@@ -266,7 +269,10 @@ async def test_model_timeout_records_unknown_usage_and_requires_retry(company, m
     b = budget()
     with pytest.raises(ReadinessError, match="timed out"):
         await engine.ensure("researcher", budget=b)
-    assert b.turns == 1 and engine.history("researcher")[0]["status"] == "error"
+    record = engine.history("researcher")[0]
+    assert b.turns == 1 and record["status"] == "error"
+    assert record["stage"] == "answer_model" and record["failure_kind"] == "timeout"
+    assert record["deadline_kind"] == "model" and "usage may be unknown" in record["reason"]
     usage = service.db.list_usage()
     assert len(usage) == 1 and usage[0]["status"] == "cancelled" and usage[0]["cost_usd"] is None
     with pytest.raises(ReadinessError, match="explicitly retry"):

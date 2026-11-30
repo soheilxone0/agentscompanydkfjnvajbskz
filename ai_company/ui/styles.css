@@ -50,3 +50,25 @@
 .resource-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:4px 0 12px}.resource-stat{min-width:0;padding:12px;background:#f8f7fd;border:1px solid #efedf8;border-radius:11px}.resource-stat span,.resource-stat small{display:block;color:#85899c;font-size:10px}.resource-stat b{display:block;margin:5px 0;color:#302b51;font-size:16px;overflow-wrap:anywhere}.resource-hard-status{padding:10px 12px;border-radius:10px;background:#f7f6ff;line-height:2;overflow-wrap:anywhere}.resource-form-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}.resource-form-grid label{min-width:0}.resource-form-grid input,.resource-form-grid select{min-width:0;width:100%}#resource-form details{padding:11px;background:#faf9fe;border:1px solid #eeeaf8;border-radius:10px}#resource-form details summary{cursor:pointer;color:#6557b3;font-weight:700;font-size:11px}#resource-form details .resource-form-grid{margin-top:10px}#resource-form details .hint{margin-top:8px}
 @media(max-width:750px){.resource-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.resource-form-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:420px){.resource-form-grid{grid-template-columns:1fr}.resource-stat{padding:9px}.resource-stat b{font-size:14px}}
+
+/* Long untrusted names, URLs, whitespace and citations must remain inside the
+   conversation pane. Flex children need min-width:0 as well as break rules. */
+.workspace-layout>* , .chat-panel, .messages, .message, .message-content,
+.chat-header, .chat-heading, .room-output-bar, .room-intake-bar{min-width:0;max-width:100%}
+.chat-header{flex-wrap:wrap}.chat-icon{flex:none}.chat-heading{flex:1 1 180px}
+.chat-heading h3,.chat-heading p,.room-button b,.room-button small,.project-card h3,
+.project-card .project-goal,.project-card .panel-heading p{overflow-wrap:anywhere;word-break:break-word}
+.chat-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-inline-start:auto;max-width:100%}
+.chat-actions [hidden]{display:none!important}.chat-report{margin:0}
+.stop-project-btn{border:1px solid #efcbd1;border-radius:9px;background:#fff5f6;color:#a74355;padding:7px 10px;font-size:10px;font-weight:700;line-height:1.6;max-width:100%;overflow-wrap:anywhere}
+.stop-project-btn:hover{background:#ffe8eb}.stop-project-btn:disabled{opacity:.55;cursor:wait}
+.room-intake-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;padding:9px 20px;border-bottom:1px solid #e9e4fb;background:#f7f5ff;color:#635a91;font-size:10px;line-height:1.8;overflow-wrap:anywhere}
+.room-output-bar{flex-wrap:wrap;overflow-wrap:anywhere}.room-output-bar>*{min-width:0;max-width:100%}
+.messages{align-items:stretch}.message{width:100%;flex-shrink:0}.message-content{flex:1 1 0;min-width:0}
+.message-head>*{min-width:0;max-width:100%;overflow-wrap:anywhere;word-break:break-word}
+.message-head .tag,.message-head .status-pill{white-space:normal}
+.message-body,.message-reply,.message-meta,.message-meta summary,.message-meta p{min-width:0;max-width:100%;overflow-wrap:anywhere;word-break:break-word}
+.message-body,.message-meta p{white-space:break-spaces}.composer input{min-width:0;flex:1 1 0}
+.dialog-head h2,.report-block,.report-line,.readiness-diagnostic,.upload-results{min-width:0;overflow-wrap:anywhere;word-break:break-word}
+.upload-results p{margin-top:6px;line-height:1.8}.upload-error{color:#a74355}.retry-timeout{display:flex;flex-direction:column;gap:5px;max-width:260px;margin:12px 0;font-size:10px;color:#696b80}
+@media(max-width:600px){.chat-header{padding:12px}.chat-heading{flex-basis:120px}.chat-actions{width:100%;margin:0}.room-intake-bar{padding:8px 12px}.messages{padding:14px}}

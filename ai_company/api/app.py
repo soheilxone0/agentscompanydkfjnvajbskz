@@ -53,6 +53,12 @@ class ProjectCreate(BaseModel):
     run: bool = True
 
 
+class ReadinessRetry(BaseModel):
+    # Applies to this explicit retry only. The total attempt remains bounded by
+    # the server's max_seconds and at most two model calls.
+    model_timeout_seconds: Optional[int] = Field(default=None, ge=10, le=300)
+
+
 class AgentPatch(BaseModel):
     name: Optional[str] = None
     role: Optional[str] = None
@@ -489,16 +495,22 @@ def create_app() -> FastAPI:
                 "note": "Model-scored readiness is not independent certification or proof of expertise."}
 
     @app.post("/api/agents/{agent_id}/readiness/retry", tags=["agents", "readiness"])
-    async def retry_readiness(agent_id: str, x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    async def retry_readiness(agent_id: str, payload: Optional[ReadinessRetry] = Body(default=None),
+                              x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
         service.auth.require_founder_or_session(x_founder_token)
         from ..core.collaboration import BudgetState
         from ..org.readiness import ReadinessError
         try:
             service.directory.get(agent_id)
+            timeout = payload.model_timeout_seconds if payload else None
+            # Preserve the old 120-second total by default. Only an explicit
+            # retry may reserve more time, still under the configured server cap.
+            total = max(120, timeout * 2 + 30) if timeout is not None else 120
             budget = BudgetState(max_rounds=1, max_turns=max(0, min(2, settings.max_turns)),
-                                 max_seconds=max(0, min(120, settings.max_seconds)),
+                                 max_seconds=max(0, min(total, settings.max_seconds)),
                                  max_tokens=max(0, min(30000, settings.max_tokens_budget)))
-            assessment = await service.engine.readiness.ensure(agent_id, budget=budget, force=True)
+            assessment = await service.engine.readiness.ensure(agent_id, budget=budget, force=True,
+                                                               model_timeout_seconds=timeout)
         except DirectoryError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ReadinessError as exc:
@@ -710,13 +722,21 @@ def create_app() -> FastAPI:
         return {"project": updated.model_dump()}
 
     @app.post("/api/projects/{project_id}/cancel", tags=["projects"])
-    async def cancel_project(project_id: str, x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    async def cancel_project(project_id: str, active_only: bool = Query(default=False),
+                             x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
         service.auth.require_founder_or_session(x_founder_token)
         try:
-            project = service.cancel_project(project_id)
+            project = service.cancel_project(project_id, active_only=active_only)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
-        await get_bus().publish("project.cancelled", project_id=project_id, message="Project cancelled by founder")
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        # The transaction has committed: a failed notification must not make a
+        # successful, irreversible cancellation look like it did not happen.
+        try:
+            await get_bus().publish("project.cancelled", project_id=project_id, message="Project cancelled by founder")
+        except Exception as exc:
+            logger.warning("Could not publish project cancellation (%s)", type(exc).__name__)
         return {"project": project.model_dump()}
 
     @app.get("/api/projects/{project_id}/rooms", tags=["projects", "workspace"])

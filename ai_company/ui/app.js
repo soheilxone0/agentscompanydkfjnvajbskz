@@ -19,6 +19,7 @@ const state = {view:'dashboard', agents:[], projects:[], usage:{}, projectId:nul
                providers:[], nativeApps:[], nativeEnabled:false, nativeJobs:[], installer:null,
                token:sessionStorage.getItem('company_session') || '', source:null, streamTimer:null, refreshTimer:null};
 let resourceTimer=null, resourceHydrated=false, resourceSaving=false, resourceLoadVersion=0, resourceStatus=null;
+let roomLoadVersion=0, projectsLoadVersion=0;
 const views = {
   dashboard:'نمای کلی', company:'تعریف شرکت', workspace:'اتاق گفتگو', agents:'اعضای تیم', projects:'پروژه‌ها',
   knowledge:'پایگاه دانش', quality:'اهداف و ارزیابی', integrations:'برنامه‌ها و ابزارها', models:'مدل‌های هوش مصنوعی', usage:'مصرف و هزینه‌ها', network:'زیرساخت همکاری'
@@ -27,6 +28,8 @@ const statuses = {active:'فعال',paused:'متوقف',retired:'بازنشست�
 const statusLabel = s => statuses[s] || s || '—';
 const statusClass = s => ['active','completed','approved','approve','decided'].includes(s) ? 'good' : ['failed','cancelled','retired','needs_revision','request_changes'].includes(s) ? 'bad' : 'warn';
 const statusPill = s => `<span class="status-pill ${statusClass(s)}">${esc(statusLabel(s))}</span>`;
+const canCancelProject = p => !!p && ['draft','planning','running','review','awaiting_approval'].includes(p.status);
+const cancelProjectButton = p => canCancelProject(p) ? `<button type="button" class="stop-project-btn" data-cancel="${esc(p.project_id)}">توقف و لغو پروژه</button>` : '';
 const costSummary = usage => `هزینهٔ تخمینی شناخته‌شده: $${Number(usage?.cost_usd || 0).toFixed(6)}${usage?.unknown_cost_calls ? `؛ هزینهٔ ${number(usage.unknown_cost_calls)} فراخوانی نامشخص است` : ''}${usage?.incomplete_calls ? `؛ اطلاعات مصرف ${number(usage.incomplete_calls)} فراخوانی ناقص یا نامشخص است` : ''}`;
 
 function toast(message, error=false) {
@@ -60,6 +63,41 @@ async function api(path, options={}) {
 }
 const json = value => JSON.stringify(value);
 function handleError(err) { console.error(err); toast(err?.message || 'ارتباط با سرور برقرار نشد', true); }
+function documentErrorMessage(err) {
+  const message=String(err?.message||'');
+  // A lost response or server failure can occur after the document/project was
+  // committed. Never claim nothing was saved and encourage a duplicate send.
+  if (!Number.isInteger(err?.status)||err.status>=500) return 'نتیجهٔ ارسال نامشخص است؛ ممکن است سند یا پروژه ذخیره شده باشد. پیش از ارسال دوباره فهرست پروژه‌ها و دانش را بررسی کنید.';
+  if (/no extractable text|at least 10 extractable characters/i.test(message)) return 'متن قابل‌استخراج کافی پیدا نشد و سند ذخیره نشد. اگر فایل اسکن یا تصویر است، ابتدا بیرون از برنامه OCR انجام دهید.';
+  if (/Could not parse PDF/i.test(message)) return 'خواندن ساختار PDF ناموفق بود و سند ذخیره نشد. بازشدن فایل و رمزدار نبودن آن را بررسی کنید.';
+  if (/size limit|character limit|exceeds the configured/i.test(message)) return 'اندازهٔ فایل یا متن استخراج‌شده از سقف مجاز بیشتر است؛ سند ذخیره نشد.';
+  if (/UTF-8/i.test(message)) return 'فایل متنی باید UTF-8 باشد؛ سند ذخیره نشد.';
+  return 'سند پردازش نشد: '+(message.slice(0,240)||'خطای نامشخص');
+}
+function pdfCoverage(doc) {
+  if (!Number.isInteger(doc?.pages)) return '';
+  const missing=(Array.isArray(doc.pages_without_text)?doc.pages_without_text:[]).filter(n=>Number.isInteger(n)&&n>0&&n<=doc.pages);
+  const list=missing.slice(0,30).map(number).join('، ')+(missing.length>30?'، …':'');
+  return `${number(doc.pages-missing.length)} از ${number(doc.pages)} صفحه دارای متن قابل‌استخراج است؛ ${number(missing.length)} صفحه بدون متن${list?' (صفحه‌های '+list+')':''}.`;
+}
+function uploadResultsHtml(results, total) {
+  const failed=results.filter(r=>!r.ok).length;
+  return `<p>${number(results.length)} از ${number(total)} پردازش شد · ${number(failed)} خطا. نمایه‌سازی به معنی مطالعهٔ مدل نیست.</p>`+
+    results.map(r=>`<p class="upload-result ${r.ok?'':'upload-error'}"><b dir="auto">${esc(r.name)}</b> · ${esc(r.message)}</p>`).join('');
+}
+async function uploadKnowledgeFiles(files,scope,onProgress) {
+  const results=[];
+  for(const file of files){
+    const form=new FormData();form.append('file',file);form.append('scope',scope);
+    try{
+      const {document:doc}=await api('/api/knowledge/upload',{method:'POST',body:form});
+      const coverage=pdfCoverage(doc);
+      results.push({name:file.name,ok:true,message:`ذخیره و نمایه شد · ${number(doc.chunks)} بخش · ${number(doc.size)} نویسه${coverage?' · '+coverage+' متن موجود نیز ممکن است ناقص یا ناخوانا باشد؛ OCR انجام نمی‌شود.':''}`});
+    }catch(err){results.push({name:file.name,ok:false,message:documentErrorMessage(err)});}
+    onProgress(uploadResultsHtml(results,files.length));
+  }
+  return {results,html:uploadResultsHtml(results,files.length)};
+}
 function openDialog(title, body) {
   $('#dialog-content').innerHTML = `<div class="dialog-head"><h2>${esc(title)}</h2><button class="close-dialog" type="button" data-close-dialog aria-label="بستن">${svg('close')}</button></div><div class="dialog-body">${body}</div>`;
   const dialog = $('#dialog'); if (!dialog.open) dialog.showModal();
@@ -131,7 +169,7 @@ async function changeAgentStatus(id, on) {
 async function loadCompany() {
   const org = await api('/api/company');
   if (!$('#company-description').value && org.company?.mission && !['AI Company OS','Ravinqa'].includes(org.company.name)) $('#company-description').value = org.company.mission;
-  $('#ceo-intake-status').innerHTML=`<div class="info-banner">${svg('alert')}<span>این ارسال از مسیر واحدهای ترتیبی در موتور محلی استفاده می‌کند، نه عامل‌های آزمایشی Workspace. بازبینی‌ها نظر مدل‌اند و صحت را تضمین نمی‌کنند.</span></div>`+(state.config?.simulated?modelNotice(true):'');
+  $('#ceo-intake-status').innerHTML=`<div class="info-banner">${svg('alert')}<span>این ارسال از مسیر واحدهای ترتیبی در موتور محلی استفاده می‌کند، نه عامل‌های آزمایشی Workspace. PDF فقط از لایهٔ متن استخراج می‌شود و OCR داخلی ندارد. نمایه‌سازی به معنی مطالعهٔ مدل نیست؛ کار پس از آزمون آمادگی آغاز می‌شود.</span></div>`+(state.config?.simulated?modelNotice(true):'');
   if (state.proposal) renderProposal();
 }
 $('#ceo-document-form').addEventListener('submit', async e => {
@@ -139,12 +177,16 @@ $('#ceo-document-form').addEventListener('submit', async e => {
   button.disabled=true; button.textContent='در حال ارسال و آماده‌سازی سند...';
   try {
     const result=await api('/api/ceo/document',{method:'POST',body:new FormData(form)});
-    if(result.run?.status==='failed'){toast(result.run.error||'سند ذخیره شد اما پروژه شروع نشد.',true);await loadProjects();return;}
-    form.reset();state.projectId=result.project.project_id;state.roomId=null;
+    state.projectId=result.project.project_id;state.roomId=null;
+    if(result.run?.status==='failed'){
+      $('#ceo-intake-status').innerHTML=`<div class="info-banner warning">${svg('alert')}<span>سند ذخیره شد اما پروژه شروع نشد. پیش از ارسال دوباره گزارش پروژهٔ ذخیره‌شده را بررسی کنید. <button type="button" class="link-btn" data-report="${esc(state.projectId)}">گزارش سند و پروژه ←</button></span></div>`;
+      toast('سند ذخیره شد اما پروژه شروع نشد؛ گزارش را ببینید.',true);return;
+    }
+    form.reset();
     const missing=result.document.pages_without_text||[];
-    toast(missing.length?`سند ثبت شد؛ ${number(missing.length)} صفحه بدون متن است و ممکن است به OCR نیاز داشته باشد.`:'سند نمایه شد؛ واحدها در موتور محلی شروع به کار می‌کنند.',!!missing.length);
+    toast(missing.length?`سند نمایه شد؛ ${number(missing.length)} صفحه بدون متن است. گزارش سند را ببینید.`:'سند نمایه شد؛ آغاز کار منوط به آزمون آمادگی است.',!!missing.length);
     await setView('workspace');
-  } catch(err){handleError(err);} finally {button.disabled=false;button.innerHTML=svg('send')+' ارسال به مدیرعامل و شروع کار';}
+  } catch(err){const message=documentErrorMessage(err);$('#ceo-intake-status').innerHTML=`<div class="info-banner warning">${svg('alert')}<span>${esc(message)}</span></div>`;toast(message,true);} finally {button.disabled=false;button.innerHTML=svg('send')+' ارسال به مدیرعامل و شروع کار';}
 });
 $('#company-form').addEventListener('submit', async e => {
   e.preventDefault(); const button = $('#propose-btn'); button.disabled = true; button.textContent = 'مدیرعامل در حال تحلیل است...';
@@ -177,15 +219,20 @@ function showProjectDialog(initial={}) {
     } catch(err){handleError(err);} finally {btn.disabled=false;}
   });
 }
-async function loadProjects(){const data=await api('/api/projects');state.projects=data.projects||[];renderProjects();}
+async function loadProjects(){const version=++projectsLoadVersion,data=await api('/api/projects');if(version!==projectsLoadVersion||state.view!=='projects')return;state.projects=data.projects||[];renderProjects();}
 function renderProjects(){
-  $('#project-grid').innerHTML=state.projects.map(p=>`<div class="project-card"><div class="panel-heading"><div><h3>${esc(p.name||p.goal.slice(0,45))}</h3><p>${esc(p.project_id)}</p></div>${statusPill(p.status)}</div><p class="project-goal">${esc(p.goal.slice(0,230))}</p><div class="project-meta"><span>${number((p.team||[]).length)} عضو</span><span>${number(p.usage?.turns)} نوبت</span><span>${number(p.usage?.tokens)} توکن</span></div><div class="button-row"><button class="secondary-btn" data-room="${esc(p.project_id)}">اتاق گفتگو</button><button class="link-btn" data-report="${esc(p.project_id)}">مشاهده گزارش ←</button>${['running','planning'].includes(p.status)?`<button class="link-btn" data-cancel="${esc(p.project_id)}">توقف</button>`:''}</div></div>`).join('')||empty('folder','هنوز پروژه‌ای ندارید','درخواست جدیدی برای مدیرعامل ثبت کنید.','new-project','درخواست جدید');
+  $('#project-grid').innerHTML=state.projects.map(p=>`<div class="project-card"><div class="panel-heading"><div><h3>${esc(p.name||p.goal.slice(0,45))}</h3><p>${esc(p.project_id)}</p></div>${statusPill(p.status)}</div><p class="project-goal">${esc(p.goal.slice(0,230))}</p><div class="project-meta"><span>${number((p.team||[]).length)} عضو</span><span>${number(p.usage?.turns)} نوبت</span><span>${number(p.usage?.tokens)} توکن</span></div><div class="button-row"><button class="secondary-btn" data-room="${esc(p.project_id)}">اتاق گفتگو</button><button class="link-btn" data-report="${esc(p.project_id)}">مشاهده گزارش ←</button>${cancelProjectButton(p)}</div></div>`).join('')||empty('folder','هنوز پروژه‌ای ندارید','درخواست جدیدی برای مدیرعامل ثبت کنید.','new-project','درخواست جدید');
 }
 async function loadRooms(){
-  const [p]=await Promise.all([api('/api/projects'),state.agents.length?Promise.resolve():loadAgentData()]); state.projects=p.projects||[];
-  if (!state.projectId && state.projects.length) state.projectId=state.projects[0].project_id;
+  const version=++roomLoadVersion;
+  const [p]=await Promise.all([api('/api/projects'),state.agents.length?Promise.resolve():loadAgentData()]);
+  if(version!==roomLoadVersion||state.view!=='workspace')return;
+  state.projects=p.projects||[];
+  if (!state.projects.some(x=>x.project_id===state.projectId)) state.projectId=state.projects[0]?.project_id||null;
   const project=state.projects.find(x=>x.project_id===state.projectId);
-  state.rooms=project?(await api(`/api/projects/${encodeURIComponent(project.project_id)}/rooms`)).rooms||[]:[];
+  const rooms=project?(await api(`/api/projects/${encodeURIComponent(project.project_id)}/rooms`)).rooms||[]:[];
+  if(version!==roomLoadVersion||state.view!=='workspace'||state.projectId!==(project?.project_id||null))return;
+  state.rooms=rooms;
   if (!state.rooms.some(r=>r.room_id===state.roomId)) state.roomId=state.rooms.find(r=>r.room_id===project?.room_id)?.room_id||state.rooms[0]?.room_id||null;
   const stages=project?.metadata?.departmental?.stages||[];
   const ordered=[...state.rooms].sort((a,b)=>{
@@ -194,18 +241,30 @@ async function loadRooms(){
   });
   $('#room-list').innerHTML=state.projects.map(item=>`<div class="room-group"><button class="room-button ${state.projectId===item.project_id?'selected':''}" data-room="${esc(item.project_id)}"><b>${esc(item.name||item.goal.slice(0,35))}</b><small>${esc(statusLabel(item.status))} · ${number((item.team||[]).length)} عضو</small></button>${state.projectId===item.project_id?ordered.map(room=>{const stage=stages.find(s=>s.room_id===room.room_id);return `<button class="room-button unit-room ${state.roomId===room.room_id?'selected':''}" data-unit-room="${esc(room.room_id)}"><b>${esc(room.kind==='board'?'اتاق مدیران':stage?`واحد ${stage.name}`:room.name)}</b><small>${esc(stage?statusLabel(stage.status):room.kind==='board'?'بحث و تأیید تحویل':'گفتگو')}</small></button>`;}).join(''):''}</div>`).join('')||empty('chat','اتاقی وجود ندارد','ابتدا درخواست جدید بسازید.','new-project','شروع');
   if(state.projectId) await renderRoom(state.projectId);
+  else {
+    $('#room-title').textContent='اتاقی انتخاب نشده';$('#room-meta').textContent='یک پروژه را از فهرست انتخاب کنید.';
+    $('#room-report').hidden=true;$('#room-cancel').hidden=true;$('#room-intake').innerHTML='';$('#room-output').innerHTML='';
+    $('#composer-input').disabled=true;$('#composer button').disabled=true;
+    $('#room-messages').innerHTML=empty('chat','اتاقی وجود ندارد','ابتدا درخواست جدید بسازید.');
+  }
 }
 async function openRoom(id){if(state.projectId!==id)state.roomId=null;state.projectId=id;if(state.view!=='workspace') await setView('workspace');else await loadRooms();}
 async function renderRoom(id){
+  const version=roomLoadVersion;
   const project=state.projects.find(p=>p.project_id===id) || (await api(`/api/projects/${encodeURIComponent(id)}`)).project;
   const roomId=state.roomId, selected=state.rooms.find(r=>r.room_id===roomId);
   const endpoint=roomId?`/api/projects/${encodeURIComponent(id)}/rooms/${encodeURIComponent(roomId)}/messages?limit=1000`:`/api/projects/${encodeURIComponent(id)}/messages?limit=1000`;
-  const {messages}=await api(endpoint); if(state.projectId!==id||state.roomId!==roomId)return;
+  const {messages}=await api(endpoint); if(version!==roomLoadVersion||state.view!=='workspace'||state.projectId!==id||state.roomId!==roomId)return;
   const stage=(project.metadata?.departmental?.stages||[]).find(s=>s.room_id===roomId);
   $('#room-title').textContent=selected?.kind==='board'?'اتاق مدیران · '+(project.name||'پروژه'):stage?'واحد '+stage.name:selected?.name||project.name||project.goal.slice(0,45);
   $('#room-meta').textContent=stage?`${statusLabel(stage.status)} · مدیر: ${stage.manager} · ${number((stage.members||[]).length)} عضو`:`${statusLabel(project.status)} · ${number((project.team||[]).length)} عضو · ${selected?.kind==='board'?'گفتگوی مدیران':'گفتگوی پروژه'}`;
   $('#room-output').innerHTML=stage?.artifact_id?`<div class="room-output-bar"><span>${stage.approved_artifact_id?'خروجی تأییدشدهٔ واحد':'پیش‌نویس واحد · هنوز تأیید نشده'}</span><button class="link-btn" data-stage-output="${esc(stage.artifact_id)}">دیدن خروجی ←</button></div>`:'';
-  $('#room-report').hidden=false; $('#composer-input').disabled=false; $('#composer button').disabled=false;
+  const intake=project.metadata?.ceo_intake, coverage=pdfCoverage(intake);
+  $('#room-intake').innerHTML=intake?`<div class="room-intake-bar"><span>سند ثبت و نمایه شده است${coverage?' · '+esc(coverage):''} نمایه‌سازی به معنی مطالعهٔ مدل نیست.</span><button type="button" class="link-btn" data-report="${esc(id)}">گزارش و پیش‌نمایش متن ←</button></div>`:'';
+  $('#room-report').hidden=false;
+  const cancel=$('#room-cancel');cancel.hidden=!canCancelProject(project);cancel.dataset.cancel=id;
+  const cancelled=project.status==='cancelled';$('#composer-input').disabled=cancelled;$('#composer button').disabled=cancelled;
+  $('#composer-hint').textContent=cancelled?'این پروژه برای همیشه لغو شده است و پیام جدید نمی‌پذیرد؛ برای ادامه پروژهٔ جدید بسازید.':'بدون خطاب، مدیر واحد پاسخ می‌دهد؛ برای خطاب به اعضای حاضر، شناسهٔ دقیق هر عضو را با @ بنویسید. هر پاسخ ممکن است فراخوانی مدل و هزینه داشته باشد و تابع بودجه است. پیام شما تأیید بازبینی را تغییر نمی‌دهد.';
   const byAgent=Object.fromEntries(state.agents.map(a=>[a.agent_id,a]));const byMessage=Object.fromEntries(messages.map(m=>[m.message_id,m]));
   const box=$('#room-messages'); const nearBottom=box.scrollHeight-box.scrollTop-box.clientHeight<140;
   box.innerHTML=messages.map(m=>{const a=byAgent[m.sender_id], name=m.sender_kind==='human'?'شما':m.sender_kind==='external'?m.sender_id:a?.name||m.sender_id, role=m.sender_kind==='external'?'پیام بیرونی Workspace':a?.role||(m.sender_kind==='system'?'سیستم':'');
@@ -252,7 +311,7 @@ async function showReport(id){
   const management=report.management_attempt||reflection?.management;
   const managementBlock=management?`<div class="report-block"><h3>بازبینی مدیرعامل برای بهبود روش کار</h3><p class="hint">وضعیت: ${esc(management.status)} · اعضای بررسی‌شده: ${esc((management.targets||[]).join('، ')||'هیچ')} · تغییرها فقط از فهرست محدود انتخاب می‌شوند و قابل بازگشت‌اند. ${management.simulated?'آزمایشی.':''} <span dir="auto">${esc(management.reason||'')}</span>${(management.omitted_targets||[]).length?`<br>به‌دلیل سقف پیام بررسی نشدند: ${esc(management.omitted_targets.join('، '))}`:''}</p></div>`:'';
   const assessmentRows=Object.entries(report.readiness||{}).map(([aid,r])=>`<div class="report-line"><b>${esc(aid)}</b> · ${esc(readinessLabels[r?.status]||r?.status||'نامشخص')} · ${r?.score===null||r?.score===undefined?'بدون امتیاز':number(r.score)+' از ۱۰'}${r?.simulated?' · آزمایشی':''} <button type="button" class="link-btn" data-agent="${esc(aid)}">پاسخ‌ها و منابع ←</button></div>`).join('');
-  const pendingAttempts=(report.readiness_attempts||[]).filter(r=>!(report.readiness||{})[r.agent_id]||r.status!=='passed').map(r=>`<p class="hint" dir="auto">${esc(r.agent_id)} · ${esc(readinessLabels[r.status]||r.status)} · ${esc(r.reason||'')}</p>`).join('');
+  const pendingAttempts=(report.readiness_attempts||[]).filter(r=>!(report.readiness||{})[r.agent_id]||r.status!=='passed').map(r=>`<div class="readiness-attempt"><p class="hint" dir="auto">${esc(r.agent_id)} · ${esc(readinessLabels[r.status]||r.status)} · ${esc(r.reason||'')}</p>${readinessDiagnostic(r)}<button type="button" class="link-btn" data-agent="${esc(r.agent_id)}">جزئیات و آزمون مجدد ←</button></div>`).join('');
   const readinessBlock=`<div class="report-block"><h3>آمادگی اعضا پیش از کار</h3><p class="hint">این‌ها آزمون‌های به‌کاررفته هنگام پروژه‌اند، نه لزوماً وضعیت فعلی؛ وضعیت فعلی در صفحهٔ هر عضو دیده می‌شود. داوری مدل گواهی تخصص مستقل نیست و تغییر تنظیمات یا روش کار ممکن است آزمون جدید بخواهد.</p>${assessmentRows||'<p class="hint">هنوز نتیجه‌ای به پروژه پیوند نشده است.</p>'}${pendingAttempts}</div>`;
   const memberIds=[...new Set([...(p.team||[]),...Object.keys(report.agent_usage||{})])];
   const membersBlock=`<div class="report-block"><h3>مصرف و خروجی هر عضو در این پروژه</h3><p class="hint">فراخوانی‌های آزمون و بازنگری نیز در توکن همان پروژه حساب می‌شوند؛ مصرف ناقص یا هزینهٔ نامعلوم ممکن است ثبت کامل نشده باشد.</p>${memberIds.map(aid=>{const u=(report.agent_usage||{})[aid]||{}, out=(report.outputs_by_agent||{})[aid]||{};return `<details class="department-report"><summary>${esc(aid)} · ${number((u.tokens_in||0)+(u.tokens_out||0))} توکن · ${number(out.count)} پیام</summary><p class="hint">ورودی ${number(u.tokens_in)} · خروجی ${number(u.tokens_out)} · ${number(u.calls)} فراخوانی · ${esc(costSummary(u))}${out.truncated?' · فقط ۲۰ پیام اخیر نمایش داده شده است':''}</p>${(out.messages||[]).map(m=>`<div class="report-text" dir="auto">${esc(m.text||'')}</div>`).join('')||'<p class="hint">پیامی ثبت نشده است.</p>'}<p class="hint">شناسهٔ خروجی‌ها: ${esc((out.artifact_ids||[]).join('، ')||'هیچ')}</p><button type="button" class="link-btn" data-agent-desk="${esc(aid)}">فضای عضو ←</button></details>`;}).join('')||'<p class="hint">هنوز عضوی مشارکت نکرده است.</p>'}</div>`;
@@ -262,9 +321,13 @@ async function showReport(id){
   const main=(report.artifacts||[]).find(a=>a.key==='main_deliverable');
   const department=p.metadata?.departmental;
   const departmentBlock=department?`<div class="report-block"><h3>واحدها، خروجی‌ها و بازبینی مدیران</h3><p class="hint">تحویل هر واحد تنها پس از بازبینی کیفیت، مدیر واحد و مدیران انجام می‌شود. نظر مدل، بررسی مستقل یا اثبات تحقق هدف نیست.</p>${(department.stages||[]).map(s=>{const art=(report.artifacts||[]).find(a=>a.artifact_id===(s.approved_artifact_id||s.artifact_id));return `<details class="department-report"><summary>${esc(s.name)} · ${esc(statusLabel(s.status))} · مدیر ${esc(s.manager)}</summary><p class="hint">تعیین مدیر: ${esc(s.manager_assignment)} · گزارش مدیر به ${esc(s.manager_reports_to)} · کنترل کیفیت ${esc((s.quality_reviewers||[s.quality_reviewer]).join('، '))} · بازبینی هیئت: ${s.board_review_assignment==='peer_fallback'?'همکار جایگزین':s.board_review_assignment==='manager'?'مدیر مستقل':'در انتظار'} · ${number(s.attempts)} تلاش · نویسنده ${esc(s.producer)}</p>${(s.reviews||[]).map(r=>`<p class="hint" dir="auto">${esc(r.lane)} · ${esc(r.reviewer)} · ${esc(r.verdict)}${r.simulated?' · آزمایشی':''}<br>${esc((r.required_changes||[]).join('؛ ')||(r.findings||[]).join('؛ '))}</p>`).join('')}<div class="report-text" dir="auto">${esc(art?.content||'هنوز خروجی ثبت نشده است.')}</div></details>`;}).join('')}</div>`:'';
-  const intake=p.metadata?.ceo_intake;const intakeBlock=intake?`<div class="report-block"><h3>سند مؤسس</h3><p class="hint">${number(intake.characters)} نویسه${intake.pages!==null&&intake.pages!==undefined?` · ${number(intake.pages)} صفحه · ${number((intake.pages_without_text||[]).length)} صفحه بدون متن`:''}. ${intake.initial_context_excerpt?'در متن اولیه فقط گزیده‌ای به مدل داده شده؛ نمایه‌سازی به معنی خواندن کامل توسط مدل نیست.':''}</p><form id="project-study-form" class="form-stack"><label>مطالعهٔ مرحله‌ای سند توسط<select name="agent_id">${[...new Set(['ceo',...(p.team||[])])].map(id=>`<option value="${esc(id)}">${esc(state.agents.find(a=>a.agent_id===id)?.name||id)} · ${esc(id)}</option>`).join('')}</select></label><button type="submit" class="secondary-btn">بررسی پوشش سند</button></form></div>`:'';
-  openDialog(`گزارش پروژه · ${p.name||p.goal.slice(0,30)}`,`<div class="report-block"><h3>وضعیت پروژه ${statusPill(p.status)}</h3><p class="hint">${esc(p.stop_reason||'در حال اجرا')} · ${number(report.usage?.tokens_in+report.usage?.tokens_out)} توکن<br>${esc(costSummary(report.usage))}</p></div>${intakeBlock}${staffingBlock}${readinessBlock}${workflowBlock}${departmentBlock}${membersBlock}${networkBlock}${managementBlock}${reflectionBlock}<div class="report-block"><h3>برنامه و وظایف</h3>${(report.tasks||[]).map(t=>`<div class="report-line"><b>${esc(t.title)}</b> · ${esc(t.assignee)} <span style="float:left">${statusPill(t.status)}</span></div>`).join('')||'<p class="hint">هنوز وظیفه‌ای ثبت نشده است.</p>'}</div><div class="report-block"><h3>معیارهای موفقیت و ارزیابی</h3>${evals.map(renderEvaluation).join('')||'<p class="hint">هنوز ارزیابی ثبت نشده است.</p>'}</div><div class="report-block"><h3>خروجی اصلی</h3><div class="report-text" dir="auto">${esc(main?.content||'هنوز خروجی ثبت نشده است.')}</div></div><div class="report-block"><h3>جمع‌بندی مدیرعامل</h3><div class="report-text" dir="auto">${esc(p.summary||'هنوز جمع‌بندی ثبت نشده است.')}</div></div>`);
-  if(intake?.document_id)$('#project-study-form').addEventListener('submit',async e=>{e.preventDefault();try{await createDocumentStudy(intake.document_id,e.currentTarget.elements.namedItem('agent_id').value,id);}catch(err){handleError(err);}});
+  const intake=p.metadata?.ceo_intake, extracted=(report.artifacts||[]).find(a=>a.key==='founder_document')?.content;
+  const planning=(report.usage?.records||[]).filter(u=>u.agent_id==='ceo'&&['plan','workspace_plan'].includes(u.kind));
+  const planNote=planning.some(u=>u.status==='completed')?'برای برنامه‌ریزی مدیرعامل پاسخ ثبت شده است؛ این به معنی درستی یا فهم کامل سند نیست.':planning.length?'تلاش برنامه‌ریزی ثبت شده، ولی پاسخ موفق ثبت نشده است؛ هزینه یا وضعیت درخواست ممکن است نامشخص باشد.':report.usage?.records_truncated?'سوابق مصرف کوتاه شده‌اند؛ از این فهرست نمی‌توان شروع برنامه‌ریزی را مشخص کرد.':'در سوابق مصرف موجود، فراخوانی برنامه‌ریزی مدیرعامل ثبت نشده است؛ ثبت مصرف ممکن است ناقص باشد.';
+  const preview=typeof extracted==='string'?extracted.slice(0,1200):'';
+  const intakeBlock=intake?`<div class="report-block intake-report"><h3>سند مؤسس · استخراج و پردازش</h3><p class="hint">${number(intake.characters)} نویسهٔ استخراج‌شده. ${esc(pdfCoverage(intake))} ${Number.isInteger(intake.pages)?'PDF فقط از لایهٔ متن خوانده می‌شود؛ OCR داخلی ندارد. متن موجود نیز ممکن است ناقص، به‌هم‌ریخته یا فاقد تصویر و جدول باشد.':''}</p><p class="hint">${intake.initial_context_excerpt?'اگر برنامه‌ریزی آغاز شود، فقط گزیدهٔ ابتدا و انتها در هدف اولیه است.':'اگر برنامه‌ریزی آغاز شود، متن استخراج‌شده در هدف اولیه است.'} نمایه‌سازی به معنی خواندن یا فهم سند توسط مدل نیست. ${esc(planNote)}</p>${preview?`<details class="department-report"><summary>پیش‌نمایش متن استخراج‌شده · حداکثر ۱۲۰۰ نویسه</summary><p class="hint">با PDF اصلی مقایسه کنید؛ این فقط ابتدای متن است.</p><div class="report-text" dir="auto">${esc(preview)}</div></details>`:'<p class="hint">پیش‌نمایش متن در این گزارش موجود نیست.</p>'}${p.status==='cancelled'?'<p class="hint">پروژه لغو شده و مطالعهٔ سند آن دیگر قابل شروع نیست.</p>':`<form id="project-study-form" class="form-stack"><label>مطالعهٔ مرحله‌ای سند توسط<select name="agent_id">${[...new Set(['ceo',...(p.team||[])])].map(id=>`<option value="${esc(id)}">${esc(state.agents.find(a=>a.agent_id===id)?.name||id)} · ${esc(id)}</option>`).join('')}</select></label><button type="submit" class="secondary-btn">بررسی پوشش سند</button></form>`}</div>`:'';
+  openDialog(`گزارش پروژه · ${p.name||p.goal.slice(0,30)}`,`<div class="report-block"><h3>وضعیت پروژه ${statusPill(p.status)}</h3><p class="hint">${esc(p.stop_reason||'در حال اجرا')} · ${number(report.usage?.tokens_in+report.usage?.tokens_out)} توکن<br>${esc(costSummary(report.usage))}</p>${cancelProjectButton(p)}</div>${intakeBlock}${staffingBlock}${readinessBlock}${workflowBlock}${departmentBlock}${membersBlock}${networkBlock}${managementBlock}${reflectionBlock}<div class="report-block"><h3>برنامه و وظایف</h3>${(report.tasks||[]).map(t=>`<div class="report-line"><b>${esc(t.title)}</b> · ${esc(t.assignee)} <span style="float:left">${statusPill(t.status)}</span></div>`).join('')||'<p class="hint">هنوز وظیفه‌ای ثبت نشده است.</p>'}</div><div class="report-block"><h3>معیارهای موفقیت و ارزیابی</h3>${evals.map(renderEvaluation).join('')||'<p class="hint">هنوز ارزیابی ثبت نشده است.</p>'}</div><div class="report-block"><h3>خروجی اصلی</h3><div class="report-text" dir="auto">${esc(main?.content||'هنوز خروجی ثبت نشده است.')}</div></div><div class="report-block"><h3>جمع‌بندی مدیرعامل</h3><div class="report-text" dir="auto">${esc(p.summary||'هنوز جمع‌بندی ثبت نشده است.')}</div></div>`);
+  if(intake?.document_id&&$('#project-study-form'))$('#project-study-form').addEventListener('submit',async e=>{e.preventDefault();try{await createDocumentStudy(intake.document_id,e.currentTarget.elements.namedItem('agent_id').value,id);}catch(err){handleError(err);}});
 }
 
 /* Agent management */
@@ -283,10 +346,30 @@ function showCreateAgent(){openDialog('افزودن عضو به شرکت',`<form
   $('#create-agent-form').addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget,b=$('button[type=submit]',f);b.disabled=true;try{const body=Object.fromEntries(new FormData(f)); if(!body.agent_id)delete body.agent_id;if(!body.instruction)delete body.instruction;await api('/api/agents',{method:'POST',body:json(body)});closeDialog();toast('عضو جدید به تیم اضافه شد');await loadAgents();}catch(err){handleError(err);}finally{b.disabled=false;}});
 }
 const readinessLabels={not_assessed:'هنوز ارزیابی نشده',passed:'حد آستانه را گذرانده',failed:'آستانه را نگذرانده',error:'خطای آزمون',interrupted:'آزمون ناتمام',deferred:'بودجه برای آزمون کافی نبود',running:'در حال آزمون',stale:'نیازمند آزمون مجدد پس از تغییر',inactive:'عضو غیرفعال'};
-function renderReadiness(id,state,history){
-  state=state||{status:'not_assessed'};history=history||[];
-  const records=history.slice(0,10).map((r,index)=>`<details class="department-report" ${index===0?'open':''}><summary>${esc(readinessLabels[r.status]||r.status)} · ${r.score===null||r.score===undefined?'امتیاز ثبت نشده':number(r.score)+' از ۱۰'} · آستانهٔ کل و سؤال اول ${number(r.threshold)} · حداقل هر سؤال ${number(r.minimum_question_score)}${r.simulated?' · آزمایشی':''}</summary><p class="hint" dir="auto">${esc(r.role||'')} · ${esc(r.provider||'')} / ${esc(r.model||'')} · داور ${esc(r.review_provider||'')} / ${esc(r.review_model||'')}<br>${esc(r.reason||'')}</p>${(r.questions||[]).map(q=>`<div class="report-line"><b dir="auto">${esc(q.id)} · ${esc(q.question)}</b><div class="report-text" dir="auto">${esc(q.answer||'پاسخی ثبت نشده')}</div><p class="hint" dir="auto">منابع پاسخ: ${esc((q.source_ids||[]).join('، ')||'هیچ')} · امتیاز: ${q.score===undefined?'ثبت نشده':number(q.score)+' از ۱۰'}<br>${esc(q.reason||'')} ${q.evidence_quote?' · نقل‌قول: '+esc(q.evidence_quote):''}</p></div>`).join('')}<p class="hint">منابعی که به آزمون داده شد:</p>${(r.sources||[]).map(s=>`<p class="hint" dir="auto">${esc(s.id)} · ${esc(s.title)} · ${esc(s.scope)} · ${esc(s.chunk_id)}${s.page?` · صفحه ${number(s.page)}`:''}<br>${esc(s.snippet||'')}</p>`).join('')||'<p class="hint">منبع قابل بازیابی یافت نشد؛ نداشتن منبع اثبات تخصص نیست.</p>'}</details>`).join('');
-  return `<div class="dialog-section readiness-section"><h3>آزمون آمادگی تخصصی</h3><p class="hint">${esc(readinessLabels[state.status]||state.status)}. پیش از کار، آزمون متناسب با نقش خودکار اجرا می‌شود. پاسخ و داوری با مدل انجام می‌شود؛ داور مستقل نیست و قبولی تضمین تخصص یا صحت نیست. تغییر نقش، مدل، دستورالعمل، روش کار یا منبع آزمون می‌تواند آن را منقضی کند.</p>${records||'<p class="hint">هنوز آزمونی ثبت نشده است؛ هنگام اولین کار به‌صورت خودکار انجام می‌شود.</p>'}<button type="button" class="secondary-btn" data-readiness-retry="${esc(id)}">اجرای آزمون مجدد</button><p class="hint">آزمون مجدد حداکثر دو فراخوانی مدل و احتمالاً هزینه دارد؛ آزمون ناموفق یا ناتمام اجازهٔ کار نمی‌دهد.</p></div>`;
+function arenaFundingHint(code){
+  const details={paid_credits_required:'اعتبار Router به‌تنهایی برای مدل مستقیم کافی نیست.',out_of_credits:'ارائه‌دهنده اعتبار واجد شرایطی برای این درخواست گزارش نکرده است.',insufficient_credits_for_request:'اعتبار آزاد ممکن است برای این درخواست کافی نباشد یا در درخواست دیگری رزرو شده باشد.',insufficient_credits:'ارائه‌دهنده اعتبار واجد شرایطی برای این درخواست گزارش نکرده است.'};
+  const detail=Object.prototype.hasOwnProperty.call(details,code)?details[code]:'';
+  return `HTTP 402 برای تنظیم Arena: ${detail||'رد مالی درخواست؛ کد دقیق در پاسخ قابل تشخیص نبود.'} دریافت فهرست مدل جدا از اجرای مدل است. در صورتحساب و مصرف Workspace، اعتبار مجاز مدل انتخابی را بررسی کنید؛ مدل‌های مستقیم به اعتبار پرداختی یا تبلیغاتی all-models نیاز دارند. تا رفع مشکل تکرار نکنید.${detail?' کد: '+code:''}`;
+}
+function readinessDiagnostic(r){
+  const stages={starting:'آغاز آزمون',resource_wait:'انتظار ظرفیت منابع',source_retrieval:'بازیابی منابع آزمون',answer_model:'پاسخ مدل به سناریوها',review_model:'داوری پاسخ‌های آزمون'};
+  const parts=[];
+  if(stages[r.stage])parts.push('مرحله: '+stages[r.stage]+'.');
+  if(Number.isFinite(r.stage_timeout_seconds)&&r.failure_kind==='timeout')parts.push(`مهلت این مرحله ${number(Math.ceil(r.stage_timeout_seconds))} ثانیه بود (${r.deadline_kind==='budget'?'محدود به زمان باقی‌ماندهٔ کل':'محدود به مهلت مدل'}).`);
+  const timeout=r.failure_kind==='timeout'||/timed out|ReadTimeout|ConnectTimeout/i.test(r.reason||'');
+  if(timeout){
+    if(r.stage==='source_retrieval')parts.push('تماس مدلِ آزمون هنوز آغاز نشده بود؛ فعالیت embedding ممکن است ادامه یابد.');
+    else if(['answer_model','review_model'].includes(r.stage))parts.push('این مرحله شامل انتظار ظرفیت هم هست؛ ممکن است درخواست به مدل رسیده و هزینه داشته باشد.');
+    else parts.push('در گزارش قدیمی مرحله مشخص نشده است؛ این پیام به‌تنهایی خرابی اتصال یا PDF را ثابت نمی‌کند.');
+    parts.push('پیش از آزمون مجدد، تنظیمات و اتصال مدل و بودجهٔ زمان را بررسی کنید. تکرار خودکار انجام نمی‌شود.');
+  }
+  if(r.provider==='arena'&&/HTTP 402/.test(r.reason||''))parts.push(arenaFundingHint(r.provider_error_code));
+  return parts.length?`<p class="hint readiness-diagnostic">${esc(parts.join(' '))}</p>`:'';
+}
+function renderReadiness(id,readinessState,history){
+  readinessState=readinessState||{status:'not_assessed'};history=history||[];
+  const records=history.slice(0,10).map((r,index)=>`<details class="department-report" ${index===0?'open':''}><summary>${esc(readinessLabels[r.status]||r.status)} · ${r.score===null||r.score===undefined?'امتیاز ثبت نشده':number(r.score)+' از ۱۰'} · آستانهٔ کل و سؤال اول ${number(r.threshold)} · حداقل هر سؤال ${number(r.minimum_question_score)}${r.simulated?' · آزمایشی':''}</summary><p class="hint" dir="auto">${esc(r.role||'')} · ${esc(r.provider||'')} / ${esc(r.model||'')} · داور ${esc(r.review_provider||'')} / ${esc(r.review_model||'')}<br>${esc(r.reason||'')}</p>${readinessDiagnostic(r)}${(r.questions||[]).map(q=>`<div class="report-line"><b dir="auto">${esc(q.id)} · ${esc(q.question)}</b><div class="report-text" dir="auto">${esc(q.answer||'پاسخی ثبت نشده')}</div><p class="hint" dir="auto">منابع پاسخ: ${esc((q.source_ids||[]).join('، ')||'هیچ')} · امتیاز: ${q.score===undefined?'ثبت نشده':number(q.score)+' از ۱۰'}<br>${esc(q.reason||'')} ${q.evidence_quote?' · نقل‌قول: '+esc(q.evidence_quote):''}</p></div>`).join('')}<p class="hint">منابعی که به آزمون داده شد:</p>${(r.sources||[]).map(s=>`<p class="hint" dir="auto">${esc(s.id)} · ${esc(s.title)} · ${esc(s.scope)} · ${esc(s.chunk_id)}${s.page?` · صفحه ${number(s.page)}`:''}<br>${esc(s.snippet||'')}</p>`).join('')||'<p class="hint">منبع قابل بازیابی یافت نشد؛ نداشتن منبع اثبات تخصص نیست.</p>'}</details>`).join('');
+  return `<div class="dialog-section readiness-section"><h3>آزمون آمادگی تخصصی</h3><p class="hint">${esc(readinessLabels[readinessState.status]||readinessState.status)}. پیش از کار، آزمون متناسب با نقش خودکار اجرا می‌شود. پاسخ و داوری با مدل انجام می‌شود؛ داور مستقل نیست و قبولی تضمین تخصص یا صحت نیست. تغییر نقش، مدل، دستورالعمل، روش کار یا منبع آزمون می‌تواند آن را منقضی کند.</p>${records||'<p class="hint">هنوز آزمونی ثبت نشده است؛ هنگام اولین کار به‌صورت خودکار انجام می‌شود.</p>'}<label class="retry-timeout">مهلت هر فراخوانی فقط برای آزمون مجدد<select data-readiness-timeout><option value="">پیش‌فرض سرور</option><option value="90">۹۰ ثانیه</option><option value="180">۱۸۰ ثانیه</option><option value="300">۳۰۰ ثانیه</option></select></label><button type="button" class="secondary-btn" data-readiness-retry="${esc(id)}">اجرای آزمون مجدد</button><p class="hint">فقط با تأیید شما: حداکثر دو فراخوانی مدل و احتمال هزینه. زمان کل از سقف سرور (${state.config?.budgets?.max_seconds!=null?number(state.config.budgets.max_seconds)+' ثانیه':'مقدار تنظیم‌شده'}) بالاتر نمی‌رود؛ برای پروژه‌های جدید بودجهٔ خود پروژه هم محدودیت جداگانه دارد. آزمون ناموفق یا ناتمام اجازهٔ کار نمی‌دهد.</p></div>`;
 }
 const practiceTitles={separate_evidence:'تفکیک شواهد و فرض‌ها',verify_calculations:'بررسی محاسبات',address_feedback:'پاسخ دقیق به بازخورد',state_acceptance:'معیارهای پذیرش',record_uncertainty:'ثبت ابهام',name_owner:'تعیین مسئول اقدام',check_revision:'مقایسهٔ اصلاحات',flag_risks:'اعلام ریسک'};
 function practiceChangeText(c){return `${c.action==='remove'?'حذف':'افزودن'}: ${practiceTitles[c.strategy_id]||c.strategy_id} · شاهد ${c.evidence_message_id}${c.rationale?' · دلیل: '+c.rationale:''}`;}
@@ -545,17 +628,21 @@ async function showAgentDesk(id){
     <section class="dialog-section"><h3>گفتگوی خصوصی با ${esc(a.name)}</h3><div class="private-chat" id="private-chat">${messages.map(m=>`<div class="private-message ${m.sender_kind==='human'?'human':'agent'}"><b>${m.sender_kind==='human'?'شما':esc(a.name)}</b><p dir="auto">${esc(m.text)}</p>${(m.metadata?.citations||[]).map(c=>`<small>${esc(c.title)}${c.page?` · صفحه ${number(c.page)}`:''} · ${esc(c.chunk_id)}</small>`).join('')}</div>`).join('')||'<p class="hint">هنوز گفتگویی ثبت نشده است.</p>'}</div>
     <form id="agent-consult-form" class="form-stack"><label>پرسش شما<textarea name="question" rows="2" required placeholder="از این عضو بپرسید..."></textarea></label><button class="primary-btn" type="submit">ارسال پیام خصوصی</button></form></section>
     <section class="dialog-section"><h3>دانش اختصاصی · ${number(docs.length)} سند</h3><p class="hint">تعداد ثابت تعیین نشده؛ اندازهٔ هر فایل، دیسک و زمان پردازش محدودند. اسناد مشترک نیز طبق سطح دسترسی در دسترس‌اند.</p>
-    <form id="agent-files-form" class="form-stack"><label>افزودن چند فایل<input name="files" type="file" multiple required></label><button class="secondary-btn" type="submit">نمایه‌سازی فایل‌ها برای این عضو</button><p class="hint" id="agent-file-progress"></p></form>
+    <form id="agent-files-form" class="form-stack"><label>افزودن چند فایل<input name="files" type="file" multiple required></label><button class="secondary-btn" type="submit">نمایه‌سازی فایل‌ها برای این عضو</button><div class="hint upload-results" id="agent-file-progress" role="status" aria-live="polite"></div></form>
     <form id="agent-text-form" class="form-stack"><label>عنوان متن<input name="title" required></label><label>متن<textarea name="text" rows="3" required></textarea></label><button class="secondary-btn" type="submit">افزودن متن</button></form>
     <form id="agent-search-form" class="search-field"><input name="query" placeholder="جست‌وجو در دانش این عضو" required><button class="link-btn" type="submit">جست‌وجو</button></form><div id="agent-search-result"></div>
-    <div class="private-docs">${docs.map(d=>`<div class="document-row"><b>${esc(d.title)}</b><p>${number(d.chunks)} بخش${d.pages!==null&&d.pages!==undefined?` · ${number(d.pages)} صفحه · ${number((d.pages_without_text||[]).length)} بدون متن`:''}</p><button type="button" class="link-btn" data-study-doc="${esc(d.doc_id)}" data-study-agent="${esc(id)}">مطالعهٔ مرحله‌ای توسط این عضو ←</button></div>`).join('')||'<p class="hint">هنوز سند خصوصی وجود ندارد.</p>'}</div></section>
+    <div class="private-docs">${docs.map(d=>`<div class="document-row"><b>${esc(d.title)}</b><p>${number(d.chunks)} بخش${Number.isInteger(d.pages)?' · '+esc(pdfCoverage(d))+' OCR انجام نشده؛ کیفیت متن را بررسی کنید.':''}</p><p dir="auto">${esc((d.preview||'').slice(0,160))}</p><button type="button" class="link-btn" data-study-doc="${esc(d.doc_id)}" data-study-agent="${esc(id)}">مطالعهٔ مرحله‌ای توسط این عضو ←</button></div>`).join('')||'<p class="hint">هنوز سند خصوصی وجود ندارد.</p>'}</div></section>
     <section class="dialog-section"><h3>سابقهٔ مطالعهٔ اسناد · ${number(studies.length)}</h3><p class="hint">مطالعهٔ اسناد پروژه و خصوصی این عضو، همراه با نسخه و پوشش ثبت‌شده.</p>${studies.map(s=>`<div class="document-row"><b>${esc(s.title)}</b><p>${esc(studyLabels[s.status]||s.status)} · ${number(s.cursor)} از ${number(s.total_chunks)} بخش${s.index_current===false?' · نسخهٔ قدیمی':''}</p><button type="button" class="link-btn" data-study-id="${esc(s.study_id)}">دیدن یادداشت‌ها و پوشش ←</button></div>`).join('')||'<p class="hint">هنوز مطالعه‌ای ثبت نشده است.</p>'}</section>
     ${renderReadiness(id,detail.readiness,detail.readiness_history)}
     <section class="dialog-section"><h3>گزارش و بازنگری</h3><p class="hint">${number(usage.calls)} فراخوانی · ${number((usage.tokens_in||0)+(usage.tokens_out||0))} توکن · ${esc(costSummary(usage))}</p>${renderEvolution(id,a,detail.evolution||[],detail.reflection_attempts||[])}${(detail.evaluations||[]).slice(0,5).map(renderEvaluation).join('')||'<p class="hint">ارزیابی ثبت‌شده‌ای وجود ندارد.</p>'}</section>
     <button type="button" class="secondary-btn" data-agent="${esc(id)}">تنظیمات، مدل و بازگردانی روش کار</button></div>`);
   const chat=$('#private-chat');chat.scrollTop=chat.scrollHeight;
   $('#agent-consult-form').addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget,b=$('button[type=submit]',f),question=f.elements.namedItem('question').value.trim();if(!question)return;b.disabled=true;try{await api('/api/consult',{method:'POST',body:json({agent_id:id,question})});await showAgentDesk(id);}catch(err){handleError(err);}finally{b.disabled=false;}});
-  $('#agent-files-form').addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget,b=$('button[type=submit]',f),files=[...f.elements.namedItem('files').files];b.disabled=true;let done=0,failed=0;try{for(const file of files){const form=new FormData();form.append('file',file);form.append('scope','agent:'+id);try{await api('/api/knowledge/upload',{method:'POST',body:form});done++;}catch(err){failed++;console.error(err);}$('#agent-file-progress').textContent=`${number(done+failed)} از ${number(files.length)} پردازش شد · ${number(failed)} خطا`;}toast(`${number(done)} سند ذخیره شد${failed?`؛ ${number(failed)} خطا`:''}`,!!failed);await showAgentDesk(id);}catch(err){handleError(err);}finally{b.disabled=false;}});
+  $('#agent-files-form').addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget,b=$('button[type=submit]',f),files=[...f.elements.namedItem('files').files];b.disabled=true;try{
+    const result=await uploadKnowledgeFiles(files,'agent:'+id,html=>{const el=$('#agent-file-progress');if(el)el.innerHTML=html;});
+    const failed=result.results.filter(r=>!r.ok).length;toast(`${number(files.length-failed)} سند ذخیره شد${failed?`؛ ${number(failed)} خطا`:''}`,!!failed);
+    if($('#dialog').open&&$('#agent-files-form')===f){await showAgentDesk(id);$('#agent-file-progress').innerHTML=result.html;}
+  }catch(err){handleError(err);}finally{b.disabled=false;}});
   $('#agent-text-form').addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget,b=$('button[type=submit]',f);b.disabled=true;try{await api('/api/knowledge/text',{method:'POST',body:json({title:f.elements.namedItem('title').value,text:f.elements.namedItem('text').value,scope:'agent:'+id})});toast('متن خصوصی ذخیره شد');await showAgentDesk(id);}catch(err){handleError(err);}finally{b.disabled=false;}});
   $('#agent-search-form').addEventListener('submit',async e=>{e.preventDefault();const q=e.currentTarget.elements.namedItem('query').value.trim();try{const result=await api(`/api/knowledge/search?agent_id=${encodeURIComponent(id)}&q=${encodeURIComponent(q)}&top_k=8`);$('#agent-search-result').innerHTML=(result.hits||[]).map(h=>`<div class="document-row"><b>${esc(h.title)}${h.page?` · صفحه ${number(h.page)}`:''}</b><p dir="auto">${esc(h.snippet)}</p></div>`).join('')||'<p class="hint">نتیجه‌ای پیدا نشد.</p>';}catch(err){handleError(err);}});
 }
@@ -584,12 +671,12 @@ async function loadKnowledge(){
   const [data]=await Promise.all([api('/api/knowledge'),state.agents.length?Promise.resolve():loadAgentData()]);
   const sel=$('#knowledge-scope'), current=sel.value;sel.innerHTML='<option value="shared">مشترک برای همه اعضا</option>'+state.agents.filter(a=>a.status!=='retired').map(a=>`<option value="agent:${esc(a.agent_id)}">خصوصی · ${esc(a.name)} (${esc(a.role)})</option>`).join('');if([...sel.options].some(o=>o.value===current))sel.value=current;
   $('#knowledge-stats').textContent=`${number(data.stats.documents)} سند · ${number(data.stats.chunks)} بخش · ${data.stats.embedder}`;
-  $('#knowledge-docs').innerHTML=(data.documents||[]).slice(0,200).map(d=>`<div class="document-row"><b>${esc(d.title)}</b><p>${esc(d.scope)} · ${number(d.chunks)} بخش · ${number(d.size)} نویسه${d.pages!==null&&d.pages!==undefined?` · ${number(d.pages)} صفحه · ${number((d.pages_without_text||[]).length)} بدون متن`:''}</p><p dir="auto">${esc((d.preview||'').slice(0,160))}</p></div>`).join('')||empty('book','هنوز سندی وجود ندارد','فایل یا متن به دانش شرکت اضافه کنید.');
+  $('#knowledge-docs').innerHTML=(data.documents||[]).slice(0,200).map(d=>`<div class="document-row"><b>${esc(d.title)}</b><p>${esc(d.scope)} · ${number(d.chunks)} بخش · ${number(d.size)} نویسه${Number.isInteger(d.pages)?' · '+esc(pdfCoverage(d))+' OCR انجام نشده؛ متن ممکن است ناقص یا ناخوانا باشد.':''}</p><p dir="auto">${esc((d.preview||'').slice(0,160))}</p></div>`).join('')||empty('book','هنوز سندی وجود ندارد','فایل یا متن به دانش شرکت اضافه کنید.');
   if(data.documents.length>200)$('#knowledge-docs').insertAdjacentHTML('beforeend',`<p class="hint">${number(data.documents.length)} سند ذخیره شده؛ ۲۰۰ مورد اول نمایش داده می‌شود. از جست‌وجو برای همه اسناد استفاده کنید.</p>`);
 }
-$('#knowledge-upload').addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget,files=[...f.elements.namedItem('files').files],scope=$('#knowledge-scope').value,btn=$('button[type=submit]',f);if(!files.length)return;btn.disabled=true;let done=0,failed=0;
-  try{for(const file of files){const form=new FormData();form.append('file',file);form.append('scope',scope);try{await api('/api/knowledge/upload',{method:'POST',body:form});done++;}catch(err){failed++;console.error(err);}$('#upload-progress').textContent=`${number(done+failed)} از ${number(files.length)} پردازش شد · ${number(failed)} خطا`;}
-    toast(`${number(done)} سند ذخیره شد${failed?`؛ ${number(failed)} خطا`:''}`,!!failed);f.elements.namedItem('files').value='';await loadKnowledge();}catch(err){handleError(err);}finally{btn.disabled=false;}
+$('#knowledge-upload').addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget,files=[...f.elements.namedItem('files').files],scope=$('#knowledge-scope').value,btn=$('button[type=submit]',f);if(!files.length)return;btn.disabled=true;
+  try{const result=await uploadKnowledgeFiles(files,scope,html=>$('#upload-progress').innerHTML=html),failed=result.results.filter(r=>!r.ok).length;
+    toast(`${number(files.length-failed)} سند ذخیره شد${failed?`؛ ${number(failed)} خطا`:''}`,!!failed);f.elements.namedItem('files').value='';await loadKnowledge();}catch(err){handleError(err);}finally{btn.disabled=false;}
 });
 $('#knowledge-text').addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget;try{await api('/api/knowledge/text',{method:'POST',body:json({title:f.elements.namedItem('title').value,text:f.elements.namedItem('text').value,scope:$('#knowledge-scope').value})});f.reset();toast('سند ذخیره شد');await loadKnowledge();}catch(err){handleError(err);}});
 $('#knowledge-search-form').addEventListener('submit',async e=>{e.preventDefault();const q=$('#knowledge-query').value.trim();if(!q)return;try{const data=await api(`/api/knowledge/search?q=${encodeURIComponent(q)}&top_k=8`);$('#knowledge-results').innerHTML='<p class="hint" style="margin:8px 0">نتایج جست‌وجو</p>'+((data.hits||[]).map(h=>`<div class="document-row"><b>${esc(h.title)}${h.page?` · صفحه ${number(h.page)}`:''} · ${esc(h.scope)}</b><p dir="auto">${esc(h.snippet)}</p></div>`).join('')||'<p class="hint">نتیجه‌ای یافت نشد.</p>');}catch(err){handleError(err);}});
@@ -758,7 +845,9 @@ async function loadModels(){const version=++modelLoadVersion, f=$('#model-form')
 $('#model-provider').addEventListener('change',e=>applyProviderPreset($('#model-form'),e.target.value));
 sharedModelDiscovery=setupModelDiscovery($('#model-form'),null,$('#discover-models'),$('#model-discovered'),$('#model-discovery-status'),$('#model-free-only'));
 $('#model-form').addEventListener('submit',async e=>{e.preventDefault();if(modelLoading||modelSaving)return;const f=e.currentTarget;modelSaving=true;updateModelFormBusy();try{const temperature=f.elements.namedItem('temperature').value,maxTokens=f.elements.namedItem('max_tokens').value;const body={provider:f.elements.namedItem('provider').value,model:f.elements.namedItem('model').value,base_url:f.elements.namedItem('base_url').value||null,network_route:selectedModelNetworkRoute(f),temperature:temperature===''?null:Number(temperature),max_tokens:maxTokens===''?null:Number(maxTokens),clear_api_key:f.elements.namedItem('clear_api_key').checked};if(f.elements.namedItem('api_key').value)body.api_key=f.elements.namedItem('api_key').value;await api('/api/model/shared',{method:'PUT',body:json(body)});f.elements.namedItem('api_key').value='';state.config=await api('/api/config');updateModelBadge();toast('مدل مشترک ذخیره شد');await loadModels();}catch(err){handleError(err);}finally{modelSaving=false;updateModelFormBusy();}});
-async function testModel(agentId=null,target='#model-test-result'){const el=$(target);if(el)el.innerHTML='<p class="hint">در حال بررسی اتصال...</p>';try{const data=await api('/api/model/test',{method:'POST',body:json({agent_id:agentId})});if(el)el.innerHTML=`<div class="info-banner ${data.ok?'':'warning'}">${svg(data.ok?'check':'alert')}<span>${data.ok?(data.simulated?'موتور آزمایشی پاسخ داد؛ این مدل واقعی نیست.':'اتصال مدل موفق بود.'):'اتصال ناموفق: '+esc(data.error)} ${data.ok?`<br><span dir="auto">${esc(data.response)}</span>`:''}</span></div>`;}catch(err){if(el)el.textContent=err.message;handleError(err);}}
+async function testModel(agentId=null,target='#model-test-result'){const el=$(target);if(el)el.innerHTML='<p class="hint">در حال بررسی اتصال...</p>';try{const data=await api('/api/model/test',{method:'POST',body:json({agent_id:agentId})});
+  const failure=data.provider==='arena'&&data.error==='HTTP 402'?arenaFundingHint(data.error_code):'اتصال ناموفق: '+(data.error||'خطای نامشخص');
+  if(el)el.innerHTML=`<div class="info-banner ${data.ok?'':'warning'}">${svg(data.ok?'check':'alert')}<span>${data.ok?(data.simulated?'موتور آزمایشی پاسخ داد؛ این مدل واقعی نیست.':'اتصال مدل موفق بود.'):esc(failure)} ${data.ok?`<br><span dir="auto">${esc(data.response)}</span>`:''}</span></div>`;}catch(err){if(el)el.textContent=err.message;handleError(err);}}
 $('#test-model').addEventListener('click',()=>testModel());
 async function loadNetwork(){const [status,ws]=await Promise.all([api('/api/openagents/status'),api('/api/openagents/workspace/status')]);$('#oa-status').textContent=status.reachable?'شبکه در دسترس است':'در دسترس نیست';$('#oa-status').className='status-pill '+(status.reachable?'good':'warn');$('#oa-info').innerHTML=`<div class="stack-item"><b>آدرس سمت سرور</b><p dir="ltr">${esc(status.base_url)}</p>${status.error?`<p dir="ltr">${esc(platformText(status.error))}</p>`:''}${status.reachable?`<p>${number(status.network?.agent_count||0)} ایجنت به شبکهٔ همکاری متصل است. اعضای تعریف‌شده در شرکت لزوماً فرآیندهای متصل به شبکه نیستند.</p>`:''}</div>`;$('#ws-status').textContent=!ws.enabled?'غیرفعال':ws.reachable?'در دسترس':'اتصال ناموفق';$('#ws-status').className='status-pill '+(ws.reachable?'good':'warn');$('#ws-info').innerHTML=`<div class="stack-item"><p>${ws.enabled&&ws.configured?'همگام‌سازی دوره‌ای پروژه‌ها تنظیم شده است.':'برای اتصال، تنظیمات Workspace را در سرور فعال کنید.'}</p>${ws.error?`<p dir="ltr">${esc(platformText(ws.error))}</p>`:''}${ws.mirror?.last_error?`<p dir="ltr">${esc(platformText(ws.mirror.last_error))}</p>`:''}${ws.mirror?.last_result?`<p>آخرین رشته: <span dir="ltr">${esc(ws.mirror.last_result.channel)}</span></p>`:''}<p>${ws.autonomous_workspace_agents?'عامل‌های Workspace در حالت آزمایشی آماده‌اند.':'اجرای عامل‌های Workspace غیرفعال یا تنظیم‌نشده است.'} ${number((ws.running_agent_projects||[]).length)} پروژهٔ در حال اجرا</p>${ws.agents_enabled&&ws.agents_error?`<p dir="ltr">${esc(platformText(ws.agents_error))}</p>`:''}</div>`;}
 $('#ws-sync').addEventListener('click',async()=>{if(!state.projectId){toast('ابتدا یک پروژه را در اتاق گفتگو انتخاب کنید.',true);return;}try{const r=await api(`/api/projects/${encodeURIComponent(state.projectId)}/workspace/sync`,{method:'POST'});toast(`رونوشت: ${number(r.exported)} پیام و ${number(r.files)} فایل ارسال شد.`);await loadNetwork();}catch(err){handleError(err);}});
@@ -777,7 +866,9 @@ document.addEventListener('click',async e=>{const nav=e.target.closest('[data-vi
   const report=e.target.closest('[data-report]')?.dataset.report;if(report){try{await showReport(report);}catch(err){handleError(err);}return;}
   const studyId=e.target.closest('button[data-study-id]')?.dataset.studyId;if(studyId){try{await showDocumentStudy(studyId);}catch(err){handleError(err);}return;}
   const studyDoc=e.target.closest('[data-study-doc]');if(studyDoc){try{await createDocumentStudy(studyDoc.dataset.studyDoc,studyDoc.dataset.studyAgent);}catch(err){handleError(err);}return;}
-  const retry=e.target.closest('[data-readiness-retry]');if(retry){if(!confirm('آزمون این عضو با مدل ذخیره‌شده دوباره اجرا شود؟ حداکثر دو فراخوانی و احتمال هزینه دارد؛ تغییرهای ذخیره‌نشدهٔ فرم از دست می‌روند.'))return;const id=retry.dataset.readinessRetry;retry.disabled=true;try{await api(`/api/agents/${encodeURIComponent(id)}/readiness/retry`,{method:'POST'});toast('نتیجهٔ آزمون ثبت شد');}catch(err){handleError(err);}finally{try{await showAgent(id);}catch(err){handleError(err);}}return;}
+  const retry=e.target.closest('[data-readiness-retry]');if(retry){const selected=retry.closest('.readiness-section')?.querySelector('[data-readiness-timeout]')?.value||'';
+    if(!confirm(`آزمون این عضو با مدل ذخیره‌شده دوباره اجرا شود؟ ${selected?'مهلت هر فراخوانی '+number(selected)+' ثانیه، محدود به سقف کل سرور. ':''}حداکثر دو فراخوانی و احتمال هزینه دارد؛ تغییرهای ذخیره‌نشدهٔ فرم از دست می‌روند.`))return;
+    const id=retry.dataset.readinessRetry;retry.disabled=true;try{await api(`/api/agents/${encodeURIComponent(id)}/readiness/retry`,{method:'POST',body:json(selected?{model_timeout_seconds:Number(selected)}:{})});toast('نتیجهٔ آزمون ثبت شد');}catch(err){handleError(err);}finally{try{await showAgent(id);}catch(err){handleError(err);}}return;}
   const agentDesk=e.target.closest('[data-agent-desk]')?.dataset.agentDesk;if(agentDesk){try{await showAgentDesk(agentDesk);}catch(err){handleError(err);}return;}
   const agent=e.target.closest('[data-agent]')?.dataset.agent;if(agent){try{await showAgent(agent);}catch(err){handleError(err);}return;}
   const agentTools=e.target.closest('[data-agent-tools]')?.dataset.agentTools;if(agentTools){closeDialog();state.toolAgent=agentTools;await setView('integrations');return;}
@@ -790,7 +881,18 @@ document.addEventListener('click',async e=>{const nav=e.target.closest('[data-vi
   const download=e.target.closest('[data-download-native]');if(download){try{await downloadNative(download.dataset.downloadNative,download.dataset.nativeFile);}catch(err){handleError(err);}return;}
   const testAgent=e.target.closest('[data-test-agent]')?.dataset.testAgent;if(testAgent){await testModel(testAgent,'#agent-test-result');return;}
   const rollback=e.target.closest('[data-rollback-id]');if(rollback&&confirm('آخرین تغییر روش کار این عضو بازگردانده شود؟ تغییرات ذخیره‌نشدهٔ فرم از دست می‌رود.')){try{const id=rollback.dataset.rollbackAgent;await api(`/api/agents/${encodeURIComponent(id)}/rollback/${encodeURIComponent(rollback.dataset.rollbackId)}`,{method:'POST'});toast('آخرین تغییر بازگردانده شد');await showAgent(id);}catch(err){handleError(err);}return;}
-  const cancel=e.target.closest('[data-cancel]')?.dataset.cancel;if(cancel&&confirm('این پروژه متوقف شود؟')){try{await api(`/api/projects/${encodeURIComponent(cancel)}/cancel`,{method:'POST'});toast('پروژه متوقف شد');await loadProjects();}catch(err){handleError(err);}return;}
+  const cancelButton=e.target.closest('[data-cancel]');if(cancelButton){
+    const id=cancelButton.dataset.cancel;if(!id||cancelButton.disabled)return;
+    if(!confirm('این پروژه برای همیشه لغو شود؟ قابل ادامه یا راه‌اندازی مجدد نیست و تأییدهای معلق لغو می‌شوند. درخواست ارسال‌شده به ارائه‌دهنده ممکن است همچنان اجرا شود و هزینه داشته باشد. مطالعهٔ سند را در پنجرهٔ همان مطالعه جداگانه متوقف کنید؛ پاسخ‌ها و کارهای مستقل ممکن است فوراً متوقف نشوند.'))return;
+    const fromDialog=!!cancelButton.closest('#dialog');cancelButton.disabled=true;
+    let cancelled=false,stale=false;
+    try{await api(`/api/projects/${encodeURIComponent(id)}/cancel?active_only=true`,{method:'POST'});cancelled=true;
+      toast('پروژه برای همیشه لغو شد؛ هزینهٔ درخواست‌های در حال انجام ممکن است نامشخص باشد.');
+    }catch(err){stale=err.status===409;if(stale)toast('وضعیت پروژه تغییر کرده است؛ گزارش تازه را بررسی کنید.',true);else if(!Number.isInteger(err.status)||err.status>=500)toast('نتیجهٔ درخواست لغو نامشخص است؛ وضعیت پروژه را دوباره بررسی کنید.',true);else handleError(err);}
+    try{await loadView();if(fromDialog&&$('#dialog').open&&cancelButton.isConnected&&(cancelled||stale))await showReport(id);}
+    catch(err){if(cancelled)toast('پروژه لغو شد؛ تازه‌سازی نمایش ناموفق بود، دوباره گزارش را باز کنید.',true);else if(stale)toast('وضعیت تغییر کرده و تازه‌سازی ناموفق بود؛ گزارش را دوباره باز کنید.',true);else handleError(err);}
+    finally{cancelButton.disabled=false;}return;
+  }
   const approval=e.target.closest('[data-approval]');if(approval){try{await api(`/api/approvals/${encodeURIComponent(approval.dataset.approval)}/decision`,{method:'POST',body:json({approve:approval.dataset.approve==='true'})});toast('تصمیم شما ثبت شد');await loadQuality();}catch(err){handleError(err);}return;}
   const testApp=e.target.closest('[data-test-app]')?.dataset.testApp;if(testApp){const el=document.getElementById('app-result-'+testApp);el.textContent='در حال بررسی...';try{const r=await api(`/api/integrations/${encodeURIComponent(testApp)}/test`,{method:'POST'});el.innerHTML=`<p class="hint" dir="auto">${r.ok?'اتصال موفق: '+esc(r.text.slice(0,300)):'اتصال ناموفق: '+esc(r.error)}</p>`;}catch(err){handleError(err);}return;}
   const deleteApp=e.target.closest('[data-delete-app]')?.dataset.deleteApp;if(deleteApp&&confirm('این اتصال حذف شود؟')){try{await api(`/api/integrations/${encodeURIComponent(deleteApp)}`,{method:'DELETE'});toast('اتصال حذف شد');await loadIntegrations();}catch(err){handleError(err);}}
@@ -804,7 +906,7 @@ $('#login-btn').addEventListener('click',showLogin);
 function showLogin(){openDialog('ورود مدیر شرکت',`<form id="login-form" class="dialog-form"><p class="hint">توکن مدیر را که هنگام راه‌اندازی برنامه تنظیم کرده‌اید وارد کنید. آن را در گفتگو ارسال نکنید.</p><label>توکن مدیر<input name="token" type="password" autocomplete="current-password" required></label><button class="primary-btn" type="submit">ورود</button></form>`);
   $('#login-form').addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget;try{const result=await api('/api/auth/session',{method:'POST',headers:{'X-Founder-Token':f.elements.namedItem('token').value},body:json({hours:12})});state.token=result.token;sessionStorage.setItem('company_session',result.token);f.elements.namedItem('token').value='';closeDialog();toast('ورود انجام شد');await loadAgentData();await loadView();connectStream();}catch(err){handleError(err);}});
 }
-function onEvent(e){if(!e.type)return;if(e.type==='ceo.roles_defined')loadAgentData().catch(()=>{});clearTimeout(state.refreshTimer);state.refreshTimer=setTimeout(()=>{if(state.view==='dashboard')loadDashboard().catch(()=>{});else if(state.view==='workspace'&&state.projectId&&e.project_id===state.projectId)loadRooms().catch(()=>{});},500);}
+function onEvent(e){if(!e.type)return;if(e.type==='ceo.roles_defined')loadAgentData().catch(()=>{});clearTimeout(state.refreshTimer);state.refreshTimer=setTimeout(()=>{if(state.view==='dashboard')loadDashboard().catch(()=>{});else if(state.view==='projects'&&e.project_id)loadProjects().catch(()=>{});else if(state.view==='workspace'&&state.projectId&&e.project_id===state.projectId)loadRooms().catch(()=>{});},500);}
 async function connectStream(){
   if(state.source)state.source.abort();const controller=new AbortController();state.source=controller;
   try{const headers={};if(state.token)headers['X-Founder-Token']=state.token;const response=await fetch('/api/stream',{headers,signal:controller.signal});if(!response.ok)throw new Error('stream');

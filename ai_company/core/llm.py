@@ -85,6 +85,21 @@ def safe_model_error(error: str) -> str:
     return "provider error"
 
 
+# Only these documented Arena codes are safe to expose from an untrusted
+# provider body. Never echo arbitrary error messages, links, or trace IDs.
+_ARENA_FUNDING_CODES = {"paid_credits_required", "out_of_credits",
+                        "insufficient_credits_for_request", "insufficient_credits"}
+
+
+def safe_model_error_code(result: LLMResponse) -> str:
+    if (result.provider.lower() != "arena" or safe_model_error(result.error) != "HTTP 402"
+            or not isinstance(result.raw, dict)):
+        return ""
+    detail = result.raw.get("error")
+    code = detail.get("code") if isinstance(detail, dict) else None
+    return code if isinstance(code, str) and code in _ARENA_FUNDING_CODES else ""
+
+
 def extract_json(text: str) -> str:
     """Pull the first balanced JSON object out of a model response."""
     if not text:
@@ -976,10 +991,16 @@ class OpenAICompatibleLLM:
             async with httpx.AsyncClient(timeout=self.timeout, event_hooks=async_hooks("model", self.db),
                                          **model_http_options(self.network_route)) as client:
                 resp = await client.post(f"{self.base_url}/chat/completions", headers=headers, json=body)
-                raw = resp.json() if resp.content else {}
                 if resp.status_code >= 400:
-                    error = f"HTTP {resp.status_code}: {str(raw)[:400]}"
+                    # Preserve the HTTP category even when a gateway returns
+                    # HTML or a malformed body. The body is never shown to users.
+                    try:
+                        raw = resp.json() if resp.content else {}
+                    except ValueError:
+                        raw = {}
+                    error = f"HTTP {resp.status_code}"
                 else:
+                    raw = resp.json() if resp.content else {}
                     choices = raw.get("choices") or []
                     if choices:
                         text = (choices[0].get("message") or {}).get("content") or ""
@@ -1035,10 +1056,14 @@ class AnthropicLLM:
             async with httpx.AsyncClient(timeout=self.timeout, event_hooks=async_hooks("model", self.db),
                                          **model_http_options(self.network_route)) as client:
                 resp = await client.post(f"{self.base_url}/messages", headers=headers, json=body)
-                raw = resp.json() if resp.content else {}
                 if resp.status_code >= 400:
-                    error = f"HTTP {resp.status_code}: {str(raw)[:400]}"
+                    try:
+                        raw = resp.json() if resp.content else {}
+                    except ValueError:
+                        raw = {}
+                    error = f"HTTP {resp.status_code}"
                 else:
+                    raw = resp.json() if resp.content else {}
                     blocks = raw.get("content") or []
                     text = "".join(b.get("text", "") for b in blocks if isinstance(b, dict))
         except Exception as exc:
@@ -1053,7 +1078,7 @@ class AnthropicLLM:
                            tokens_in=int(usage["input_tokens"]) if usage.get("input_tokens") is not None else estimate_tokens(str(messages)),
                            tokens_out=int(usage["output_tokens"]) if usage.get("output_tokens") is not None else estimate_tokens(text),
                            estimated=usage.get("input_tokens") is None or usage.get("output_tokens") is None,
-                           latency_ms=int((time.time() - started) * 1000), raw=raw, error=error)
+                           latency_ms=int((time.time() - started) * 1000), raw=raw if isinstance(raw, dict) else {}, error=error)
 
 
 def model_credential_audience(provider: str, base_url: Optional[str]) -> str:
