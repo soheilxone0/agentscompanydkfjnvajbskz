@@ -391,7 +391,7 @@ def run(executable: Path | None) -> None:
                 if os.environ.get("RAVINQA_BROWSER_SMOKE") == "1":
                     browser_env = dict(os.environ, COMPANY_UI_URL=base, COMPANY_FOUNDER_TOKEN=token)
                     for script in ("browser_model_settings.cjs", "browser_document_workflow.cjs", "browser_readiness_usage.cjs",
-                                   "browser_departmental.cjs", "browser_recovery_layout.cjs"):
+                                   "browser_departmental.cjs", "browser_recovery_layout.cjs", "browser_live_document.cjs"):
                         checkpoint(f"starting {script}")
                         browser = subprocess.run(["node", str(ROOT / "tests" / script)],
                                                  cwd=ROOT, env=browser_env, capture_output=True, text=True, timeout=180)

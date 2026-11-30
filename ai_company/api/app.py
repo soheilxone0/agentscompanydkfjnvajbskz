@@ -305,6 +305,14 @@ def create_app() -> FastAPI:
     async def dashboard() -> Dict[str, Any]:
         return service.dashboard()
 
+    @app.get("/api/activity", tags=["projects", "agents"])
+    async def current_activity(project_id: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+        """Observed model calls and persisted project/document status."""
+        try:
+            return service.activity_snapshot(project_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Project not found") from exc
+
     @app.get("/api/company", tags=["dashboard"])
     async def get_company() -> Dict[str, Any]:
         return service.directory.org_summary()

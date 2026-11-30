@@ -87,6 +87,8 @@ class CompanyService:
         # Every model adapter built with this DB uses the same cooperative gate.
         self.db.resource_controller = self.resources
         self.auth = FounderAuth(self.settings)
+        from ..core.activity import get_activity_tracker
+        self.activity_tracker = get_activity_tracker()
         self.guard = AgentGuard(self.settings)
         self.evolution = self.engine.evolution
         # Project intake and the explicit study UI share the same durable
@@ -340,6 +342,54 @@ class CompanyService:
 
     def running_projects(self) -> List[str]:
         return [pid for pid, task in self._runs.items() if not task.done()]
+
+    def activity_snapshot(self, project_id: Optional[str] = None) -> Dict[str, Any]:
+        """Current local calls plus durable progress; never infer a busy agent."""
+        ids = [project_id] if project_id else self.running_projects()
+        if not project_id:
+            # Keep a bounded stream of the latest persisted statuses visible,
+            # including completed/cancelled work after its task disappears.
+            # This is status history, not a claim that terminal work is active.
+            recent = self.db.query(
+                "SELECT project_id FROM projects ORDER BY updated_at DESC LIMIT 20")
+            ids.extend(row["project_id"] for row in recent if row["project_id"] not in ids)
+        projects = []
+        for pid in ids:
+            try:
+                project = self.get_project(pid)
+            except KeyError:
+                # An unscoped dashboard snapshot can race project removal; an
+                # explicitly requested unknown project is still a 404.
+                if project_id:
+                    raise
+                continue
+            processing = project.metadata.get("ceo_document_processing") or {}
+            intake = project.metadata.get("ceo_intake") or {}
+            study = None
+            if intake.get("document_id"):
+                rows = self.db.query(
+                    "SELECT s.study_id FROM document_studies s LEFT JOIN knowledge_docs d ON d.doc_id=s.doc_id "
+                    "WHERE s.doc_id=? AND s.project_id=? AND s.agent_id=? "
+                    "ORDER BY (s.index_generation=d.index_generation) DESC,s.rowid DESC LIMIT 1",
+                    (intake["document_id"], pid, self.directory.get_ceo().agent_id))
+                if rows:
+                    saved = self.document_study.get(rows[0]["study_id"], include_batches=False)
+                    study = {key: saved.get(key) for key in ("status", "cursor", "total_chunks", "batches",
+                              "index_current", "retry_state", "retry_reason", "automatic_retries", "last_error")}
+                else:
+                    doc = self.db.get_knowledge_doc(intake["document_id"]) or {}
+                    study = {"status": "not_started", "cursor": 0, "total_chunks": doc.get("chunks", 0),
+                             "batches": 0}
+            projects.append({"project_id": pid, "name": project.name, "status": project.status.value,
+                             "running": self.is_running(pid), "phase": processing.get("phase"),
+                             "stop_reason": project.stop_reason, "study": study,
+                             "synthesis": {"level": processing.get("synthesis_level"),
+                                           "group": processing.get("synthesis_group"),
+                                           "groups": processing.get("synthesis_groups"),
+                                           "retry": processing.get("synthesis_retry")}})
+        return {"active": self.activity_tracker.snapshot(project_id), "projects": projects,
+                "sampled_at": now_ts()}
+
 
     def document_resume_problem(self, project: Project) -> str:
         """Only resume local intake before any potentially billable plan/work.

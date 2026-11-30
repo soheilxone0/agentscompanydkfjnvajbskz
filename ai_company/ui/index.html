@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f7f7fc">
   <title>راوینکا | تیمی برای ساختن</title>
-  <link rel="stylesheet" href="/static/styles.css?v=readiness-recovery-5">
+  <link rel="stylesheet" href="/static/styles.css?v=live-status-1">
 </head>
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" class="svg-sprite" aria-hidden="true">
@@ -71,6 +71,7 @@
         </div>
         <div class="section-heading metrics-heading"><div><span class="overline">در یک نگاه</span><h2>نبض شرکت شما</h2></div><span class="subtle-label"><span class="status-dot"></span> اطلاعات به‌روز</span></div>
         <div class="metric-grid" id="metrics"></div>
+        <div id="dashboard-live" class="live-work" aria-label="وضعیت زندهٔ پروژه‌ها"><p class="hint">در حال دریافت وضعیت زنده…</p></div>
         <div class="dashboard-columns">
           <div class="panel activity-panel"><div class="panel-heading"><div><h3>فعالیت‌های اخیر</h3><p>آخرین اتفاق‌های شرکت، در یک نگاه</p></div><span class="panel-chip" id="events-count">۰ رویداد</span></div><div id="activity-feed" class="activity-feed"></div></div>
           <div class="panel team-panel"><div class="panel-heading"><div><h3>تیم هوشمند شما</h3><p>اعضا و وضعیت فعالیت آن‌ها</p></div><button class="link-btn" data-action="agents">مشاهده همه ←</button></div><div id="team-overview"></div><div class="team-footer"><span>تیم خود را برای هر پروژه شخصی‌سازی کنید.</span><button class="icon-circle" data-action="agents" aria-label="اعضای تیم">←</button></div></div>
@@ -89,7 +90,7 @@
       </section>
       <section id="view-workspace" class="view">
         <div class="page-intro compact"><div><span class="overline">همکاری در لحظه</span><h2>اتاق گفتگو</h2><p>جلسه‌ها، تصمیم‌ها و پاسخ‌های اعضا را در یک فضای مشترک دنبال کنید.</p></div><span class="live-indicator"><span class="status-dot"></span> به‌روزرسانی زنده</span></div>
-        <div class="workspace-layout"><aside class="panel rooms-panel"><div class="panel-heading"><div><h3>اتاق‌های پروژه</h3><p>یک گفتگو را انتخاب کنید</p></div></div><div id="room-list" class="rooms-list"></div></aside><div class="panel chat-panel"><div class="chat-header"><div class="chat-icon"><svg><use href="#i-chat"/></svg></div><div class="chat-heading"><h3 id="room-title">اتاقی انتخاب نشده</h3><p id="room-meta">یک پروژه را از فهرست انتخاب کنید.</p></div><div class="chat-actions"><button class="link-btn chat-report" id="room-report" type="button" hidden>گزارش پروژه ←</button><button class="stop-project-btn" id="room-cancel" type="button" data-cancel="" hidden>توقف و لغو پروژه</button></div></div><div id="room-intake"></div><div id="room-output"></div><div id="room-messages" class="messages"><div class="empty-state"><div class="empty-icon"><svg><use href="#i-chat"/></svg></div><b>جلسه بعدی اینجا شکل می‌گیرد</b><p>یک درخواست جدید بسازید یا اتاق یک پروژه را انتخاب کنید.</p></div></div><form id="composer" class="composer"><input id="composer-input" placeholder="پیام به تیم... برای خطاب به ایجنت از @agent_id استفاده کنید" autocomplete="off" disabled><button class="send-btn" type="submit" aria-label="ارسال پیام" disabled><svg><use href="#i-send"/></svg></button></form><p class="composer-hint" id="composer-hint">بدون خطاب، مدیر واحد پاسخ می‌دهد؛ برای خطاب به اعضای حاضر، شناسهٔ دقیق هر عضو را با @ بنویسید. هر پاسخ ممکن است فراخوانی مدل و هزینه داشته باشد و تابع بودجه است. پیام شما تأیید بازبینی را تغییر نمی‌دهد.</p></div></div>
+        <div class="workspace-layout"><aside class="panel rooms-panel"><div class="panel-heading"><div><h3>اتاق‌های پروژه</h3><p>یک گفتگو را انتخاب کنید</p></div></div><div id="room-list" class="rooms-list"></div></aside><div class="panel chat-panel"><div class="chat-header"><div class="chat-icon"><svg><use href="#i-chat"/></svg></div><div class="chat-heading"><h3 id="room-title">اتاقی انتخاب نشده</h3><p id="room-meta">یک پروژه را از فهرست انتخاب کنید.</p></div><div class="chat-actions"><button class="link-btn chat-report" id="room-report" type="button" hidden>گزارش پروژه ←</button><button class="stop-project-btn" id="room-cancel" type="button" data-cancel="" hidden>توقف و لغو پروژه</button></div></div><div id="workspace-live" class="live-work compact-live" aria-label="وضعیت زندهٔ همین پروژه"></div><div id="room-intake"></div><div id="room-output"></div><div id="room-messages" class="messages"><div class="empty-state"><div class="empty-icon"><svg><use href="#i-chat"/></svg></div><b>جلسه بعدی اینجا شکل می‌گیرد</b><p>یک درخواست جدید بسازید یا اتاق یک پروژه را انتخاب کنید.</p></div></div><form id="composer" class="composer"><input id="composer-input" placeholder="پیام به تیم... برای خطاب به ایجنت از @agent_id استفاده کنید" autocomplete="off" disabled><button class="send-btn" type="submit" aria-label="ارسال پیام" disabled><svg><use href="#i-send"/></svg></button></form><p class="composer-hint" id="composer-hint">بدون خطاب، مدیر واحد پاسخ می‌دهد؛ برای خطاب به اعضای حاضر، شناسهٔ دقیق هر عضو را با @ بنویسید. هر پاسخ ممکن است فراخوانی مدل و هزینه داشته باشد و تابع بودجه است. پیام شما تأیید بازبینی را تغییر نمی‌دهد.</p></div></div>
       </section>
       <section id="view-agents" class="view"><div class="page-intro"><div><span class="overline">تیم شما</span><h2>اعضای هوشمند شرکت</h2><p>نقش، خلاقیت، مدل و وضعیت هر عضو را کنترل کنید.</p></div><button class="primary-btn" id="create-agent-btn"><svg><use href="#i-plus"/></svg> افزودن عضو</button></div><details class="panel org-panel"><summary>ساختار سازمانی و خطوط گزارش‌دهی</summary><p class="hint">این چارت از پروفایل اعضاست؛ در هر پروژه ممکن است مدیر موقت متفاوتی تعیین شود. مراحل واقعی، مسئول‌ها و تحویل‌ها در گزارش همان پروژه ثبت می‌شوند.</p><div id="organization-chart"></div></details><div class="filter-bar"><div class="search-field"><svg><use href="#i-search"/></svg><input id="agent-search" placeholder="جست‌وجوی نام، نقش یا شناسه..."></div><span id="agent-count" class="subtle-label"></span></div><div id="agent-grid" class="agent-grid"></div></section>
       <section id="view-projects" class="view"><div class="page-intro"><div><span class="overline">مسیر کار</span><h2>پروژه‌های شرکت</h2><p>کارها، گفتگوها و خروجی‌های هر درخواست را پیگیری کنید.</p></div><button class="primary-btn" data-action="new-project"><svg><use href="#i-plus"/></svg> درخواست جدید</button></div><div id="project-grid" class="project-grid"></div></section>
@@ -147,6 +148,6 @@
 </div>
 <dialog id="dialog"><div id="dialog-content"></div></dialog>
 <div id="toast" role="status" aria-live="polite"></div>
-<script src="/static/app.js?v=founder-document-7" defer></script>
+<script src="/static/app.js?v=live-status-1" defer></script>
 </body>
 </html>

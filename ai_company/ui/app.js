@@ -17,7 +17,7 @@ const avatar = (name, seed=name) => {
 };
 const state = {view:'dashboard', agents:[], projects:[], usage:{}, projectId:null, roomId:null, rooms:[], proposal:null, config:null,
                providers:[], nativeApps:[], nativeEnabled:false, nativeJobs:[], installer:null,
-               token:sessionStorage.getItem('company_session') || '', source:null, streamTimer:null, refreshTimer:null};
+               token:sessionStorage.getItem('company_session') || '', source:null, streamTimer:null, refreshTimer:null, activityTimer:null, activityVersion:0, activityLive:false, activityTarget:'', activityProjectId:null};
 let resourceTimer=null, resourceHydrated=false, resourceSaving=false, resourceLoadVersion=0, resourceStatus=null;
 let roomLoadVersion=0, projectsLoadVersion=0;
 const views = {
@@ -119,6 +119,7 @@ async function setView(view) {
   if (!views[view]) return;
   if(view!=='integrations')clearTimeout(nativeJobsTimer);
   if(view!=='usage'){clearTimeout(resourceTimer);resourceHydrated=false;resourceLoadVersion++;}
+  if(state.view!==view)stopActivity();
   state.view = view; $('#sidebar').classList.remove('open');
   $$('.nav-item').forEach(x => x.classList.toggle('active', x.dataset.view === view));
   $$('.view').forEach(x => x.classList.toggle('active', x.id === 'view-' + view));
@@ -134,6 +135,79 @@ async function loadView(view=state.view) {
 async function loadAgentData() {
   const [a,u] = await Promise.all([api('/api/agents?include_retired=true'), api('/api/usage/agents')]);
   state.agents = a.agents || []; state.usage = u.agents || {}; return state.agents;
+}
+
+/* Actual in-flight model calls and durable document coverage. The pulse is
+   only shown for an observed call, never for an assumed working agent. */
+const workKinds={readiness_answer:'آزمون آمادگی: پاسخ',readiness_review:'آزمون آمادگی: داوری',document_study:'مطالعهٔ متن سند',document_synthesis:'ترکیب یادداشت‌های سند',plan:'برنامه‌ریزی پروژه',workspace_plan:'برنامه‌ریزی Workspace',turn:'پاسخ و همکاری',deliverable:'تهیهٔ خروجی',synthesize:'جمع‌بندی پروژه',review:'بازبینی کیفیت',decide:'بررسی تصمیم',department_review:'بازبینی واحد',reflection:'بازنگری روش کار',ceo_practice_review:'بازبینی روش‌های تیم',company_proposal:'پیشنهاد ساختار شرکت',connection_test:'آزمون اتصال مدل',github_inspection:'بررسی مخزن',native_scene_proposal:'پیشنهاد صحنه',download_review:'بررسی دریافت'};
+
+/* Live activity tracking: observed model calls and durable project status are
+   shown separately, so a status is never mistaken for an in-flight request. */
+function activityOrbit(status) {
+  if (status === 'failed' || status === 'cancelled') return 'orbit-error';
+  if (status === 'completed' || status === 'approved') return 'orbit-complete';
+  if (status === 'active' || status === 'running') return 'orbit-pulse';
+  if (status === 'paused' || status === 'draft') return 'orbit-idle';
+  return 'orbit-warn';
+}
+function renderActivity(data, target) {
+  const active = Array.isArray(data.active) ? data.active : [];
+  const projects = Array.isArray(data.projects) ? data.projects : [];
+  const calls = active.map(item => {
+    const agent = state.agents.find(x => x.agent_id === item.agent_id) || {name:item.agent_id || 'سیستم', agent_id:item.agent_id};
+    const kind = workKinds[item.kind] || workKinds[String(item.kind || '').replace(/^workspace_/, '')] || 'فراخوانی مدل';
+    const project = projects.find(p => p.project_id === item.project_id);
+    const where = project ? project.name : (String(item.project_id || '').startsWith('consult_') ? 'گفتگوی خصوصی' : (item.project_id || ''));
+    const elapsed = item.started_at ? Math.max(0, Math.floor((data.sampled_at || Date.now()/1000) - Number(item.started_at))) : 0;
+    return `<div class="live-person orbit-pulse"><span class="live-orbit" aria-hidden="true"></span>${avatar(agent.name,item.agent_id)}<div><b>${esc(agent.name)}</b><small>${esc(kind)}${where?' · '+esc(where):''} · ${number(elapsed)} ثانیه از شروع · <span class="status-pill good">درخواست مدل فعال</span></small></div></div>`;
+  }).join('');
+  const projectRows = projects.map(project => {
+    const status = String(project.status || (project.running ? 'running' : 'pending'));
+    const study = project.study && typeof project.study === 'object' ? project.study : null;
+    const hasProgress = study && Number.isFinite(Number(study.total_chunks)) && Number(study.total_chunks) > 0;
+    const stopped = status === 'failed' || status === 'cancelled';
+    const statusText = status === 'failed' ? 'متوقف؛ نیازمند بررسی' : statusLabel(status);
+    const phaseText = project.phase ? ` · ${project.phase === 'studying' ? 'مطالعهٔ سند' : project.phase === 'synthesizing' ? 'ترکیب یادداشت‌ها' : project.phase === 'ready_to_plan' ? 'آمادهٔ برنامه‌ریزی' : platformText(project.phase)}` : '';
+    const studyText = study ? `${study.status === 'running' ? 'مطالعهٔ متن سند' : study.status === 'completed' ? 'مطالعهٔ سند تکمیل شد' : study.status === 'paused' ? 'مطالعهٔ سند متوقف شد' : study.status === 'failed' ? 'مطالعهٔ سند ناموفق بود' : 'وضعیت مطالعهٔ سند'}${hasProgress ? ` · ${number(study.cursor)} از ${number(study.total_chunks)} بخش` : ''}` : '';
+    const reason = stopped && project.stop_reason ? `<small>${esc(platformText(project.stop_reason))}</small>` : '';
+    const progress = hasProgress ? `<progress value="${Math.min(Number(study.cursor)||0,Number(study.total_chunks))}" max="${Number(study.total_chunks)}" aria-label="پیشرفت مطالعهٔ سند"></progress><div class="live-progress-label"><span>${number(study.cursor)} از ${number(study.total_chunks)} بخش</span><span>${number(study.batches)} دسته</span></div>` : '';
+    return `<div class="live-project ${activityOrbit(status)}"><div class="live-project-head"><b>${esc(project.name || project.project_id)}</b><span><i class="live-orbit" aria-hidden="true"></i><span class="status-pill ${status === 'failed' || status === 'cancelled' ? 'bad' : status === 'completed' ? 'good' : 'warn'}">${esc(statusText)}</span><button type="button" class="link-btn" data-room="${esc(project.project_id)}">اتاق گفتگو</button></span></div><small>${esc(project.project_id)}${phaseText}${studyText ? ' · '+esc(studyText) : ''}</small>${reason}${progress}</div>`;
+  }).join('');
+  const empty = !calls && !projectRows;
+  target.innerHTML = `<div class="live-heading"><h3>وضعیت زندهٔ شرکت</h3><span class="live-count">${number(calls ? active.length : 0)} فراخوانی فعال · ${number(projects.length)} وضعیت</span></div>${calls ? `<div class="live-people">${calls}</div>` : ''}${projectRows || (!calls ? `<div class="live-empty"><span class="live-orbit orbit-idle" aria-hidden="true"></span>${svg('spark')}<div><b>${empty ? 'هیچ فعالیت یا پروژهٔ جاری ثبت نشده است' : 'در حال انتظار درخواست مدل'}</b><small>وضعیت‌های پروژه و سند به‌صورت دوره‌ای تازه می‌شوند.</small></div></div>` : '')}<p class="live-footnote">فراخوانی فعال فقط هنگام مشاهدهٔ واقعی درخواست مدل نشان داده می‌شود؛ وضعیت پروژه جداگانه از ثبت پایدار سرور می‌آید.</p>`;
+}
+function startActivity() {
+  const target = state.view === 'workspace' ? $('#workspace-live') : $('#dashboard-live');
+  if (!target) return;
+  const projectId = state.view === 'workspace' ? state.projectId : null;
+  if (state.activityLive && state.activityTarget === target.id && state.activityProjectId === projectId) return;
+  stopActivity();
+  state.activityLive = true;
+  state.activityTarget = target.id;
+  state.activityProjectId = projectId;
+  const poll = async () => {
+    if (!state.activityLive || state.activityTarget !== target.id) return;
+    const version = ++state.activityVersion;
+    try {
+      const query = projectId ? `?project_id=${encodeURIComponent(projectId)}` : '';
+      const data = await api('/api/activity' + query);
+      if (version === state.activityVersion && state.activityLive) renderActivity(data, target);
+    } catch (err) {
+      if (version === state.activityVersion && state.activityLive) {
+        target.innerHTML = `<div class="live-empty error"><span class="live-orbit orbit-error" aria-hidden="true"></span>${svg('alert')}<div><b>اتصال قطع شد</b><small>${esc(err?.message || 'تلاش مجدد در ۳ ثانیه')}</small></div></div>`;
+      }
+    }
+    if (version === state.activityVersion && state.activityLive) state.activityTimer = setTimeout(poll, 3000);
+  };
+  poll();
+}
+function stopActivity() {
+  state.activityLive = false;
+  state.activityVersion++;
+  if (state.activityTimer) clearTimeout(state.activityTimer);
+  state.activityTimer = null;
+  state.activityTarget = '';
+  state.activityProjectId = null;
 }
 
 /* Dashboard */
@@ -158,6 +232,7 @@ async function loadDashboard() {
   const agents = (data.agents || []).filter(a => a.status !== 'retired');
   $('#team-overview').innerHTML = agents.slice(0,6).map(a => `<div class="team-member">${avatar(a.name,a.agent_id)}<div class="member-meta"><b>${esc(a.name)}</b><small>${esc(a.role)}</small></div><label class="switch" title="${a.status === 'active' ? 'متوقف کردن' : 'فعال کردن'}"><input type="checkbox" data-toggle-agent="${esc(a.agent_id)}" ${a.status === 'active' ? 'checked' : ''} aria-label="تغییر وضعیت ${esc(a.name)}"><span></span></label></div>`).join('') || empty('users','عضوی یافت نشد','اعضای شرکت را از بخش تیم اضافه کنید.');
   $('#recent-projects').innerHTML = state.projects.length ? `<div class="table-wrap"><table><thead><tr><th>پروژه</th><th>وضعیت</th><th>اعضا</th><th>نوبت‌ها</th><th></th></tr></thead><tbody>${state.projects.slice(0,5).map(p=>`<tr><td><span class="table-title">${esc(p.name || p.goal.slice(0,40))}</span><span class="table-sub">${esc(p.goal.slice(0,75))}</span></td><td>${statusPill(p.status)}</td><td>${number((p.team || []).length)} عضو</td><td>${number(p.usage?.turns)}</td><td><button class="link-btn" data-room="${esc(p.project_id)}">اتاق گفتگو ←</button></td></tr>`).join('')}</tbody></table></div>` : empty('folder','پروژه‌ای وجود ندارد','درخواست خود را ثبت کنید تا مدیرعامل برنامه‌ریزی را آغاز کند.','new-project','ثبت درخواست');
+  startActivity();
 }
 async function changeAgentStatus(id, on) {
   await api(`/api/agents/${encodeURIComponent(id)}/${on?'resume':'pause'}`, {method:'POST'});
@@ -233,6 +308,7 @@ async function loadRooms(){
   const rooms=project?(await api(`/api/projects/${encodeURIComponent(project.project_id)}/rooms`)).rooms||[]:[];
   if(version!==roomLoadVersion||state.view!=='workspace'||state.projectId!==(project?.project_id||null))return;
   state.rooms=rooms;
+  startActivity();
   if (!state.rooms.some(r=>r.room_id===state.roomId)) state.roomId=state.rooms.find(r=>r.room_id===project?.room_id)?.room_id||state.rooms[0]?.room_id||null;
   const stages=project?.metadata?.departmental?.stages||[];
   const ordered=[...state.rooms].sort((a,b)=>{

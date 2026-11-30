@@ -1261,6 +1261,8 @@ async def call_llm(
         if preflight is not None:
             preflight()
         started = time.monotonic()
+        from .activity import get_activity_tracker
+        ticket = get_activity_tracker().begin(agent_id=agent_id, project_id=project_id, kind=kind)
         try:
             from .traffic import traffic_scope
             with traffic_scope(agent_id=agent_id, project_id=project_id, kind=kind):
@@ -1277,6 +1279,8 @@ async def call_llm(
             return LLMResponse(text="", provider=str(getattr(llm, "provider", "") or ""),
                                model=str(getattr(llm, "model", "") or ""),
                                latency_ms=elapsed_ms, estimated=True, error="provider error")
+        finally:
+            get_activity_tracker().end(ticket)
         record(response, "error" if response.error else "completed")
         if not response.error:
             break
