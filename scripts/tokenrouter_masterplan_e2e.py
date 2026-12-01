@@ -68,13 +68,14 @@ def main() -> int:
 
     try:
         with TestClient(create_app()) as client:
-            # Use the largest output allowance supported by the current app
-            # configuration, not the 64-token connectivity-smoke setting.
+            # Use the app's standard 8192-token per-call allowance, not the
+            # 64-token connectivity-only smoke; the cumulative project budget
+            # is separately raised for the complete document workflow.
             configured = client.put("/api/model/shared", headers=headers, json={
                 "provider": settings.llm_provider,
                 "model": settings.llm_model,
                 "base_url": settings.llm_base_url,
-                "max_tokens": 131072,
+                "max_tokens": 8192,
                 "context_window": 1000000,
                 "apply_to_all": True,
             })
@@ -146,7 +147,7 @@ def main() -> int:
                           project_status=project.get("status"),
                           stop_reason=project.get("stop_reason", ""),
                           artifact_count=len(artifacts), usage=usage,
-                          max_output_tokens=131072, model_context_window=1000000)
+                          max_output_tokens=8192, model_context_window=1000000)
                     return 0 if passed else 1
                 time.sleep(2)
 
