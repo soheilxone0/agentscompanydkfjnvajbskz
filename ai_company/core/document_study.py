@@ -20,7 +20,11 @@ from .document_retry import (MAX_AUTOMATIC_RETRIES, RETRY_BACKOFF_SECONDS, accou
                              account_timeout, retryable_error)
 
 logger = logging.getLogger(__name__)
-MAX_BATCH_CHARS = 6000
+MIN_BATCH_CHARS = 6000
+MAX_BATCH_CHARS = 80_000
+MAX_BATCH_CHUNKS = 512
+DEFAULT_CONTEXT_WINDOW = 16_000
+OUTPUT_WINDOW_RESERVE = 4096
 
 
 class StudyError(ValueError):
@@ -254,7 +258,7 @@ class DocumentStudy:
                                team=[agent.agent_id]))
             if ready is None:
                 ready = await self.service.engine.ensure_ready(agent.agent_id, project, budget, record_project=False)
-            batch_size = 12
+            batch_size = MAX_BATCH_CHUNKS
             for _ in range(max_calls):
                 if guard:
                     guard()
@@ -279,18 +283,23 @@ class DocumentStudy:
                 if budget.check():
                     error = budget.check() or "Budget exhausted"
                     break
+                cfg = self.service.engine._model_config(agent)
+                configured_output = min(cfg.max_tokens or self.settings.llm_max_tokens,
+                                        self.settings.llm_max_tokens)
+                context_window = cfg.context_window or DEFAULT_CONTEXT_WINDOW
+                batch_char_limit = min(MAX_BATCH_CHARS, max(
+                    MIN_BATCH_CHARS, context_window - configured_output - OUTPUT_WINDOW_RESERVE))
                 picked, used = [], 0
                 for row in rows:
                     size = len(row["content"]) + len(row["chunk_id"]) + 80
-                    if picked and used + size > MAX_BATCH_CHARS:
+                    if picked and used + size > batch_char_limit:
                         break
-                    if size > MAX_BATCH_CHARS:
+                    if size > batch_char_limit:
                         raise StudyError("A stored chunk is too large for the study window")
                     picked.append(row)
                     used += size
                 if not picked:
                     raise StudyError("Document index is incomplete")
-                cfg = self.service.engine._model_config(agent)
                 llm = build_llm(self.settings, cfg, db=self.db)
                 from ..org.readiness import ReadinessError
                 try:

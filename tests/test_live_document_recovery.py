@@ -20,6 +20,33 @@ def send_document(client, text=None, *, auto_retry=False):
                        files={"file": ("founder.txt", (text or medium_text()).encode(), "text/plain")})
 
 
+def test_large_configured_context_reads_the_full_document_in_adaptive_batches(client, company, monkeypatch):
+    import ai_company.core.document_study as study_module
+
+    assert client.put("/api/model/shared", json={
+        "provider": "mock", "model": "wide-context", "context_window": 1_000_000,
+        "max_tokens": 4096,
+    }).status_code == 200
+    calls = []
+    original = study_module.call_llm
+
+    async def capture(llm, messages, **kwargs):
+        calls.append(messages[-1]["content"])
+        return await original(llm, messages, **kwargs)
+
+    monkeypatch.setattr(study_module, "call_llm", capture)
+    text = (medium_text() + "\\n\\n") * 3
+    assert len(text) > 80_000
+    response = send_document(client, text)
+    assert response.status_code == 200, response.text
+    report = wait_project(client, company["service"], response.json()["project"]["project_id"])
+    study = report["founder_document_study"]
+    assert study["status"] == "completed"
+    assert study["cursor"] == study["total_chunks"]
+    assert 1 <= len(calls) <= 2
+    assert report["project"]["metadata"]["ceo_document_processing"]["phase"] == "planned"
+
+
 def test_persian_consult_fits_budget_without_dropping_current_question(client, company, monkeypatch):
     import ai_company.core.collaboration as collab
     from ai_company.models import Message, Room
