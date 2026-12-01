@@ -37,8 +37,8 @@ jobs:
       COMPANY_MAX_DOCUMENT_CHARS: "20000000"
       COMPANY_EVOLUTION: "true"
       COMPANY_REQUIRE_FOUNDER_TOKEN: "true"
-      COMPANY_DATA_DIR: ${{ runner.temp }}/ravinqa-live-masterplan-data
-      COMPANY_AGENTS_DIR: ${{ github.workspace }}/agents
+      COMPANY_DATA_DIR: /tmp/ravinqa-live-masterplan-data
+      COMPANY_AGENTS_DIR: agents
       OPENAGENTS_ENABLED: "false"
       OPENAGENTS_WORKSPACE_ENABLED: "false"
       OPENAGENTS_WORKSPACE_AGENTS_ENABLED: "false"
