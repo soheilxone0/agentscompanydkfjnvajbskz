@@ -59,15 +59,18 @@ jobs:
           cache-dependency-path: requirements.txt
       - name: Install the application runtime
         run: python -m pip install -r requirements.txt
+      - name: Verify researcher public GitHub search
+        run: python scripts/live_github_research_check.py
       - name: Create an isolated founder session token
         shell: bash
         run: |
           token="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
           echo "::add-mask::$token"
           echo "COMPANY_FOUNDER_TOKEN=$token" >> "$GITHUB_ENV"
-      - name: Run researcher GitHub access and process the actual main-branch masterplan
+      - name: Process main-branch masterplan (study, synthesis, planning)
         env:
           COMPANY_LLM_API_KEY: ${{ secrets.RAVINQA_LIVE_API_KEY }}
         run: >-
           python scripts/tokenrouter_masterplan_e2e.py
           "masterplan-source/مسترپلن_عملیاتی_فناوران_هوش_مصنوعی_پارس_ایرانیان_نسخه۱۶.docx"
+          --github-research-prechecked

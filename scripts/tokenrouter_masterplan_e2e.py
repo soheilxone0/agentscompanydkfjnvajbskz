@@ -26,19 +26,25 @@ def _emit(**data) -> None:
     if summary:
         with open(summary, "a", encoding="utf-8") as stream:
             stream.write(f"- `{message}`\n")
-    if data.get("ok") is False and os.environ.get("GITHUB_ACTIONS") == "true":
+    if os.environ.get("GITHUB_ACTIONS") == "true":
         safe = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-        print(f"::error title=masterplan-e2e::{safe[:3000]}", flush=True)
+        if data.get("ok") is False:
+            print(f"::error title=masterplan-e2e::{safe[:3000]}", flush=True)
+        elif data.get("stage") in {"document_progress", "pipeline_heartbeat"}:
+            print(f"::notice title=masterplan-progress::{safe[:1000]}", flush=True)
 
 
 def main() -> int:
     if not os.environ.get("COMPANY_LLM_API_KEY", "").strip():
         _emit(ok=False, error="required_actions_secret_missing")
         return 2
-    if len(sys.argv) != 2:
+    args = sys.argv[1:]
+    research_prechecked = "--github-research-prechecked" in args
+    args = [arg for arg in args if arg != "--github-research-prechecked"]
+    if len(args) != 1:
         _emit(ok=False, error="expected_docx_path_argument")
         return 2
-    source = Path(sys.argv[1])
+    source = Path(args[0])
     if source.suffix.lower() != ".docx" or not source.is_file():
         _emit(ok=False, error="masterplan_docx_missing")
         return 2
@@ -68,6 +74,8 @@ def main() -> int:
     headers = {"X-Founder-Token": token}
     timeout_at = time.monotonic() + max(60, settings.max_seconds + 300)
     last_phase = None
+    last_heartbeat_at = time.monotonic()
+    project_started_at = None
     project_id = None
 
     try:
@@ -91,7 +99,11 @@ def main() -> int:
             # adapter independently of model readiness, so a transient model
             # response cannot prevent the document pipeline from being tested.
             research_ok = None
-            if settings.llm_provider not in {"mock", "offline", "deterministic"}:
+            if research_prechecked:
+                research_ok = True
+                _emit(stage="researcher_github_search", ok=True,
+                      verified_by="separate_workflow_step")
+            elif settings.llm_provider not in {"mock", "offline", "deterministic"}:
                 from ai_company.core.github_tools import GitHubDiscoveryError, search_repositories
                 try:
                     found = asyncio.run(search_repositories("business plan", db=service.db))
@@ -112,6 +124,7 @@ def main() -> int:
                 _emit(ok=False, stage="document_upload", status=upload.status_code)
                 return 1
             project_id = upload.json()["project"]["project_id"]
+            project_started_at = time.monotonic()
             _emit(stage="document_uploaded", ok=True, sha256=digest,
                   bytes=len(raw), project_id=project_id)
 
@@ -126,12 +139,30 @@ def main() -> int:
                 study = report.get("founder_document_study") or {}
                 processing = (project.get("metadata") or {}).get("ceo_document_processing") or {}
                 phase = processing.get("phase")
-                progress = (phase, study.get("status"), study.get("cursor"), study.get("total_chunks"))
+                synthesis = processing.get("synthesis") or {}
+                progress = (phase, study.get("status"), study.get("cursor"),
+                            study.get("total_chunks"), synthesis.get("level"),
+                            synthesis.get("group"), synthesis.get("groups"))
+                now = time.monotonic()
                 if progress != last_phase:
                     _emit(stage="document_progress", phase=phase,
                           study_status=study.get("status"), chunks_done=study.get("cursor"),
-                          chunks_total=study.get("total_chunks"), status=project.get("status"))
+                          chunks_total=study.get("total_chunks"), status=project.get("status"),
+                          synthesis_level=synthesis.get("level"),
+                          synthesis_group=synthesis.get("group"),
+                          synthesis_groups=synthesis.get("groups"))
                     last_phase = progress
+                    last_heartbeat_at = now
+                elif now - last_heartbeat_at >= 30:
+                    _emit(stage="pipeline_heartbeat", phase=phase,
+                          elapsed_seconds=int(now - (project_started_at or now)),
+                          study_status=study.get("status"), chunks_done=study.get("cursor"),
+                          chunks_total=study.get("total_chunks"),
+                          synthesis_level=synthesis.get("level"),
+                          synthesis_group=synthesis.get("group"),
+                          synthesis_groups=synthesis.get("groups"),
+                          usage=service.db.usage_totals(project_id=project_id))
+                    last_heartbeat_at = now
                 if not service.is_running(project_id) and project.get("status") not in {
                         "draft", "planning", "running"}:
                     usage = service.db.usage_totals(project_id=project_id)
