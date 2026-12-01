@@ -44,7 +44,7 @@ def test_large_configured_context_reads_the_full_document_in_adaptive_batches(cl
     assert study["status"] == "completed"
     assert study["cursor"] == study["total_chunks"]
     assert 1 <= len(calls) <= 2
-    assert report["project"]["metadata"]["ceo_document_processing"]["phase"] == "planned"
+    assert report["project"]["metadata"]["ceo_document_processing"]["phase"] == "planned", report["project"].get("stop_reason")
 
 
 def test_persian_consult_fits_budget_without_dropping_current_question(client, company, monkeypatch):
@@ -471,7 +471,10 @@ async def test_synthesis_adapts_to_remaining_budget_when_model_window_is_unknown
         upper = sum(len(m["content"].encode("utf-8")) for m in messages) + 256
         assert upper + kwargs["max_tokens"] <= budget.max_tokens - budget.tokens
         seen.append(messages[-1]["content"])
-        return LLMResponse(text="خلاصهٔ آزمایشی", provider="mock", model="test", tokens_in=10, tokens_out=10)
+        # A valid synthesis may exceed the old 6,000-character hard rejection
+        # despite the token cap; it remains bounded and the next level condenses.
+        text = "x" * 9000 if len(seen) == 1 else "short final digest"
+        return LLMResponse(text=text, provider="mock", model="test", tokens_in=10, tokens_out=10)
     monkeypatch.setattr(study_module, "call_llm", notes)
     monkeypatch.setattr(analysis, "call_llm", reduce)
     await manager.run_for_project(study["study_id"], budget, ready)

@@ -32,7 +32,9 @@ jobs:
       COMPANY_MAX_TURNS: "500"
       COMPANY_MAX_ROUNDS: "12"
       COMPANY_MAX_SECONDS: "1800"
-      COMPANY_MAX_TOKENS: "2000000000"
+      # Hard cap this one-off live run; 250k is far above the prior observed
+      # 69k-token total while preventing an effectively unlimited spend window.
+      COMPANY_MAX_TOKENS: "250000"
       COMPANY_MAX_UPLOAD_BYTES: "20971520"
       COMPANY_MAX_DOCUMENT_CHARS: "20000000"
       COMPANY_EVOLUTION: "true"
