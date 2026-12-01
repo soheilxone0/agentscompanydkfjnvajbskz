@@ -1,0 +1,71 @@
+name: Live masterplan end-to-end
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_document_transmission:
+        description: "Send the main-branch masterplan DOCX to TokenRouter and run the full local company pipeline; token usage/provider charges may apply"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live-masterplan-e2e
+  cancel-in-progress: false
+
+jobs:
+  live-masterplan-e2e:
+    if: ${{ inputs.confirm_document_transmission }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 135
+    env:
+      COMPANY_LLM_PROVIDER: tokenrouter-com
+      COMPANY_LLM_MODEL: deepseek/deepseek-v4.1-flash-1017-free
+      COMPANY_LLM_BASE_URL: https://api.tokenrouter.com/v1
+      # Use the app's maximum configured output allowance, not the 64-token
+      # connection-only smoke. Real context/output limits remain provider-bound.
+      COMPANY_LLM_MAX_TOKENS: "131072"
+      COMPANY_LLM_TIMEOUT: "180"
+      COMPANY_MAX_TURNS: "500"
+      COMPANY_MAX_ROUNDS: "12"
+      COMPANY_MAX_SECONDS: "7200"
+      COMPANY_MAX_TOKENS: "2000000000"
+      COMPANY_MAX_UPLOAD_BYTES: "20971520"
+      COMPANY_MAX_DOCUMENT_CHARS: "20000000"
+      COMPANY_EVOLUTION: "true"
+      COMPANY_REQUIRE_FOUNDER_TOKEN: "true"
+      COMPANY_DATA_DIR: ${{ runner.temp }}/ravinqa-live-masterplan-data
+      COMPANY_AGENTS_DIR: ${{ github.workspace }}/agents
+      OPENAGENTS_ENABLED: "false"
+      OPENAGENTS_WORKSPACE_ENABLED: "false"
+      OPENAGENTS_WORKSPACE_AGENTS_ENABLED: "false"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          path: masterplan-source
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install the application runtime
+        run: python -m pip install -r requirements.txt
+      - name: Create an isolated founder session token
+        shell: bash
+        run: |
+          token="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+          echo "::add-mask::$token"
+          echo "COMPANY_FOUNDER_TOKEN=$token" >> "$GITHUB_ENV"
+      - name: Run researcher GitHub access and process the actual main-branch masterplan
+        env:
+          COMPANY_LLM_API_KEY: ${{ secrets.RAVINQA_LIVE_API_KEY }}
+        run: >-
+          python scripts/tokenrouter_masterplan_e2e.py
+          "masterplan-source/مسترپلن_عملیاتی_فناوران_هوش_مصنوعی_پارس_ایرانیان_نسخه۱۶.docx"
