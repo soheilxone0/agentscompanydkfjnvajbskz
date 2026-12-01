@@ -775,6 +775,38 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=502, detail="Could not continue the document project") from None
         return {"run": handle.model_dump()}
 
+    @app.post("/api/projects/{project_id}/pause", tags=["projects"])
+    async def pause_project(project_id: str,
+                            x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+        service.auth.require_founder_or_session(x_founder_token)
+        try:
+            project = service.pause_project(project_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        try:
+            await get_bus().publish("project.paused", project_id=project_id, message="Project paused by founder")
+        except Exception as exc:
+            logger.warning("Could not publish project pause (%s)", type(exc).__name__)
+        return {"project": project.model_dump()}
+
+    @app.post("/api/projects/{project_id}/resume", tags=["projects"])
+    async def resume_project(project_id: str,
+                             x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+        service.auth.require_founder_or_session(x_founder_token)
+        try:
+            project = service.resume_project(project_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        try:
+            await get_bus().publish("project.resumed", project_id=project_id, message="Project resumed by founder")
+        except Exception as exc:
+            logger.warning("Could not publish project resume (%s)", type(exc).__name__)
+        return {"project": project.model_dump()}
+
     @app.post("/api/projects/{project_id}/cancel", tags=["projects"])
     async def cancel_project(project_id: str, active_only: bool = Query(default=False),
                              x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:

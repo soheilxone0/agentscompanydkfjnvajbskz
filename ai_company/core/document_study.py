@@ -368,13 +368,12 @@ class DocumentStudy:
                     if checkpoint:
                         checkpoint()
                     try:
-                        response = await asyncio.wait_for(call_llm(llm,
+                        response = await budget.wait_for(call_llm(llm,
                             [{"role": "system", "content": agent.system_prompt}, {"role": "user", "content": prompt}],
                             max_tokens=max_output, json_mode=False,
                             agent_id=agent.agent_id, project_id=study.get("project_id") or None,
                             kind="document_study", retries=0, preflight=preflight),
-                            timeout=max(0.001, min(self.settings.llm_timeout,
-                                                  budget.max_seconds - budget.elapsed())))
+                            timeout=self.settings.llm_timeout)
                     except asyncio.TimeoutError:
                         if not auto_retry or retries_for_batch >= MAX_AUTOMATIC_RETRIES:
                             account_timeout(budget, reservation)

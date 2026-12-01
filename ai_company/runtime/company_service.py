@@ -97,6 +97,7 @@ class CompanyService:
         self.document_study = DocumentStudy(self, self.settings)
         self.engine.document_study = self.document_study
         self._runs: Dict[str, asyncio.Task] = {}
+        self._budgets: Dict[str, Any] = {}
         self._workspace_runtimes: Dict[str, Any] = {}
 
     # ================================================================= projects
@@ -141,9 +142,26 @@ class CompanyService:
             raise KeyError(f"Unknown project {project_id}")
         return Project(**row)
 
+    def pause_project(self, project_id: str) -> Project:
+        if not self.is_running(project_id):
+            raise ValueError("Project has no active run to pause")
+        project = Project(**self.db.pause_project(project_id, now_ts()))
+        budget = self._budgets.get(project_id)
+        if budget is not None:
+            budget.pause()
+        return project
+
+    def resume_project(self, project_id: str) -> Project:
+        if not self.is_running(project_id):
+            raise ValueError("The paused run is no longer active in this server process")
+        project = Project(**self.db.resume_project(project_id, now_ts()))
+        budget = self._budgets.get(project_id)
+        if budget is not None:
+            budget.resume()
+        return project
+
     def cancel_project(self, project_id: str, *, active_only: bool = False) -> Project:
-        # Change the project and its durable Workspace claim in one transaction;
-        # do not overwrite a newer budget checkpoint with a stale Python object.
+        # Cancellation is terminal; unlike pause it also tears down the worker.
         project = Project(**self.db.cancel_project(project_id, now_ts(), active_only=active_only))
         task = self._runs.get(project_id)
         if task and not task.done():
@@ -213,6 +231,9 @@ class CompanyService:
             self._require_fresh_document_run(project)
             self._require_fresh_document_run(self.get_project(project.project_id))
         budget = self.budget_for(project)
+        self._budgets[project.project_id] = budget
+        if (self.db.get_project(project.project_id) or {}).get("status") == ProjectStatus.PAUSED.value:
+            budget.pause()
         request_text = request_text or project.goal
         if project.metadata.get("execution_mode") == MODE and workspace_run_id is None:
             workspace_run_id = self._claim_workspace_run(project)
@@ -223,17 +244,15 @@ class CompanyService:
             if plan is not None and (project.metadata.get("ceo_intake") or {}).get("document_id"):
                 raise GuardrailError("A supplied plan cannot bypass founder document processing")
             try:
-                await asyncio.wait_for(self.resources.wait_for_capacity(), timeout=budget.max_seconds)
+                await budget.wait_for(self.resources.wait_for_capacity())
             except asyncio.TimeoutError as exc:
                 raise GuardrailError("Resource limits blocked the project until its time budget expired") from exc
             if workspace_run_id:
                 runtime = WorkspaceAgentRun(self, project, budget, workspace_run_id)
                 self._workspace_runtimes[project.project_id] = runtime
                 try:
-                    # Capacity waiting is part of this run's existing deadline,
-                    # not a fresh full-duration allowance for the Workspace.
-                    result = await asyncio.wait_for(runtime.run(request_text, supplied_plan=plan),
-                                                    timeout=max(0.001, budget.max_seconds - budget.elapsed()))
+                    # Pause time is excluded from the shared execution deadline.
+                    result = await budget.wait_for(runtime.run(request_text, supplied_plan=plan))
                 except asyncio.TimeoutError as exc:
                     budget.stop_reason = f"time budget exhausted ({budget.max_seconds}s)"
                     raise GuardrailError(budget.stop_reason) from exc
@@ -242,6 +261,8 @@ class CompanyService:
                 result = await DepartmentalRun(self, project, budget).run(request_text, plan=plan)
             else:
                 result = await self.engine.run_project(project, request_text, plan=plan, budget=budget)
+            if result.status not in {ProjectStatus.PLANNING, ProjectStatus.RUNNING}:
+                self.db.finish_paused_project(result)
             claim_state = "completed" if result.status == ProjectStatus.COMPLETED else "failed"
             return result
         except asyncio.CancelledError:
@@ -255,19 +276,24 @@ class CompanyService:
             if failed.status == ProjectStatus.CANCELLED:
                 claim_state = "cancelled"
                 raise asyncio.CancelledError from exc
+            was_paused = failed.status == ProjectStatus.PAUSED
             failed.status = ProjectStatus.FAILED
+            failed.metadata.pop("pause_resume_status", None)
             public_error = _public_execution_error(exc)
             failed.stop_reason = f"error: {public_error}"[:300]
             failed.usage = budget.snapshot()
             failed.updated_at = now_ts()
             if workspace_run_id:
-                if not self.db.save_claimed_project(failed, workspace_run_id):
+                saved = (self.db.finish_paused_project(failed) if was_paused
+                         else self.db.save_claimed_project(failed, workspace_run_id))
+                if not saved:
                     if self.get_project(project.project_id).status == ProjectStatus.CANCELLED:
                         claim_state = "cancelled"
                         raise asyncio.CancelledError from exc
                     raise ProjectExecutionError("Workspace run claim was lost; failure could not be saved") from None
             else:
-                if not self.db.save_project(failed):
+                saved = self.db.finish_paused_project(failed) if was_paused else self.db.save_project(failed)
+                if not saved:
                     claim_state = "cancelled"
                     raise asyncio.CancelledError from exc
             await get_bus().publish("project.failed", project_id=project.project_id,
@@ -275,6 +301,7 @@ class CompanyService:
             raise ProjectExecutionError(public_error) from None
         finally:
             self._workspace_runtimes.pop(project.project_id, None)
+            self._budgets.pop(project.project_id, None)
             self._finish_workspace_claim(project.project_id, workspace_run_id, claim_state)
 
     def start_project(self, project_id: str, request_text: Optional[str] = None) -> RunHandle:
@@ -284,6 +311,8 @@ class CompanyService:
             raise ProjectConfigurationError("Cancelled projects cannot be restarted; create a new project")
         if self.is_running(project_id):
             return RunHandle(project_id=project_id, status="already_running")
+        if project.status == ProjectStatus.PAUSED:
+            raise ProjectRunningError("Project is paused; use the explicit resume action")
         self._require_fresh_document_run(project)
         if project.status in {ProjectStatus.RUNNING, ProjectStatus.PLANNING}:
             return RunHandle(project_id=project_id, status="already_running")
@@ -322,6 +351,8 @@ class CompanyService:
             raise ProjectConfigurationError("Cancelled projects cannot be restarted; create a new project")
         if self.is_running(project_id):
             raise ProjectRunningError("Project is already running")
+        if project.status == ProjectStatus.PAUSED:
+            raise ProjectRunningError("Project is paused; use the explicit resume action")
         self._require_fresh_document_run(project)
         if project.status in {ProjectStatus.RUNNING, ProjectStatus.PLANNING}:
             raise ProjectRunningError("Project is already running")
@@ -562,6 +593,8 @@ class CompanyService:
         project = self.get_project(project_id)
         if project.status == ProjectStatus.CANCELLED:
             raise ValueError("Project is cancelled; create a new project to continue")
+        if project.status == ProjectStatus.PAUSED:
+            raise ValueError("Project is paused; resume it before sending messages")
         from .workspace_agents import MODE, WorkspaceAgentsError
         if project.metadata.get("execution_mode") == MODE:
             runtime = self._workspace_runtimes.get(project_id)
@@ -591,6 +624,8 @@ class CompanyService:
         project = self.get_project(project_id)
         if project.status == ProjectStatus.CANCELLED:
             raise ValueError("Project is cancelled; create a new project to continue")
+        if project.status == ProjectStatus.PAUSED:
+            raise ValueError("Project is paused; resume it before sending messages")
         row = self.db.get_room(room_id)
         if not row or row.get("project_id") != project_id:
             raise KeyError("Room not found in this project")
@@ -623,6 +658,8 @@ class CompanyService:
         project = self.get_project(project_id)
         if project.status == ProjectStatus.CANCELLED:
             raise ValueError("Project is cancelled; create a new project to continue")
+        if project.status == ProjectStatus.PAUSED:
+            raise ValueError("Project is paused; resume it before sending messages")
         from .workspace_agents import MODE
         if project.metadata.get("execution_mode") == MODE:
             raise ValueError("Use the project message endpoint with a mention for Workspace agent runs")

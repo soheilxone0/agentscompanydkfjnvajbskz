@@ -1259,13 +1259,30 @@ async def call_llm(
         except Exception as exc:  # a failed meter must not hide a model response
             logger.warning("Could not record model usage (%s); accounting is incomplete", type(exc).__name__)
 
+    async def wait_for_project_resume() -> None:
+        db = getattr(llm, "db", None)
+        if not project_id or db is None or not hasattr(db, "get_project"):
+            return
+        while True:
+            saved = db.get_project(project_id)
+            if saved and saved.get("status") == "cancelled":
+                raise asyncio.CancelledError
+            if not saved or saved.get("status") != "paused":
+                return
+            # A pause is cooperative: let the already-sent provider call finish,
+            # then block before sending the next one. Its usage budget is frozen
+            # by the owning service while this gate is closed.
+            await asyncio.sleep(0.25)
+
     response: Optional[LLMResponse] = None
     for attempt in range(retries + 1):
+        await wait_for_project_resume()
         # Waiting is not a provider call and is deliberately not recorded as
         # billable usage. The caller's timeout/cancellation remains in force.
         controller = getattr(getattr(llm, "db", None), "resource_controller", None)
         if controller is not None:
             await controller.wait_for_capacity()
+        await wait_for_project_resume()
         # A capacity wait may be arbitrarily long. Recheck the caller's
         # authorization/readiness *after* it and before sending any prompt.
         # A rejected preflight is not a provider call or a usage record.

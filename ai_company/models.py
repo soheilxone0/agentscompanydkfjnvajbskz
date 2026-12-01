@@ -28,6 +28,7 @@ class ProjectStatus(str, Enum):
     DRAFT = "draft"
     PLANNING = "planning"
     RUNNING = "running"
+    PAUSED = "paused"
     REVIEW = "review"
     AWAITING_APPROVAL = "awaiting_approval"
     COMPLETED = "completed"

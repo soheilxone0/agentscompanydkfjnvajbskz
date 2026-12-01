@@ -221,14 +221,12 @@ async def planning_digest(manager, study_id: str, budget, ready: dict, *, checkp
                         budget.turns += 1
                         checkpoint()
                         try:
-                            response = await asyncio.wait_for(call_llm(llm,
+                            response = await budget.wait_for(call_llm(llm,
                                 [{"role": "system", "content": agent.system_prompt},
                                  {"role": "user", "content": prompt}],
                                 max_tokens=max_output, json_mode=False, agent_id=agent.agent_id,
                                 project_id=study["project_id"], kind="document_synthesis", retries=0,
-                                preflight=preflight),
-                                timeout=max(0.001, min(manager.settings.llm_timeout,
-                                                      budget.max_seconds - budget.elapsed())))
+                                preflight=preflight), timeout=manager.settings.llm_timeout)
                         except asyncio.TimeoutError:
                             account_timeout(budget, reservation)
                             if not auto_retry or retries >= MAX_AUTOMATIC_RETRIES:

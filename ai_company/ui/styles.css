@@ -60,8 +60,8 @@
 .project-card .project-goal,.project-card .panel-heading p{overflow-wrap:anywhere;word-break:break-word}
 .chat-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-inline-start:auto;max-width:100%}
 .chat-actions [hidden]{display:none!important}.chat-report{margin:0}
-.stop-project-btn{border:1px solid #efcbd1;border-radius:9px;background:#fff5f6;color:#a74355;padding:7px 10px;font-size:10px;font-weight:700;line-height:1.6;max-width:100%;overflow-wrap:anywhere}
-.stop-project-btn:hover{background:#ffe8eb}.stop-project-btn:disabled{opacity:.55;cursor:wait}
+.cancel-project-btn{border:1px solid #efcbd1;border-radius:9px;background:#fff5f6;color:#a74355;padding:7px 10px;font-size:10px;font-weight:700;line-height:1.6;max-width:100%;overflow-wrap:anywhere}
+.cancel-project-btn:hover{background:#ffe8eb}.cancel-project-btn:disabled{opacity:.55;cursor:wait}
 .room-intake-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;padding:9px 20px;border-bottom:1px solid #e9e4fb;background:#f7f5ff;color:#635a91;font-size:10px;line-height:1.8;overflow-wrap:anywhere}
 .room-output-bar{flex-wrap:wrap;overflow-wrap:anywhere}.room-output-bar>*{min-width:0;max-width:100%}
 .messages{align-items:stretch}.message{width:100%;flex-shrink:0}.message-content{flex:1 1 0;min-width:0}

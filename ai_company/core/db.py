@@ -515,7 +515,11 @@ class Database:
         status = str(project.status.value if hasattr(project.status, "value") else project.status)
         cursor = self.execute(
             "INSERT INTO projects (project_id, data, status, updated_at) VALUES (?,?,?,?) "
-            "ON CONFLICT(project_id) DO UPDATE SET data=excluded.data, status=excluded.status, "
+            "ON CONFLICT(project_id) DO UPDATE SET "
+            "data=CASE WHEN projects.status='paused' THEN json_set(excluded.data, '$.status', 'paused', "
+            "'$.metadata.pause_resume_status', json_extract(projects.data, '$.metadata.pause_resume_status')) "
+            "ELSE excluded.data END, "
+            "status=CASE WHEN projects.status='paused' THEN 'paused' ELSE excluded.status END, "
             "updated_at=excluded.updated_at WHERE projects.status IS NOT 'cancelled'",
             (project.project_id, self.dump(project), status, project.updated_at),
         )
@@ -530,12 +534,77 @@ class Database:
         """
         status = str(project.status.value if hasattr(project.status, "value") else project.status)
         cursor = self.execute(
-            "UPDATE projects SET data=?, status=?, updated_at=? WHERE project_id=? AND status != 'cancelled' "
+            "UPDATE projects SET "
+            "data=CASE WHEN status='paused' THEN json_set(?, '$.status', 'paused', "
+            "'$.metadata.pause_resume_status', json_extract(data, '$.metadata.pause_resume_status')) ELSE ? END, "
+            "status=CASE WHEN status='paused' THEN 'paused' ELSE ? END, updated_at=? "
+            "WHERE project_id=? AND status != 'cancelled' "
             "AND EXISTS (SELECT 1 FROM workspace_agent_runs r WHERE r.project_id=projects.project_id "
             "AND r.run_id=? AND r.state='running')",
-            (self.dump(project), status, project.updated_at, project.project_id, run_id),
+            (self.dump(project), self.dump(project), status, project.updated_at, project.project_id, run_id),
         )
         return cursor.rowcount == 1
+
+    def pause_project(self, project_id: str, timestamp: int) -> Dict[str, Any]:
+        """Record a reversible pause without invalidating the active run."""
+        with self._lock:
+            conn = self._conn()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute("SELECT data,status FROM projects WHERE project_id=?", (project_id,)).fetchone()
+                if not row:
+                    raise KeyError(f"Unknown project {project_id}")
+                if row["status"] not in {"planning", "running"}:
+                    raise ValueError("Only a planning or running project can be paused")
+                data = json.loads(row["data"])
+                data.setdefault("metadata", {})["pause_resume_status"] = row["status"]
+                data["status"] = "paused"
+                data["updated_at"] = timestamp
+                data["stop_reason"] = "Paused by founder"
+                conn.execute("UPDATE projects SET data=?,status='paused',updated_at=? WHERE project_id=?",
+                             (json.dumps(data, ensure_ascii=False), timestamp, project_id))
+                conn.commit()
+                return data
+            except Exception:
+                conn.rollback()
+                raise
+
+    def finish_paused_project(self, project) -> bool:
+        """Do not leave a completed run marked paused if it finished at the boundary."""
+        data = json.loads(self.dump(project))
+        data.setdefault("metadata", {}).pop("pause_resume_status", None)
+        status = str(project.status.value if hasattr(project.status, "value") else project.status)
+        cursor = self.execute(
+            "UPDATE projects SET data=?,status=?,updated_at=? WHERE project_id=? AND status='paused'",
+            (json.dumps(data, ensure_ascii=False), status, project.updated_at, project.project_id),
+        )
+        return cursor.rowcount == 1
+
+    def resume_project(self, project_id: str, timestamp: int) -> Dict[str, Any]:
+        """Restore the status saved by a reversible project pause."""
+        with self._lock:
+            conn = self._conn()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute("SELECT data,status FROM projects WHERE project_id=?", (project_id,)).fetchone()
+                if not row:
+                    raise KeyError(f"Unknown project {project_id}")
+                if row["status"] != "paused":
+                    raise ValueError("Project is not paused")
+                data = json.loads(row["data"])
+                resume_status = data.get("metadata", {}).pop("pause_resume_status", None)
+                if resume_status not in {"planning", "running"}:
+                    raise ValueError("Saved pause state is invalid; refresh the project")
+                data["status"] = resume_status
+                data["updated_at"] = timestamp
+                data["stop_reason"] = ""
+                conn.execute("UPDATE projects SET data=?,status=?,updated_at=? WHERE project_id=? AND status='paused'",
+                             (json.dumps(data, ensure_ascii=False), resume_status, timestamp, project_id))
+                conn.commit()
+                return data
+            except Exception:
+                conn.rollback()
+                raise
 
     def cancel_project(self, project_id: str, timestamp: int, reason: str = "cancelled by founder",
                        *, active_only: bool = False) -> Dict[str, Any]:
@@ -551,7 +620,7 @@ class Database:
                 cursor = conn.execute(
                     "UPDATE projects SET data=json_set(data, '$.status', 'cancelled', '$.stop_reason', ?, "
                     "'$.updated_at', ?), status='cancelled', updated_at=? WHERE project_id=? "
-                    "AND (?=0 OR status IN ('draft','planning','running','review','awaiting_approval','cancelled'))",
+                    "AND (?=0 OR status IN ('draft','planning','running','paused','review','awaiting_approval','cancelled'))",
                     (reason, timestamp, timestamp, project_id, int(active_only)),
                 )
                 if cursor.rowcount != 1:

@@ -103,12 +103,52 @@ class BudgetState(BaseModel):
     tokens: int = 0
     uncertain_reserved_tokens: int = 0
     started_at: float = Field(default_factory=time.monotonic)
+    paused_at: Optional[float] = None
+    paused_seconds: float = 0.0
     stop_reason: str = ""
 
     def elapsed(self) -> float:
-        return time.monotonic() - self.started_at
+        now = self.paused_at if self.paused_at is not None else time.monotonic()
+        return max(0.0, now - self.started_at - self.paused_seconds)
+
+    def pause(self) -> None:
+        if self.paused_at is None:
+            self.paused_at = time.monotonic()
+
+    def resume(self) -> None:
+        if self.paused_at is not None:
+            self.paused_seconds += max(0.0, time.monotonic() - self.paused_at)
+            self.paused_at = None
+
+    async def wait_for(self, awaitable, timeout: Optional[float] = None):
+        """Wait against active execution time; a founder pause freezes deadlines."""
+        task = asyncio.ensure_future(awaitable)
+        started_elapsed = self.elapsed()
+        try:
+            while True:
+                active_elapsed = self.elapsed()
+                per_call_remaining = (timeout - (active_elapsed - started_elapsed)
+                                      if timeout is not None else float("inf"))
+                budget_remaining = self.max_seconds - active_elapsed
+                if self.paused_at is None and min(per_call_remaining, budget_remaining) <= 0:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+                    raise asyncio.TimeoutError
+                wait_seconds = 0.2 if self.paused_at is not None else max(
+                    0.001, min(0.2, per_call_remaining, budget_remaining))
+                done, _ = await asyncio.wait({task}, timeout=wait_seconds)
+                if done:
+                    if self.paused_at is None and (self.elapsed() - started_elapsed > (timeout if timeout is not None else float("inf"))
+                                                    or self.elapsed() > self.max_seconds):
+                        raise asyncio.TimeoutError
+                    return task.result()
+        except BaseException:
+            if not task.done():
+                task.cancel()
+            raise
 
     def check(self) -> Optional[str]:
+
         if self.turns >= self.max_turns:
             return f"turn budget exhausted ({self.max_turns} turns)"
         if self.tokens >= self.max_tokens:
@@ -307,8 +347,7 @@ class CollaborationEngine:
         if controller is None:
             return
         try:
-            await asyncio.wait_for(controller.wait_for_capacity(),
-                                   timeout=max(0.001, budget.max_seconds - budget.elapsed()))
+            await budget.wait_for(controller.wait_for_capacity())
         except asyncio.TimeoutError as exc:
             budget.stop_reason = "Resource limits blocked work until its time budget expired"
             raise GuardrailError(budget.stop_reason) from exc
@@ -457,7 +496,6 @@ Reply in the same language as the founder's request unless the founder requests 
             if largest not in context_omitted:
                 context_omitted.append(largest)
             user_prompt = compose_prompt()
-        remaining_seconds = max(0.001, budget.max_seconds - budget.elapsed())
         from ..org.readiness import ReadinessError
         try:
             self.readiness.assert_ready(agent.agent_id, readiness["assessment_id"])
@@ -471,7 +509,7 @@ Reply in the same language as the founder's request unless the founder requests 
 
         budget.turns += 1  # count attempts, including errors and deadline cancellations
         try:
-            response: LLMResponse = await asyncio.wait_for(call_llm(
+            response: LLMResponse = await budget.wait_for(call_llm(
                 llm,
                 [
                     {"role": "system", "content": agent.system_prompt},
@@ -481,7 +519,7 @@ Reply in the same language as the founder's request unless the founder requests 
                 max_tokens=max_output,
                 json_mode=json_mode, agent_id=agent.agent_id, project_id=project.project_id,
                 kind=purpose, retries=0, preflight=turn_preflight,
-            ), timeout=remaining_seconds)
+            ), timeout=self.settings.llm_timeout)
         except asyncio.TimeoutError as exc:
             budget.stop_reason = f"time budget exhausted ({budget.max_seconds}s)"
             raise GuardrailError(budget.stop_reason) from exc
@@ -858,14 +896,14 @@ keep each task description under 20 words. Return valid JSON without comments.""
             elif checkpoint is not None:
                 checkpoint()  # count attempts even when the provider fails
             try:
-                response = await asyncio.wait_for(call_llm(
+                response = await budget.wait_for(call_llm(
                     llm,
                     [{"role": "system", "content": ceo.system_prompt}, {"role": "user", "content": prompt + correction}],
                     temperature=ceo_config.temperature if ceo_config.temperature is not None else round(ceo.creativity * 2, 2),
                     max_tokens=min(ceo_config.max_tokens or self.settings.llm_max_tokens, max(1, remaining)), json_mode=True,
                     agent_id=ceo.agent_id, project_id=project.project_id, kind="plan", retries=0,
                     preflight=planning_preflight,
-                ), timeout=max(0.001, budget.max_seconds - budget.elapsed()))
+                ), timeout=self.settings.llm_timeout)
             except asyncio.TimeoutError as exc:
                 budget.stop_reason = f"time budget exhausted ({budget.max_seconds}s)"
                 raise GuardrailError(budget.stop_reason) from exc

@@ -493,12 +493,12 @@ class WorkspaceAgentRun:
             self.budget.turns += 1
             self._checkpoint()  # failed and cancelled attempts count
             try:
-                result = await asyncio.wait_for(call_llm(llm,
+                result = await self.budget.wait_for(call_llm(llm,
                     [{"role": "system", "content": agent.system_prompt}, {"role": "user", "content": user_prompt}],
                     temperature=cfg.temperature if cfg.temperature is not None else round(agent.creativity * 2, 2),
                     max_tokens=max_output, json_mode=json_mode, agent_id=agent_id,
                     project_id=self.project.project_id, kind=f"workspace_{kind}", retries=0, preflight=preflight),
-                    timeout=max(0.001, self.budget.max_seconds - self.budget.elapsed()))
+                    timeout=self.settings.llm_timeout)
             except asyncio.TimeoutError as exc:
                 self.budget.stop_reason = f"time budget exhausted ({self.budget.max_seconds}s)"
                 raise WorkspaceAgentsError(self.budget.stop_reason) from exc
@@ -1002,7 +1002,7 @@ class WorkspaceAgentRun:
                               max(0.001, self.budget.max_seconds - self.budget.elapsed() - 1))
                 try:
                     phase = "management" if prompt.startswith("[[TASK:ceo_practice_review]]") else "reflection"
-                    result = await asyncio.wait_for(self._request_response(agent_id, phase, prompt), timeout=timeout)
+                    result = await self.budget.wait_for(self._request_response(agent_id, phase, prompt), timeout=timeout)
                 except asyncio.TimeoutError:
                     self._stop.set()
                     raise ReflectionStopped("Workspace reflection timed out") from None
