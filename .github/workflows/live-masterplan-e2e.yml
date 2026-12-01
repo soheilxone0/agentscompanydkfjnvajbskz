@@ -28,7 +28,7 @@ jobs:
       # Leave enough room for the provider's always-on reasoning plus an
       # answer. Requesting low reasoning effort on this model is intentional.
       COMPANY_LLM_MAX_TOKENS: "8192"
-      COMPANY_LLM_TIMEOUT: "60"
+      COMPANY_LLM_TIMEOUT: "180"
       COMPANY_MAX_TURNS: "500"
       COMPANY_MAX_ROUNDS: "12"
       COMPANY_MAX_SECONDS: "1800"

@@ -72,14 +72,14 @@ def main() -> int:
 
     try:
         with TestClient(create_app()) as client:
-            # Use a substantive per-call output allowance (4,096), not the
+            # Use a substantive per-call output allowance (8,192), not the
             # 64-token connectivity smoke. The cumulative project budget and
             # input context are separately widened for the full document.
             configured = client.put("/api/model/shared", headers=headers, json={
                 "provider": settings.llm_provider,
                 "model": settings.llm_model,
                 "base_url": settings.llm_base_url,
-                "max_tokens": 4096,
+                "max_tokens": 8192,
                 "context_window": 1000000,
                 "apply_to_all": True,
             })
@@ -151,7 +151,7 @@ def main() -> int:
                           project_status=project.get("status"),
                           stop_reason=project.get("stop_reason", ""),
                           artifact_count=len(artifacts), usage=usage,
-                          max_output_tokens=4096, model_context_window=1000000)
+                          max_output_tokens=8192, model_context_window=1000000)
                     return 0 if passed else 1
                 time.sleep(2)
 
