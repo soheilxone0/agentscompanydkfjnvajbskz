@@ -18,6 +18,27 @@ def mock_http(monkeypatch, handler):
     monkeypatch.setattr(httpx, "AsyncClient", lambda *a, **kw: original(*a, transport=transport, **kw))
 
 
+def test_tokenrouter_free_deepseek_uses_low_reasoning_and_final_text(monkeypatch):
+    from ai_company.core.llm import OpenAICompatibleLLM
+
+    seen = []
+    def handler(req):
+        body = json.loads(req.content)
+        seen.append(body)
+        return httpx.Response(200, json={"choices": [{"message": {
+            "content": "final answer", "reasoning_content": "private reasoning"
+        }}]})
+    mock_http(monkeypatch, handler)
+    llm = OpenAICompatibleLLM(
+        "deepseek/deepseek-v4.1-flash-1017-free", "https://api.tokenrouter.com/v1",
+        "test-key", provider_label="tokenrouter-com")
+    result = asyncio.run(llm.chat([{"role": "user", "content": "test"}], max_tokens=8192))
+    assert result.text == "final answer"
+    assert "private reasoning" not in result.text
+    assert seen[0]["reasoning_effort"] == "low"
+    assert seen[0]["max_tokens"] == 8192
+
+
 def test_presets_include_named_services_and_default_audiences(company):
     from ai_company.core.llm import build_llm, model_credential_audience
     from ai_company.core.providers import PRESETS

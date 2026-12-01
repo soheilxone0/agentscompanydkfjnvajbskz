@@ -985,6 +985,12 @@ class OpenAICompatibleLLM:
         }
         if json_mode:
             body["response_format"] = {"type": "json_object"}
+        # TokenRouter's current free DeepSeek Flash model always enables
+        # reasoning; ask for low effort so bounded output windows still leave
+        # room for an actual answer (reasoning_content is not user-facing text).
+        if (self.provider == "tokenrouter-com" and
+                self.model == "deepseek/deepseek-v4.1-flash-1017-free"):
+            body["reasoning_effort"] = "low"
         if tools:
             body["tools"] = tools
         text = ""

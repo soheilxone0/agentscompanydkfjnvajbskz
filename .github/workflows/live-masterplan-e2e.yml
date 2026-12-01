@@ -25,11 +25,10 @@ jobs:
       COMPANY_LLM_PROVIDER: tokenrouter-com
       COMPANY_LLM_MODEL: deepseek/deepseek-v4.1-flash-1017-free
       COMPANY_LLM_BASE_URL: https://api.tokenrouter.com/v1
-      # Use the normal app output allowance, not the 64-token connection-only
-      # smoke. The cumulative project token budget is raised below; the model's
-      # own output/context limits still apply to each request.
-      COMPANY_LLM_MAX_TOKENS: "4096"
-      COMPANY_LLM_TIMEOUT: "120"
+      # Leave enough room for the provider's always-on reasoning plus an
+      # answer. Requesting low reasoning effort on this model is intentional.
+      COMPANY_LLM_MAX_TOKENS: "8192"
+      COMPANY_LLM_TIMEOUT: "60"
       COMPANY_MAX_TURNS: "500"
       COMPANY_MAX_ROUNDS: "12"
       COMPANY_MAX_SECONDS: "1800"
