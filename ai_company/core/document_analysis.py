@@ -191,82 +191,90 @@ async def planning_digest(manager, study_id: str, budget, ready: dict, *, checkp
                 if not isinstance(text, str) or not text.strip():
                     raise StudyError("Saved document synthesis is invalid")
             else:
-                # Avoid identity reductions above the final-digest size: they
-                # cannot make progress and can create an unbounded synthesis tree.
-                identity = len(source.encode("utf-8")) <= PLANNING_DIGEST_CHARS
+                # The function's early return already handles a digest small
+                # enough to pass to planning. Identity-carrying intermediate
+                # groups can never shrink the tree and previously caused a
+                # 64-level non-convergence for many short notes. Every reduce
+                # group must therefore produce a model-generated reduction.
+                identity = False
                 provider = model = ""
-                if identity:
-                    text = source
-                else:
-                    prompt = prefix + source
-                    agent = manager.service.directory.get(study["agent_id"])
-                    cfg = manager.service.engine._model_config(agent)
-                    llm = build_llm(manager.settings, cfg, db=manager.db)
+                prompt = prefix + source
+                agent = manager.service.directory.get(study["agent_id"])
+                cfg = manager.service.engine._model_config(agent)
+                llm = build_llm(manager.settings, cfg, db=manager.db)
 
-                    def preflight():
-                        assert_complete_current(manager, study_id, guard=guard, ready=ready)
+                def preflight():
+                    assert_complete_current(manager, study_id, guard=guard, ready=ready)
 
-                    retries = 0
-                    while True:
-                        stop = budget.check()
-                        if stop:
-                            raise StudyError(f"Document synthesis stopped: {stop}")
-                        input_upper = len((agent.system_prompt + prompt).encode("utf-8")) + 256
-                        remaining = budget.max_tokens - budget.tokens
-                        call_window = min(remaining, cfg.context_window or remaining)
-                        max_output = min(output_target, call_window - input_upper)
-                        if max_output <= 0:
-                            raise StudyError("Token budget insufficient for document synthesis")
-                        reservation = input_upper + max_output
-                        budget.turns += 1
+                retries = 0
+                while True:
+                    stop = budget.check()
+                    if stop:
+                        raise StudyError(f"Document synthesis stopped: {stop}")
+                    input_upper = len((agent.system_prompt + prompt).encode("utf-8")) + 256
+                    remaining = budget.max_tokens - budget.tokens
+                    call_window = min(remaining, cfg.context_window or remaining)
+                    max_output = min(output_target, call_window - input_upper)
+                    if max_output <= 0:
+                        raise StudyError("Token budget insufficient for document synthesis")
+                    reservation = input_upper + max_output
+                    budget.turns += 1
+                    checkpoint()
+                    try:
+                        response = await budget.wait_for(call_llm(llm,
+                            [{"role": "system", "content": agent.system_prompt},
+                             {"role": "user", "content": prompt}],
+                            max_tokens=max_output, json_mode=False, agent_id=agent.agent_id,
+                            project_id=study["project_id"], kind="document_synthesis", retries=0,
+                            preflight=preflight), timeout=manager.settings.llm_timeout)
+                    except asyncio.TimeoutError:
+                        account_timeout(budget, reservation)
+                        if not auto_retry or retries >= MAX_AUTOMATIC_RETRIES:
+                            raise StudyError("Document synthesis timed out; this call may have been billed") from None
+                        retries += 1
+                        info = {"state": "waiting", "attempt": retries, "reason": "ReadTimeout"}
+                        progress(level + 1, index + 1, len(groups), info)
                         checkpoint()
-                        try:
-                            response = await budget.wait_for(call_llm(llm,
-                                [{"role": "system", "content": agent.system_prompt},
-                                 {"role": "user", "content": prompt}],
-                                max_tokens=max_output, json_mode=False, agent_id=agent.agent_id,
-                                project_id=study["project_id"], kind="document_synthesis", retries=0,
-                                preflight=preflight), timeout=manager.settings.llm_timeout)
-                        except asyncio.TimeoutError:
-                            account_timeout(budget, reservation)
-                            if not auto_retry or retries >= MAX_AUTOMATIC_RETRIES:
-                                raise StudyError("Document synthesis timed out; this call may have been billed") from None
-                            retries += 1
-                            info = {"state": "waiting", "attempt": retries, "reason": "ReadTimeout"}
-                            progress(level + 1, index + 1, len(groups), info)
-                            checkpoint()
-                            await asyncio.sleep(RETRY_BACKOFF_SECONDS)
-                            if guard:
-                                guard()
-                            progress(level + 1, index + 1, len(groups), {})
-                            continue
+                        await asyncio.sleep(RETRY_BACKOFF_SECONDS)
+                        if guard:
+                            guard()
+                        progress(level + 1, index + 1, len(groups), {})
+                        continue
 
-                        if response.error:
-                            reason = safe_model_error(response.error)
-                            account_response(budget, response, reservation=reservation, uncertain=True)
-                            if not auto_retry or not retryable_error(response.error) or retries >= MAX_AUTOMATIC_RETRIES:
-                                raise StudyError(f"Document synthesis failed ({reason}); this call may have been billed")
-                            retries += 1
-                            info = {"state": "waiting", "attempt": retries, "reason": reason}
-                            progress(level + 1, index + 1, len(groups), info)
-                            checkpoint()
-                            await asyncio.sleep(RETRY_BACKOFF_SECONDS)
-                            if guard:
-                                guard()
-                            progress(level + 1, index + 1, len(groups), {})
-                            continue
-
-                        budget.tokens += max(0, response.tokens_in) + max(0, response.tokens_out)
+                    if response.error:
+                        reason = safe_model_error(response.error)
+                        account_response(budget, response, reservation=reservation, uncertain=True)
+                        if not auto_retry or not retryable_error(response.error) or retries >= MAX_AUTOMATIC_RETRIES:
+                            raise StudyError(f"Document synthesis failed ({reason}); this call may have been billed")
+                        retries += 1
+                        info = {"state": "waiting", "attempt": retries, "reason": reason}
+                        progress(level + 1, index + 1, len(groups), info)
                         checkpoint()
-                        preflight()
-                        if (model_output_truncated(response) is True
-                                and response.error in {"", "The model returned no text"}):
-                            raise StudyError("Document synthesis output was truncated; this call may have been billed")
-                        text = response.text.strip()
-                        if not text or len(text) > REDUCE_OUTPUT_CHARS:
-                            raise StudyError("Document synthesis output was empty or too long; no note was skipped. The call may have been billed")
-                        provider, model = response.provider, response.model
-                        break
+                        await asyncio.sleep(RETRY_BACKOFF_SECONDS)
+                        if guard:
+                            guard()
+                        progress(level + 1, index + 1, len(groups), {})
+                        continue
+
+                    budget.tokens += max(0, response.tokens_in) + max(0, response.tokens_out)
+                    checkpoint()
+                    preflight()
+                    if (model_output_truncated(response) is True
+                            and response.error in {"", "The model returned no text"}):
+                        raise StudyError("Document synthesis output was truncated; this call may have been billed")
+                    text = response.text.strip()
+                    if not text or len(text) > REDUCE_OUTPUT_CHARS:
+                        raise StudyError("Document synthesis output was empty or too long; no note was skipped. The call may have been billed")
+                    # Require each persisted reduction to shrink its exact input
+                    # even after the next-level citation label is added. This
+                    # prevents a provider that ignores the concise-output
+                    # instruction from creating a non-converging reduce tree.
+                    next_label_bytes = len(_label({"start": group[0]["start"],
+                                                   "end": group[-1]["end"], "text": ""}).encode("utf-8"))
+                    if len(text.encode("utf-8")) + next_label_bytes >= len(source.encode("utf-8")):
+                        raise StudyError("Model synthesis did not reduce this group; no note was skipped")
+                    provider, model = response.provider, response.model
+                    break
 
                 saved = {"text": text, "start_chunk": group[0]["start"], "end_chunk": group[-1]["end"],
                          "provider": provider, "model": model, "identity": identity, "created_at": now_ts()}

@@ -39,8 +39,8 @@ def main() -> int:
         _emit(ok=False, error="required_actions_secret_missing")
         return 2
     args = sys.argv[1:]
-    research_prechecked = "--github-research-prechecked" in args
-    args = [arg for arg in args if arg != "--github-research-prechecked"]
+    research_prechecked = "--public-web-research-prechecked" in args
+    args = [arg for arg in args if arg != "--public-web-research-prechecked"]
     if len(args) != 1:
         _emit(ok=False, error="expected_docx_path_argument")
         return 2
@@ -101,20 +101,20 @@ def main() -> int:
             research_ok = None
             if research_prechecked:
                 research_ok = True
-                _emit(stage="researcher_github_search", ok=True,
+                _emit(stage="researcher_public_web_search", ok=True,
                       verified_by="separate_workflow_step")
             elif settings.llm_provider not in {"mock", "offline", "deterministic"}:
-                from ai_company.core.github_tools import GitHubDiscoveryError, search_repositories
+                from ai_company.core.web_research import WebResearchError, search_web
                 try:
-                    found = asyncio.run(search_repositories("business plan", db=service.db))
+                    found = asyncio.run(search_web("business plan"))
                     research_ok = bool(found.get("results"))
-                    _emit(stage="researcher_github_search", ok=research_ok,
+                    _emit(stage="researcher_public_web_search", ok=research_ok,
                           result_count=len(found.get("results") or []), endpoint_reached=True)
-                except GitHubDiscoveryError:
+                except WebResearchError:
                     research_ok = False
-                    _emit(ok=False, stage="researcher_github_search", error="github_request_failed")
+                    _emit(ok=False, stage="researcher_public_web_search", error="public_web_request_failed")
             else:
-                _emit(stage="researcher_github_search", ok=None, skipped="mock_provider")
+                _emit(stage="researcher_public_web_search", ok=None, skipped="mock_provider")
 
             upload = client.post("/api/ceo/document", headers=headers,
                 data={"execution_mode": "local", "workflow_mode": "departmental", "auto_retry": "true"},
@@ -175,7 +175,7 @@ def main() -> int:
                                        and bool(processing.get("digest")))
                     passed = document_passed and research_ok is not False
                     _emit(stage="masterplan_e2e_finished", ok=passed,
-                          document_pipeline_ok=document_passed, github_research_ok=research_ok,
+                          document_pipeline_ok=document_passed, public_web_research_ok=research_ok,
                           document_chars=intake.get("characters"), document_pages=intake.get("pages"),
                           chunks_done=study.get("cursor"), chunks_total=study.get("total_chunks"),
                           study_batches=study.get("batches"), phase=phase,

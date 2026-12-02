@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import asyncio
 from typing import Optional
+from urllib.parse import quote
 
 from fastapi import APIRouter, Header, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from ..core.github_tools import GitHubDiscoveryError, inspect_repository, search_repositories
@@ -22,6 +24,16 @@ class SearchIn(BaseModel):
 class InspectIn(BaseModel):
     agent_id: str = Field(min_length=1, max_length=100)
     repo: str = Field(min_length=3, max_length=201)
+
+
+class WebSearchIn(BaseModel):
+    agent_id: str = Field(min_length=1, max_length=100)
+    query: str = Field(min_length=2, max_length=300)
+
+
+class WebUrlIn(BaseModel):
+    agent_id: str = Field(min_length=1, max_length=100)
+    url: str = Field(min_length=8, max_length=2048)
 
 
 def discovery_router(service, settings) -> APIRouter:
@@ -52,6 +64,80 @@ def discovery_router(service, settings) -> APIRouter:
             service.engine.readiness.assert_ready(agent.agent_id, ready["assessment_id"])
         except ReadinessError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.post("/api/tools/web/search", tags=["tool research"])
+    async def web_search(payload: WebSearchIn, x_founder_token: Optional[str] = Header(default=None)):
+        agent = authorize(x_founder_token, payload.agent_id)
+        ready = await gate(agent)
+        await service.resources.wait_for_capacity()
+        verify(authorize(x_founder_token, payload.agent_id), ready)
+        from ..core.web_research import WebResearchError, search_web
+        try:
+            from ..core.traffic import traffic_scope
+            with traffic_scope(agent_id=agent.agent_id, kind="web_search"):
+                result = await search_web(payload.query)
+        except WebResearchError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        verify(authorize(x_founder_token, payload.agent_id), ready)
+        return {"agent_id": agent.agent_id, **result}
+
+    @router.post("/api/tools/web/read", tags=["tool research"])
+    async def web_read(payload: WebUrlIn, x_founder_token: Optional[str] = Header(default=None)):
+        agent = authorize(x_founder_token, payload.agent_id)
+        ready = await gate(agent)
+        await service.resources.wait_for_capacity()
+        verify(authorize(x_founder_token, payload.agent_id), ready)
+        from ..core.web_research import WebResearchError, read_web_page
+        try:
+            from ..core.traffic import traffic_scope
+            with traffic_scope(agent_id=agent.agent_id, kind="web_read"):
+                result = await read_web_page(payload.url)
+        except WebResearchError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        verify(authorize(x_founder_token, payload.agent_id), ready)
+        return {"agent_id": agent.agent_id, **result}
+
+    @router.post("/api/tools/web/download", tags=["tool research"])
+    async def web_download(payload: WebUrlIn, x_founder_token: Optional[str] = Header(default=None)):
+        agent = authorize(x_founder_token, payload.agent_id)
+        ready = await gate(agent)
+        await service.resources.wait_for_capacity()
+        verify(authorize(x_founder_token, payload.agent_id), ready)
+        from ..core.web_research import WebResearchError, download_web_file, downloaded_path
+        try:
+            from ..core.traffic import traffic_scope
+            with traffic_scope(agent_id=agent.agent_id, kind="web_download"):
+                result = await download_web_file(payload.url, settings.uploads_dir,
+                                                 max_bytes=settings.max_upload_bytes)
+            path = downloaded_path(settings.uploads_dir, result["file_id"])
+            text_preview = ""
+            try:
+                from ..core.knowledge import _extract_text
+                extracted = _extract_text(path, path.read_bytes(), max_chars=settings.max_document_chars)
+                text_preview = extracted[:20000]
+            except Exception:
+                # Keep the original download available even if no safe text
+                # extraction exists for this binary format.
+                text_preview = ""
+        except WebResearchError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        verify(authorize(x_founder_token, payload.agent_id), ready)
+        result.pop("path", None)
+        return {"agent_id": agent.agent_id, **result,
+                "text_preview": text_preview, "text_truncated": len(text_preview) >= 20000,
+                "download_url": f"/api/tools/web/download/{result['file_id']}?agent_id={quote(agent.agent_id, safe='')}"}
+
+    @router.get("/api/tools/web/download/{file_id}", tags=["tool research"])
+    async def web_download_file(file_id: str, agent_id: str,
+                                x_founder_token: Optional[str] = Header(default=None)):
+        agent = authorize(x_founder_token, agent_id)
+        from ..core.web_research import WebResearchError, downloaded_metadata, downloaded_path
+        try:
+            path = downloaded_path(settings.uploads_dir, file_id)
+            metadata = downloaded_metadata(settings.uploads_dir, file_id)
+        except WebResearchError as exc:
+            raise HTTPException(status_code=404, detail="Downloaded file was not found") from exc
+        return FileResponse(path, filename=metadata["filename"], media_type=metadata["content_type"])
 
     @router.post("/api/tools/github/search", tags=["tool research"])
     async def search(payload: SearchIn, x_founder_token: Optional[str] = Header(default=None)):

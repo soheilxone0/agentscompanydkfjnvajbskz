@@ -32,9 +32,10 @@ jobs:
       COMPANY_MAX_TURNS: "500"
       COMPANY_MAX_ROUNDS: "12"
       COMPANY_MAX_SECONDS: "1800"
-      # Hard cap this one-off live run; 250k is far above the prior observed
-      # 69k-token total while preventing an effectively unlimited spend window.
-      COMPANY_MAX_TOKENS: "250000"
+      # No practical cumulative project-token ceiling for this explicit live
+      # run. Provider context/output ceilings and the configured wall-clock /
+      # request-count guards still apply; usage and charges may be substantial.
+      COMPANY_MAX_TOKENS: "9223372036854775807"
       COMPANY_MAX_UPLOAD_BYTES: "20971520"
       COMPANY_MAX_DOCUMENT_CHARS: "20000000"
       COMPANY_EVOLUTION: "true"
@@ -59,7 +60,7 @@ jobs:
           cache-dependency-path: requirements.txt
       - name: Install the application runtime
         run: python -m pip install -r requirements.txt
-      - name: Verify researcher public GitHub search
+      - name: Verify researcher public web search
         run: python scripts/live_github_research_check.py
       - name: Create an isolated founder session token
         shell: bash
@@ -73,4 +74,4 @@ jobs:
         run: >-
           python scripts/tokenrouter_masterplan_e2e.py
           "masterplan-source/مسترپلن_عملیاتی_فناوران_هوش_مصنوعی_پارس_ایرانیان_نسخه۱۶.docx"
-          --github-research-prechecked
+          --public-web-research-prechecked
