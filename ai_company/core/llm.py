@@ -971,6 +971,10 @@ class OpenAICompatibleLLM:
         self.provider = provider_label
         self.db = db
         self.network_route = validate_model_network_route(network_route)
+        # Some local OpenAI-compatible servers reject response_format. Learn
+        # that per adapter instance after an explicit unsupported-parameter
+        # response; ordinary HTTP errors never trigger a compatibility retry.
+        self._supports_json_mode: Optional[bool] = None
 
     async def chat(self, messages, *, temperature=0.6, max_tokens=DEFAULT_MODEL_OUTPUT_TOKENS, json_mode=False, tools=None, **_) -> LLMResponse:
         started = time.time()
@@ -983,7 +987,7 @@ class OpenAICompatibleLLM:
             "temperature": temperature,
             "max_tokens": max_tokens,
         }
-        if json_mode:
+        if json_mode and self._supports_json_mode is not False:
             body["response_format"] = {"type": "json_object"}
         # TokenRouter's current free DeepSeek Flash model always enables
         # reasoning; ask for low effort so bounded output windows still leave
@@ -1002,6 +1006,24 @@ class OpenAICompatibleLLM:
             async with httpx.AsyncClient(timeout=self.timeout, event_hooks=async_hooks("model", self.db),
                                          **model_http_options(self.network_route)) as client:
                 resp = await client.post(f"{self.base_url}/chat/completions", headers=headers, json=body)
+                if json_mode and self._supports_json_mode is not False and resp.status_code == 400:
+                    try:
+                        error_hint = json.dumps(resp.json(), ensure_ascii=False).lower()[:4000]
+                    except (ValueError, TypeError):
+                        error_hint = ""
+                    unsupported = ("response_format" in error_hint or "json_object" in error_hint) and any(
+                        marker in error_hint for marker in ("unsupported", "not support", "unknown parameter", "invalid parameter"))
+                    if unsupported:
+                        # The request was explicitly rejected before inference;
+                        # retry once without this optional OpenAI feature. The
+                        # task prompt still asks for validated JSON.
+                        self._supports_json_mode = False
+                        body.pop("response_format", None)
+                        resp = await client.post(f"{self.base_url}/chat/completions", headers=headers, json=body)
+                    elif self._supports_json_mode is None:
+                        self._supports_json_mode = True
+                elif json_mode and resp.status_code < 400 and self._supports_json_mode is None:
+                    self._supports_json_mode = True
                 if resp.status_code >= 400:
                     # Preserve the HTTP category even when a gateway returns
                     # HTML or a malformed body. The body is never shown to users.

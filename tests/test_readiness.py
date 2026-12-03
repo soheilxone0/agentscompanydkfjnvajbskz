@@ -296,3 +296,29 @@ async def test_model_timeout_records_unknown_usage_and_requires_retry(company, m
     assert len(usage) == 1 and usage[0]["status"] == "cancelled" and usage[0]["cost_usd"] is None
     with pytest.raises(ReadinessError, match="explicitly retry"):
         await engine.ensure("researcher", budget=budget())
+
+@pytest.mark.asyncio
+async def test_readiness_retries_bounded_transient_rate_limit_then_passes(company, monkeypatch):
+    import ai_company.org.readiness as module
+    from ai_company.core.llm import LLMResponse, MockLLM
+
+    engine = company["engine"].readiness
+    attempts = {"n": 0}
+
+    async def flaky(_llm, messages, **kwargs):
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            return LLMResponse(text="", provider="mock", model="retry-test", tokens_in=8, tokens_out=0,
+                               error="HTTP 429: transient test throttling")
+        kind = kwargs["kind"]
+        prompt = messages[-1]["content"]
+        text = (MockLLM._readiness_answer(prompt) if kind == "readiness_answer"
+                else MockLLM._readiness_review(prompt))
+        return LLMResponse(text=text, provider="mock", model="retry-test", tokens_in=10, tokens_out=20)
+
+    monkeypatch.setattr(module, "call_llm", flaky)
+    monkeypatch.setattr(module, "RETRY_BACKOFF_SECONDS", 0)
+    result = await engine.ensure("researcher", budget=budget())
+    assert result["status"] == "passed"
+    assert attempts["n"] == 3  # one retry plus the independent review call
+    assert result["automatic_retries_total"] == 1

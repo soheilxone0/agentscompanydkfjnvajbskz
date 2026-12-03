@@ -57,6 +57,10 @@ After projects, eligible participants can, **if budget remains**, select or remo
 
 The Persian **مصرف و محدودیت‌ها** page shows recorded per-agent chat usage, partial HTTP traffic and live approximate server-process CPU/RAM. Optional founder-set CPU/RAM, disk-free, 24-hour recorded-HTTP thresholds and defaults for new project budgets are persisted. Cooperative gates delay some new work; optional Windows Job/Linux delegated-cgroup hard limits are verified where supported. **Ollama and Workspace running independently are not included**, recorded HTTP is not an Internet bill, and hard memory limits can stop processes. See [operations](docs/operations.md#limits-and-monitoring) for setup and limitations.
 
+## Shared memory map and document vault
+
+The local runtime now provides an evidence-linked, founder-curated memory map in addition to full source-document retrieval. Agents can propose project memories; company-wide promotion requires founder approval. A restricted MCP HTTP connector (`/mcp`) exposes `memory_search`, `vault_search`, and `memory_propose` to other model clients; configure a separate `COMPANY_MEMORY_CONNECTOR_TOKEN`, keep the server behind a private network, and never give that token founder privileges. See [shared memory setup, scopes, tools and limitations](docs/shared-memory.md).
+
 A wheel can also be built with `pip wheel --no-deps .` or installed with `pip install .`; it includes the console assets, seed knowledge and OpenAgents bridge/patch files. A source distribution additionally includes the guides, example configuration, Docker files, scripts, agent profiles and tests; runtime data and model weights are excluded. When running an installed wheel, set `COMPANY_DATA_DIR` and `COMPANY_AGENTS_DIR` to writable, private directories outside the Python installation, and provision `COMPANY_FOUNDER_TOKEN` as above. The optional Workspace and SDK remain separate services/dependencies.
 
 ## Official OpenAgents Workspace

@@ -22,7 +22,7 @@ let resourceTimer=null, resourceHydrated=false, resourceSaving=false, resourceLo
 let roomLoadVersion=0, projectsLoadVersion=0;
 const views = {
   dashboard:'نمای کلی', company:'تعریف شرکت', workspace:'اتاق گفتگو', agents:'اعضای تیم', projects:'پروژه‌ها',
-  knowledge:'پایگاه دانش', quality:'اهداف و ارزیابی', integrations:'برنامه‌ها و ابزارها', models:'مدل‌های هوش مصنوعی', usage:'مصرف و هزینه‌ها', network:'زیرساخت همکاری'
+  knowledge:'پایگاه دانش', memory:'نقشهٔ حافظهٔ مشترک', quality:'اهداف و ارزیابی', integrations:'برنامه‌ها و ابزارها', models:'مدل‌های هوش مصنوعی', usage:'مصرف و هزینه‌ها', network:'زیرساخت همکاری'
 };
 const statuses = {active:'فعال',paused:'متوقف',retired:'بازنشسته',draft:'پیش‌نویس',planning:'در حال برنامه‌ریزی',running:'در حال اجرا',review:'در حال بررسی',awaiting_approval:'منتظر تأیید',completed:'تکمیل‌شده',cancelled:'لغوشده',failed:'نیازمند بررسی',pending:'در انتظار',in_progress:'در حال انجام',waiting_for_review:'در انتظار بررسی',needs_revision:'نیازمند اصلاح',approved:'تأییدشده',approve:'تأیید',invalid_or_missing:'نامعتبر یا ثبت‌نشده',decided:'تصمیم‌گیری‌شده',request_changes:'نیازمند اصلاح'};
 const statusLabel = s => statuses[s] || s || '—';
@@ -133,7 +133,7 @@ async function setView(view) {
 }
 async function loadView(view=state.view) {
   const loaders = {dashboard:loadDashboard, company:loadCompany, workspace:loadRooms, agents:loadAgents,
-    projects:loadProjects, knowledge:loadKnowledge, quality:loadQuality, integrations:loadIntegrations,
+    projects:loadProjects, knowledge:loadKnowledge, memory:loadMemory, quality:loadQuality, integrations:loadIntegrations,
     models:loadModels, usage:loadUsage, network:loadNetwork};
   return loaders[view]?.();
 }
@@ -789,6 +789,21 @@ $('#knowledge-upload').addEventListener('submit',async e=>{e.preventDefault();co
 $('#knowledge-text').addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget;try{await api('/api/knowledge/text',{method:'POST',body:json({title:f.elements.namedItem('title').value,text:f.elements.namedItem('text').value,scope:$('#knowledge-scope').value})});f.reset();toast('سند ذخیره شد');await loadKnowledge();}catch(err){handleError(err);}});
 $('#knowledge-search-form').addEventListener('submit',async e=>{e.preventDefault();const q=$('#knowledge-query').value.trim();if(!q)return;try{const data=await api(`/api/knowledge/search?q=${encodeURIComponent(q)}&top_k=8`);$('#knowledge-results').innerHTML='<p class="hint" style="margin:8px 0">نتایج جست‌وجو</p>'+((data.hits||[]).map(h=>`<div class="document-row"><b>${esc(h.title)}${h.page?` · صفحه ${number(h.page)}`:''} · ${esc(h.scope)}</b><p dir="auto">${esc(h.snippet)}</p></div>`).join('')||'<p class="hint">نتیجه‌ای یافت نشد.</p>');}catch(err){handleError(err);}});
 
+/* Shared semantic memory map */
+function renderMemoryPoint(item,{pending=false}={}){
+  const refs=(item.source_refs||[]).map(ref=>`<code>${esc(ref)}</code>`).join('، ')||'بدون ارجاع منبع';
+  return `<div class="stack-item"><div class="row-between"><b>${esc(item.entity||item.kind)} · ${esc(item.kind)}</b>${statusPill(item.status)}</div><p dir="auto">${esc(item.content)}</p><p class="hint">دامنه: ${esc(item.scope)} · اطمینان اعلام‌شده: ${number(Math.round(Number(item.confidence||0)*100))}٪ · منابع: ${refs}</p>${item.supersedes_id?`<p class="hint">نسخهٔ جایگزین‌شده: ${esc(item.supersedes_id)}</p>`:''}<div class="button-row">${pending?`<button class="secondary-btn" data-memory-revise="${esc(item.memory_id)}" data-memory-content="${esc(item.content)}" data-memory-confidence="${esc(item.confidence)}">اصلاح گزاره</button>${(item.source_refs||[]).length?`<button class="secondary-btn" data-memory-action="approve" data-memory-scope="company" data-memory-id="${esc(item.memory_id)}">تأیید برای کل شرکت</button>`:'<span class="hint">برای ارتقای شرکتی، ابتدا منبع معتبر اضافه کنید.</span>'}<button class="secondary-btn" data-memory-action="approve" data-memory-scope="keep" data-memory-id="${esc(item.memory_id)}">تأیید فقط در پروژه</button><button class="secondary-btn danger-btn" data-memory-action="reject" data-memory-id="${esc(item.memory_id)}">رد</button>`:`<button class="secondary-btn" data-memory-revise="${esc(item.memory_id)}" data-memory-content="${esc(item.content)}" data-memory-confidence="${esc(item.confidence)}">اصلاح و ثبت نسخهٔ تازه</button>`}<button class="link-btn" data-memory-history="${esc(item.memory_id)}">تاریخچه</button></div></div>`;
+}
+async function loadMemory(){
+  const pending=await api('/api/memory/pending?limit=200');
+  $('#memory-pending-count').textContent=`${number((pending.items||[]).length)} نامزد در انتظار بررسی`;
+  $('#memory-pending-list').innerHTML=(pending.items||[]).map(item=>renderMemoryPoint(item,{pending:true})).join('')||empty('spark','نامزدی برای بررسی نیست','پیشنهادهای منبع‌دار عامل‌ها اینجا می‌آیند.');
+}
+$('#memory-search-form').addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget,q=f.elements.namedItem('query').value.trim(),pid=f.elements.namedItem('project_id').value.trim();if(!q)return;try{const suffix=pid?`&project_id=${encodeURIComponent(pid)}`:'';const data=await api(`/api/memory/search?q=${encodeURIComponent(q)}${suffix}&top_k=12`);$('#memory-search-results').innerHTML=(data.items||[]).map(item=>renderMemoryPoint(item)).join('')||empty('search','نتیجه‌ای نیست','عبارت دیگری امتحان کنید یا شناسهٔ پروژه را بررسی کنید.');}catch(err){handleError(err);}});
+$('#memory-write-form').addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget,refs=f.elements.namedItem('source_refs').value.split(',').map(x=>x.trim()).filter(Boolean);try{await api('/api/memory/points',{method:'POST',body:json({kind:f.elements.namedItem('kind').value,entity:f.elements.namedItem('entity').value.trim(),content:f.elements.namedItem('content').value.trim(),scope:'company',source_refs:refs,confidence:1})});f.reset();toast('دانسته در حافظهٔ شرکت ثبت شد');await loadMemory();}catch(err){handleError(err);}});
+$('#memory-refresh').addEventListener('click',()=>loadMemory().then(()=>toast('نامزدهای حافظه تازه شدند')).catch(handleError));
+async function reviseMemory(button){const id=button.dataset.memoryRevise,current=button.dataset.memoryContent||'',content=window.prompt('متن اصلاح‌شدهٔ حافظه را بنویسید. منابع نسخهٔ فعلی حفظ می‌شوند:',current);if(content===null||content.trim()===current.trim()||content.trim().length<8)return;button.disabled=true;try{await api(`/api/memory/points/${encodeURIComponent(id)}/revise`,{method:'POST',body:json({content:content.trim(),confidence:Number(button.dataset.memoryConfidence)||0.8})});toast('نسخهٔ تازه ثبت شد؛ اگر نامزد بود همچنان منتظر تأیید می‌ماند');$('#memory-history').innerHTML='';await loadMemory();}catch(err){handleError(err);}finally{button.disabled=false;}}
+
 /* Quality, apps, models */
 function renderEvaluation(e){
   const reasons=Array.isArray(e.gate_reasons)?e.gate_reasons:[];
@@ -1037,6 +1052,9 @@ document.addEventListener('click',async e=>{const nav=e.target.closest('[data-vi
     catch(err){if(cancelled)toast('پروژه لغو شد؛ تازه‌سازی نمایش ناموفق بود، دوباره گزارش را باز کنید.',true);else if(stale)toast('وضعیت تغییر کرده و تازه‌سازی ناموفق بود؛ گزارش را دوباره باز کنید.',true);else handleError(err);}
     finally{cancelButton.disabled=false;}return;
   }
+  const reviseButton=e.target.closest('[data-memory-revise]');if(reviseButton){await reviseMemory(reviseButton);return;}
+  const historyButton=e.target.closest('[data-memory-history]');if(historyButton){historyButton.disabled=true;try{const data=await api(`/api/memory/points/${encodeURIComponent(historyButton.dataset.memoryHistory)}/history`);$('#memory-history').innerHTML=`<h4>تاریخچهٔ تغییرات</h4>`+(data.history||[]).map(event=>`<div class="stack-item"><div class="row-between"><b>${esc(event.action)} · ${esc(event.actor_id)}</b><span class="hint">${new Date(Number(event.created_at||0)*1000).toLocaleString('fa-IR')}</span></div><p dir="auto">${esc(event.data?.content||event.data?.replacement_id||'رویداد ثبت‌شده')}</p></div>`).join('')||empty('clock','تاریخچه‌ای ثبت نشده است','');}catch(err){handleError(err);}finally{historyButton.disabled=false;}return;}
+  const memoryAction=e.target.closest('[data-memory-action]');if(memoryAction){const id=memoryAction.dataset.memoryId,action=memoryAction.dataset.memoryAction;memoryAction.disabled=true;try{if(action==='approve'){await api(`/api/memory/points/${encodeURIComponent(id)}/approve`,{method:'POST',body:json({target_scope:memoryAction.dataset.memoryScope})});toast(memoryAction.dataset.memoryScope==='company'?'حافظه برای کل شرکت تأیید شد':'حافظهٔ پروژه تأیید شد');}else if(action==='reject'){await api(`/api/memory/points/${encodeURIComponent(id)}/reject`,{method:'POST',body:json({reason:'رد بنیان‌گذار'})});toast('نامزد حافظه رد شد');}await loadMemory();}catch(err){handleError(err);}finally{memoryAction.disabled=false;}return;}
   const approval=e.target.closest('[data-approval]');if(approval){try{await api(`/api/approvals/${encodeURIComponent(approval.dataset.approval)}/decision`,{method:'POST',body:json({approve:approval.dataset.approve==='true'})});toast('تصمیم شما ثبت شد');await loadQuality();}catch(err){handleError(err);}return;}
   const testApp=e.target.closest('[data-test-app]')?.dataset.testApp;if(testApp){const el=document.getElementById('app-result-'+testApp);el.textContent='در حال بررسی...';try{const r=await api(`/api/integrations/${encodeURIComponent(testApp)}/test`,{method:'POST'});el.innerHTML=`<p class="hint" dir="auto">${r.ok?'اتصال موفق: '+esc(r.text.slice(0,300)):'اتصال ناموفق: '+esc(r.error)}</p>`;}catch(err){handleError(err);}return;}
   const deleteApp=e.target.closest('[data-delete-app]')?.dataset.deleteApp;if(deleteApp&&confirm('این اتصال حذف شود؟')){try{await api(`/api/integrations/${encodeURIComponent(deleteApp)}`,{method:'DELETE'});toast('اتصال حذف شد');await loadIntegrations();}catch(err){handleError(err);}}

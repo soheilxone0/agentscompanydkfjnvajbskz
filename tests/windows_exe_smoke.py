@@ -139,8 +139,9 @@ def local_tls_model(root: Path) -> tuple[ThreadingHTTPServer, Path]:
 
 
 def request(base: str, path: str, *, method: str = "GET", token: str = "", payload=None,
-            data: bytes | None = None, content_type: str | None = None, expected: int = 200, timeout: int = 10):
-    headers = {}
+            data: bytes | None = None, content_type: str | None = None, expected: int = 200, timeout: int = 10,
+            headers: dict[str, str] | None = None):
+    headers = dict(headers or {})
     if token:
         headers["X-Founder-Token"] = token
     if payload is not None:
@@ -348,6 +349,33 @@ def run(executable: Path | None) -> None:
                     if name.endswith(".pdf"):
                         assert doc["pages"] == 1
                         pdf_id = doc["doc_id"]
+                checkpoint("shared_memory_map")
+                # The packaged build must serve the founder-curated memory map
+                # and the restricted MCP connector over real HTTP.
+                point = request(base, "/api/memory/points", method="POST", token=token, payload={
+                    "kind": "preference", "entity": "Reporting",
+                    "content": "Founder prefers concise reports that cite each material source.",
+                    "scope": "company", "confidence": 1.0})["item"]
+                found = request(base, "/api/memory/search?q=concise+reports+source", token=token)
+                assert found["items"] and found["items"][0]["memory_id"] == point["memory_id"]
+                history = request(base, f"/api/memory/points/{point['memory_id']}/history", token=token)
+                assert history["history"] and history["history"][0]["action"] == "created"
+                request(base, "/api/memory/points", method="POST", payload={
+                    "kind": "policy", "content": "A non-founder write must be refused."}, expected=403)
+                listing = request(base, "/mcp", method="POST", payload={
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+                    headers={"Authorization": "Bearer " + token})
+                assert {tool["name"] for tool in listing["result"]["tools"]} == {
+                    "memory_search", "vault_search", "memory_propose"}, listing
+                called = request(base, "/mcp", method="POST", payload={
+                    "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                    "params": {"name": "memory_search", "arguments": {
+                        "query": "concise reports source", "agent_id": "researcher"}}},
+                    headers={"Authorization": "Bearer " + token})
+                assert called["result"]["structuredContent"]["items"], called
+                vault = home / "data" / "vault" / "memory-map" / "company"
+                assert list(vault.glob(point["memory_id"] + ".md")), "memory Markdown was not mirrored"
+
                 study_id = request(base, "/api/document-studies", method="POST", token=token,
                                    payload={"doc_id": pdf_id, "agent_id": "researcher"})["study"]["study_id"]
                 request(base, f"/api/document-studies/{study_id}/advance", method="POST", token=token,

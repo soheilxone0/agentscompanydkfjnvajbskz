@@ -17,6 +17,7 @@ from typing import Any, Callable, Dict, Optional
 
 from ..core.llm import (build_llm, call_llm, model_output_truncated, parse_json, resolve_model_config,
                         safe_model_error, safe_model_error_code)
+from ..core.document_retry import MAX_AUTOMATIC_RETRIES, RETRY_BACKOFF_SECONDS
 from ..models import AgentProfile, AgentStatus, new_id, now_ts
 
 ASSESSMENT_VERSION = 1
@@ -325,15 +326,8 @@ class ReadinessEngine:
                 stop = budget.check()
                 if stop:
                     raise ReadinessDeferred(stop)
-                remaining = budget.max_tokens - budget.tokens
-                input_upper = len((system + prompt).encode("utf-8")) + 256
-                if remaining <= input_upper:
-                    raise ReadinessDeferred("Token budget insufficient for readiness assessment")
                 configured_limit = config.max_tokens or self.settings.llm_max_tokens
-                available_output = remaining - input_upper
-                output_limit = min(configured_limit, available_output)
-                limit_kind = ("budget" if available_output < configured_limit else
-                              "model_setting" if config.max_tokens is not None else "server_default")
+                input_upper = len((system + prompt).encode("utf-8")) + 256
                 def preflight():
                     if guard:
                         guard()
@@ -341,37 +335,66 @@ class ReadinessEngine:
                     if (current.status != AgentStatus.ACTIVE or self.fingerprint(current) != record["fingerprint"]
                             or not self._sources_current(record, current)):
                         raise ReadinessError("Agent configuration or sources changed during the assessment")
-                preflight()
-                budget.turns += 1
-                if checkpoint:
-                    checkpoint()
-                remaining_time = max(0.001, budget.max_seconds - budget.elapsed())
-                call_timeout = max(0.001, min(model_timeout, remaining_time))
-                record.update(stage="answer_model" if kind == "readiness_answer" else "review_model",
-                              stage_question_id=question_id,
-                              stage_timeout_seconds=round(call_timeout, 3),
-                              deadline_kind="model" if model_timeout <= remaining_time else "budget",
-                              stage_output_tokens=output_limit, stage_output_limit_kind=limit_kind,
-                              configured_output_tokens=configured_limit,
-                              stage_response_tokens_in=None, stage_response_tokens_out=None,
-                              stage_response_estimated=None, stage_truncated=None,
-                              stage_response_text_chars=None)
-                self._save(record)
-                response = await asyncio.wait_for(call_llm(llm,
-                    [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
-                    temperature=0.2, max_tokens=output_limit, json_mode=True, agent_id=agent_id,
-                    project_id=project_id, kind=kind, retries=0, preflight=preflight),
-                    timeout=call_timeout)
-                budget.tokens += response.tokens_in + response.tokens_out
-                record.update(stage_response_tokens_in=response.tokens_in, stage_response_tokens_out=response.tokens_out,
-                              stage_response_estimated=response.estimated,
-                              stage_truncated=model_output_truncated(response),
-                              stage_response_text_chars=len(response.text or ""))
-                self._save(record)
-                if checkpoint:
-                    checkpoint()
-                if guard:
-                    guard()
+                retries = 0
+                while True:
+                    remaining = budget.max_tokens - budget.tokens
+                    if remaining <= input_upper:
+                        raise ReadinessDeferred("Token budget insufficient for readiness assessment")
+                    available_output = remaining - input_upper
+                    output_limit = min(configured_limit, available_output)
+                    limit_kind = ("budget" if available_output < configured_limit else
+                                  "model_setting" if config.max_tokens is not None else "server_default")
+                    preflight()
+                    budget.turns += 1
+                    if checkpoint:
+                        checkpoint()
+                    remaining_time = max(0.001, budget.max_seconds - budget.elapsed())
+                    call_timeout = max(0.001, min(model_timeout, remaining_time))
+                    record.update(stage="answer_model" if kind == "readiness_answer" else "review_model",
+                                  stage_question_id=question_id,
+                                  stage_timeout_seconds=round(call_timeout, 3),
+                                  deadline_kind="model" if model_timeout <= remaining_time else "budget",
+                                  stage_output_tokens=output_limit, stage_output_limit_kind=limit_kind,
+                                  configured_output_tokens=configured_limit,
+                                  automatic_retries=retries, retry_wait_seconds=0,
+                                  stage_response_tokens_in=None, stage_response_tokens_out=None,
+                                  stage_response_estimated=None, stage_truncated=None,
+                                  stage_response_text_chars=None)
+                    self._save(record)
+                    response = await asyncio.wait_for(call_llm(llm,
+                        [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+                        temperature=0.2, max_tokens=output_limit, json_mode=True, agent_id=agent_id,
+                        project_id=project_id, kind=kind, retries=0, preflight=preflight),
+                        timeout=call_timeout)
+                    budget.tokens += response.tokens_in + response.tokens_out
+                    record.update(stage_response_tokens_in=response.tokens_in, stage_response_tokens_out=response.tokens_out,
+                                  stage_response_estimated=response.estimated,
+                                  stage_truncated=model_output_truncated(response),
+                                  stage_response_text_chars=len(response.text or ""))
+                    self._save(record)
+                    if checkpoint:
+                        checkpoint()
+                    if guard:
+                        guard()
+                    # Retry only known transient provider/transport failures.
+                    # Auth, quota, policy and unknown errors remain fail-closed.
+                    if (response.error and safe_model_error(response.error) in
+                            {"HTTP 429", "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504"}
+                            and retries < MAX_AUTOMATIC_RETRIES):
+                        retries += 1
+                        record.update(automatic_retries=retries,
+                                      automatic_retries_total=int(record.get("automatic_retries_total", 0)) + 1,
+                                      retry_wait_seconds=RETRY_BACKOFF_SECONDS,
+                                      retry_reason=safe_model_error(response.error))
+                        self._save(record)
+                        if checkpoint:
+                            checkpoint()
+                        await budget.wait_for(asyncio.sleep(RETRY_BACKOFF_SECONDS),
+                                              timeout=RETRY_BACKOFF_SECONDS + 0.25)
+                        if guard:
+                            guard()
+                        continue
+                    break
                 # Reasoning models can exhaust the output cap before returning
                 # any visible text. A known length stop is still truncation,
                 # not an uninformative "no text" provider error.

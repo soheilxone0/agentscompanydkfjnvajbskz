@@ -547,3 +547,24 @@ async def test_project_owned_study_excludes_other_claims_and_cross_connection_ca
     assert study["status"] == "interrupted" and "billed" in study["last_error"]
     assert service.get_project(pid).status.value == "cancelled"
     assert not any(u["kind"] == "plan" for u in service.db.list_usage(project_id=pid))
+
+
+def test_agent_turn_retrieves_exact_founder_document_source_by_relevance(client, company):
+    service = company["service"]
+    source = ("Operating rule: reach 84 percent gross margin before expanding. "
+              "The retention review happens every 30 days and requires founder approval.")
+    created = client.post("/api/ceo/document", files={
+        "file": ("operating-plan.txt", source.encode(), "text/plain")})
+    assert created.status_code == 200, created.text
+    pid, doc_id = created.json()["project"]["project_id"], created.json()["document"]["doc_id"]
+    report = wait_project(client, service, pid)
+    assert report["project"]["metadata"]["ceo_document_processing"]["phase"] == "planned"
+    project = service.get_project(pid)
+    agent_id = next(aid for aid in project.team if aid != "ceo")
+
+    context = service.engine._founder_document_context(
+        project, agent_id, query="What margin is required before expansion?", include_evidence=True)
+    assert "84 percent gross margin" in context
+    assert "DIRECT SOURCE EXCERPTS" in context
+    assert doc_id in {citation.doc_id for citation in service.knowledge.search(
+        "margin before expansion", agent_id=agent_id, project_id=pid, doc_ids=[doc_id])}

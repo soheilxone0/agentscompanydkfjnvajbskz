@@ -1256,6 +1256,7 @@ def create_app() -> FastAPI:
     from .tool_discovery import discovery_router
     from .native_apps import native_router
     from .document_study import study_router
+    from .memory import memory_router
     from ..core.native_apps import NativeManager
     native_manager = NativeManager(service, settings)
     study_manager = service.document_study
@@ -1265,6 +1266,7 @@ def create_app() -> FastAPI:
     app.router.routes.extend(discovery_router(service, settings).routes)
     app.router.routes.extend(native_router(native_manager).routes)
     app.router.routes.extend(study_router(study_manager).routes)
+    app.router.routes.extend(memory_router(service, settings).routes)
 
     @app.on_event("startup")
     async def recover_native_jobs():

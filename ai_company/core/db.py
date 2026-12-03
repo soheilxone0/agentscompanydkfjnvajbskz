@@ -67,6 +67,38 @@ CREATE TABLE IF NOT EXISTS messages (
     created_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_messages_room ON messages(room_id, created_at);
+CREATE TABLE IF NOT EXISTS episodic_memory_vectors (
+    message_id TEXT PRIMARY KEY,
+    room_id TEXT NOT NULL,
+    vector BLOB NOT NULL,
+    text_sha256 TEXT NOT NULL,
+    FOREIGN KEY(message_id) REFERENCES messages(message_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_episodic_memory_room ON episodic_memory_vectors(room_id);
+CREATE TABLE IF NOT EXISTS memory_map_items (
+    memory_id TEXT PRIMARY KEY,
+    scope TEXT NOT NULL,
+    status TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    entity TEXT NOT NULL DEFAULT '',
+    content TEXT NOT NULL,
+    sources TEXT NOT NULL DEFAULT '[]',
+    embedding BLOB NOT NULL,
+    content_sha256 TEXT NOT NULL,
+    data TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_memory_map_scope_status ON memory_map_items(scope,status,updated_at);
+CREATE TABLE IF NOT EXISTS memory_map_events (
+    event_id TEXT PRIMARY KEY,
+    memory_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    data TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_memory_map_events ON memory_map_events(memory_id,created_at);
 CREATE TABLE IF NOT EXISTS artifacts (
     artifact_id TEXT PRIMARY KEY,
     project_id TEXT,
@@ -307,6 +339,15 @@ class Database:
         with self._lock:
             conn = self._conn()
             conn.executescript(SCHEMA)
+            # FTS5 narrows episodic RAG to relevant archived messages instead
+            # of rescanning a whole room on every turn. Keep a safe vector-scan
+            # fallback for SQLite builds without FTS5.
+            try:
+                conn.execute("CREATE VIRTUAL TABLE IF NOT EXISTS episodic_memory_fts "
+                             "USING fts5(message_id UNINDEXED,room_id UNINDEXED,content,tokenize='unicode61')")
+                self.fts_memory_enabled = True
+            except sqlite3.OperationalError:
+                self.fts_memory_enabled = False
             # Early bridge previews did not store the private thread owner.
             # Do not silently reuse those mappings: the blank value fails the
             # ownership check until an operator explicitly resolves the mapping.
@@ -709,27 +750,52 @@ class Database:
 
     # ----------------------------------------------------------------- messages
     def save_message(self, message, project_id: Optional[str] = None) -> None:
-        self.execute(
-            "INSERT INTO messages (message_id, room_id, project_id, sender_id, data, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(message_id) DO UPDATE SET data=excluded.data",
-            (message.message_id, message.room_id, project_id, message.sender_id,
-             self.dump(message), message.created_at),
-        )
+        from .episodic_memory import text_digest, vector_bytes
+        text = str(message.text or "")
+        packed, digest = vector_bytes(text), text_digest(text)
+        with self.transaction() as conn:
+            conn.execute(
+                "INSERT INTO messages (message_id, room_id, project_id, sender_id, data, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(message_id) DO UPDATE SET data=excluded.data",
+                (message.message_id, message.room_id, project_id, message.sender_id,
+                 self.dump(message), message.created_at),
+            )
+            conn.execute("INSERT INTO episodic_memory_vectors(message_id,room_id,vector,text_sha256) VALUES(?,?,?,?) "
+                         "ON CONFLICT(message_id) DO UPDATE SET room_id=excluded.room_id,vector=excluded.vector,"
+                         "text_sha256=excluded.text_sha256",
+                         (message.message_id, message.room_id, packed, digest))
+            if getattr(self, "fts_memory_enabled", False):
+                conn.execute("DELETE FROM episodic_memory_fts WHERE message_id=?", (message.message_id,))
+                conn.execute("INSERT INTO episodic_memory_fts(message_id,room_id,content) VALUES(?,?,?)",
+                             (message.message_id, message.room_id, text))
 
     def save_message_if_project_active(self, message, project_id: str) -> bool:
-        """Insert a new model response only if its project is not cancelled.
+        """Insert a model response and its RAG point only while the project is active.
 
-        The predicate and insert are a single SQLite statement; a cancellation
-        committed before the insert wins even on another database connection.
+        The project-state predicate and both durable writes share one SQLite
+        transaction; cancellation committed before the insert wins.
         """
-        cursor = self.execute(
-            "INSERT INTO messages (message_id, room_id, project_id, sender_id, data, created_at) "
-            "SELECT ?,?,?,?,?,? WHERE EXISTS "
-            "(SELECT 1 FROM projects WHERE project_id=? AND status IS NOT 'cancelled')",
-            (message.message_id, message.room_id, project_id, message.sender_id,
-             self.dump(message), message.created_at, project_id),
-        )
-        return cursor.rowcount == 1
+        from .episodic_memory import text_digest, vector_bytes
+        text = str(message.text or "")
+        packed, digest = vector_bytes(text), text_digest(text)
+        with self.transaction() as conn:
+            cursor = conn.execute(
+                "INSERT INTO messages (message_id, room_id, project_id, sender_id, data, created_at) "
+                "SELECT ?,?,?,?,?,? WHERE EXISTS "
+                "(SELECT 1 FROM projects WHERE project_id=? AND status IS NOT 'cancelled')",
+                (message.message_id, message.room_id, project_id, message.sender_id,
+                 self.dump(message), message.created_at, project_id),
+            )
+            if cursor.rowcount == 1:
+                conn.execute("INSERT INTO episodic_memory_vectors(message_id,room_id,vector,text_sha256) VALUES(?,?,?,?) "
+                             "ON CONFLICT(message_id) DO UPDATE SET room_id=excluded.room_id,vector=excluded.vector,"
+                             "text_sha256=excluded.text_sha256",
+                             (message.message_id, message.room_id, packed, digest))
+                if getattr(self, "fts_memory_enabled", False):
+                    conn.execute("DELETE FROM episodic_memory_fts WHERE message_id=?", (message.message_id,))
+                    conn.execute("INSERT INTO episodic_memory_fts(message_id,room_id,content) VALUES(?,?,?)",
+                                 (message.message_id, message.room_id, text))
+            return cursor.rowcount == 1
 
     def get_message(self, message_id: str) -> Optional[Dict[str, Any]]:
         rows = self.query("SELECT data FROM messages WHERE message_id=?", (message_id,))

@@ -18,6 +18,9 @@ import json
 import logging
 import math
 import re
+import shutil
+import tempfile
+import os
 import zipfile
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
@@ -292,11 +295,32 @@ class KnowledgeBase:
         raw = path.read_bytes()
         pages = _extract_pdf_pages(raw, self.settings.max_document_chars) if path.suffix.lower() == ".pdf" else None
         text = "\n".join(pages) if pages is not None else _extract_text(path, raw, self.settings.max_document_chars)
-        return self.add_document(
+        doc = self.add_document(
             title=title or path.stem.replace("_", " ").replace("-", " ").title(),
             text=text, scope=scope, source=str(path), kind=path.suffix.lstrip(".").lower(),
             tags=tags, allowed_agents=allowed_agents, pages=pages,
         )
+        # Keep the original file in the local Obsidian-compatible vault as well
+        # as in the indexed database. Copy only after successful extraction and
+        # indexing; a mirror failure never invalidates the source-of-truth doc.
+        try:
+            bucket = re.sub(r"[^A-Za-z0-9_-]", "_", scope)[:120] or "shared"
+            folder = self.settings.memory_vault_dir / "documents" / bucket
+            folder.mkdir(parents=True, exist_ok=True)
+            safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", path.name)[:160] or "source.bin"
+            target = folder / f"{doc.doc_id}_{safe_name}"
+            if path.resolve() != target.resolve():
+                fd, temporary = tempfile.mkstemp(prefix=".source-", suffix=".tmp", dir=folder)
+                os.close(fd)
+                try:
+                    shutil.copyfile(path, temporary)
+                    os.replace(temporary, target)
+                finally:
+                    if os.path.exists(temporary):
+                        os.unlink(temporary)
+        except OSError as exc:
+            logger.warning("Could not mirror source document to local vault (%s)", type(exc).__name__)
+        return doc
 
     def ingest_directory(self, directory: Path, scope: str = "shared") -> List[KnowledgeDoc]:
         docs, seen = [], set()
@@ -366,6 +390,7 @@ class KnowledgeBase:
         *,
         traffic_project_id: Optional[str] = None,
         traffic_kind: str = "knowledge_retrieval",
+        doc_ids: Optional[List[str]] = None,
     ) -> List[Citation]:
         if not query.strip():
             return []
@@ -392,6 +417,11 @@ class KnowledgeBase:
         else:
             search_scopes = sorted(set(scopes or [d.scope for d in self.list_docs()] or ["shared"]))
         rows = self.db.list_chunks(search_scopes)
+        if doc_ids is not None:
+            requested_docs = {doc_id for doc_id in doc_ids if isinstance(doc_id, str)}
+            if not requested_docs:
+                return []
+            rows = [row for row in rows if row["doc_id"] in requested_docs]
         docs = {d.doc_id: d for d in self.list_docs()}
         if not rows:
             return []
@@ -445,13 +475,16 @@ class KnowledgeBase:
                        agent_id: Optional[str] = None, top_k: int = 4,
                        project_id: Optional[str] = None, *,
                        traffic_project_id: Optional[str] = None,
-                       traffic_kind: str = "knowledge_retrieval") -> Dict[str, Any]:
+                       traffic_kind: str = "knowledge_retrieval",
+                       doc_ids: Optional[List[str]] = None) -> Dict[str, Any]:
         citations = self.search(query, scopes=scopes, agent_id=agent_id, top_k=top_k, project_id=project_id,
-                                traffic_project_id=traffic_project_id, traffic_kind=traffic_kind)
+                                traffic_project_id=traffic_project_id, traffic_kind=traffic_kind,
+                                doc_ids=doc_ids)
         if not citations:
             return {"text": "", "citations": []}
         text = "\n\n".join(
-            f"[{i+1}] {c.title} (scope={c.scope}, page={c.page if c.page is not None else 'not recorded'}, score={c.score})\n{c.snippet}"
+            f"[{i+1}] {c.title} (doc_id={c.doc_id}, chunk_id={c.chunk_id}, scope={c.scope}, "
+            f"page={c.page if c.page is not None else 'not recorded'}, score={c.score})\n{c.snippet}"
             for i, c in enumerate(citations)
         )
         return {"text": text, "citations": [c.model_dump() for c in citations]}

@@ -87,6 +87,9 @@ class Settings:
     # Fail closed unless a founder explicitly opts out for an isolated demo.
     # There is no default password: operators must provision their own secret.
     founder_token: str = field(default_factory=lambda: _env_str("COMPANY_FOUNDER_TOKEN", ""))
+    # Scoped bearer for memory MCP clients: read/search and project proposals
+    # only. It cannot approve, promote or manage other company resources.
+    memory_connector_token: str = field(default_factory=lambda: _env_str("COMPANY_MEMORY_CONNECTOR_TOKEN", ""), repr=False)
     require_founder_token: bool = field(
         default_factory=lambda: _env_bool("COMPANY_REQUIRE_FOUNDER_TOKEN", True)
     )
@@ -126,8 +129,13 @@ class Settings:
     def uploads_dir(self) -> Path:
         return self.data_dir / "uploads"
 
+    @property
+    def memory_vault_dir(self) -> Path:
+        """Local Obsidian-compatible mirror for original files and memory notes."""
+        return Path(_env_str("COMPANY_MEMORY_VAULT_DIR", str(self.data_dir / "vault"))).expanduser()
+
     def ensure_dirs(self) -> None:
-        for path in (self.data_dir, self.artifacts_dir, self.uploads_dir):
+        for path in (self.data_dir, self.artifacts_dir, self.uploads_dir, self.memory_vault_dir):
             path.mkdir(parents=True, exist_ok=True)
 
 
