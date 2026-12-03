@@ -5,7 +5,7 @@ The default `mock` provider produces deterministic simulated output for tests an
 | Provider | Endpoint |
 |---|---|
 | `openai-compatible` and aliases | Explicit `/v1` base URL for Ollama, llama.cpp, vLLM, etc. |
-| `ollama` / `local` | Defaults to `http://127.0.0.1:11434/v1` on the **server's** network |
+| `ollama` / `local` | Defaults to `http://127.0.0.1:11434/v1` on the **server's** network; **no API key is required** |
 | `openai` | Defaults to OpenAI's endpoint if no base URL is given |
 | `arena` | Arena's OpenAI-compatible `https://api.arena.ai/v1`; discovery and chat require an Arena API key and eligible models |
 | `anthropic` / `claude` | Defaults to Anthropic's endpoint; key required |
@@ -64,6 +64,38 @@ A successful model listing is not evidence that inference is funded or authorize
 
 The integration has been exercised with HTTP doubles and a loopback stub, **not a real Arena account**. If migrating a saved `openai-compatible` configuration to the `arena` preset, re-enter the key for the new provider binding even when the URL is unchanged. Never share a real key in chat or put it in a URL.
 
+## Two ways to run a model: a key or a local model
+
+Every model setting in this project accepts either path, and both live in the
+same **Models** form:
+
+| | Cloud provider | Local model |
+|---|---|---|
+| What you need | account + API key | the model running on your own computer |
+| Internet | required | not required after the model is downloaded |
+| Cost per call | provider pricing | electricity only |
+| Key field | required (Anthropic refuses to start without one) | **not needed**; select **لوکال / Ollama** and the field is disabled |
+| Default URL | provider URL | `http://127.0.0.1:11434/v1` |
+| Privacy | prompt leaves the machine | prompt stays on the machine |
+
+**Detecting a local server.** In **Models**, press **جست‌وجوی مدل لوکال**.
+The server checks only loopback ports (11434 Ollama, 1234 LM Studio, 8080
+llama.cpp/LocalAI, 8000 vLLM, 5000 text-generation-webui), never your LAN or
+the internet, and lists the models each one reports. `GET /api/model/local`
+returns the same data; an empty answer is reported as "nothing found" with
+install instructions, never as a silent success.
+
+**Context window on Ollama.** Ollama's OpenAI-compatible endpoint ignores the
+`num_ctx` request parameter and falls back to its own default (4096 tokens at
+the time of writing), which silently truncates long documents. When the
+destination is Ollama — by provider label or by a loopback `:11434` URL — the
+app sends `options: {"num_ctx": N}` using the saved **context window** value.
+Other compatible servers reject unknown keys, so they never receive it. Set
+the context window to the value your model was loaded with; a value larger
+than the model supports is rejected or clamped by the server, not by us.
+`OLLAMA_CONTEXT_LENGTH` or a Modelfile `PARAMETER num_ctx` is an alternative
+that changes the server default for every client.
+
 ## Local OpenAI-compatible server
 
 Install your model server and a suitably licensed model separately. For example, once Ollama is running and the model is installed:
@@ -73,8 +105,8 @@ export COMPANY_FOUNDER_TOKEN="$(python -c 'import secrets; print(secrets.token_u
 export COMPANY_LLM_PROVIDER=openai-compatible
 export COMPANY_LLM_BASE_URL=http://127.0.0.1:11434/v1
 export COMPANY_LLM_MODEL=llama3.1:8b
-# Optional, only if the service needs a bearer key:
-# export COMPANY_LLM_API_KEY=...
+# No key: a local server does not need one. COMPANY_LLM_API_KEY is optional
+# and only sent when set, so a cloud key is never shipped to a local server.
 python -m ai_company.server
 ```
 

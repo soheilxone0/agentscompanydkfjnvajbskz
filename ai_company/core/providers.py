@@ -23,7 +23,14 @@ import httpx
 # interchangeable. Addresses remain editable in the founder console.
 PRESETS: List[Dict[str, str]] = [
     {"id": "mock", "label": "Mock (آزمایشی)", "base_url": "", "model_hint": "company-mock-1"},
-    {"id": "ollama", "label": "Ollama (محلی)", "base_url": "http://127.0.0.1:11434/v1", "model_hint": "llama3.1:8b"},
+    # ``local`` is the entry a non-technical founder should pick: it explains
+    # in one label that no key and no internet are needed. ``ollama`` stays for
+    # anyone who already knows the name.
+    {"id": "local", "label": "لوکال / Ollama — بدون کلید و بدون اینترنت",
+     "base_url": "http://127.0.0.1:11434/v1", "model_hint": "llama3.1:8b",
+     "needs_key": "no", "hint": "مدل روی همین کامپیوتر اجرا می‌شود؛ کلید API لازم نیست."},
+    {"id": "ollama", "label": "Ollama (محلی)", "base_url": "http://127.0.0.1:11434/v1", "model_hint": "llama3.1:8b",
+     "needs_key": "no", "hint": "مدل روی همین کامپیوتر اجرا می‌شود؛ کلید API لازم نیست."},
     {"id": "openai-compatible", "label": "سازگار با OpenAI (آدرس دلخواه)", "base_url": "", "model_hint": ""},
     {"id": "openai", "label": "OpenAI", "base_url": "https://api.openai.com/v1", "model_hint": ""},
     {"id": "arena", "label": "Arena.ai", "base_url": "https://api.arena.ai/v1", "model_hint": "coding-router-preview"},
@@ -73,6 +80,59 @@ def _openrouter_free(row: Dict[str, Any], provider: str, base_url: str) -> bool:
         return bool(values) and all(value.is_finite() and value == 0 for value in values)
     except (InvalidOperation, TypeError, ValueError):
         return False
+
+
+# Ports a local model server normally listens on, in probe order. Ollama is
+# first because it is the default in this project's guides; the others are
+# common OpenAI-compatible local servers (LM Studio, llama.cpp, vLLM,
+# text-generation-webui, LocalAI).
+LOCAL_PORTS = [
+    (11434, "Ollama"),
+    (1234, "LM Studio"),
+    (8080, "llama.cpp / LocalAI"),
+    (8000, "vLLM"),
+    (5000, "text-generation-webui"),
+]
+
+_LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]")
+
+
+async def probe_local_models() -> List[Dict[str, object]]:
+    """Ask local model servers what they are serving.
+
+    Founder-initiated only, and deliberately loopback-only: it never scans the
+    LAN or the internet. A closed port is silent, a server that answers is
+    reported with its model names so the console can offer them.
+    """
+    import httpx
+
+    found: List[Dict[str, object]] = []
+    async with httpx.AsyncClient(timeout=2.5) as client:
+        for port, label in LOCAL_PORTS:
+            for host in _LOCAL_HOSTS[:2]:
+                base = f"http://{host}:{port}"
+                try:
+                    response = await client.get(base + "/v1/models")
+                except Exception:
+                    continue
+                if response.status_code != 200:
+                    continue
+                try:
+                    payload = response.json()
+                except ValueError:
+                    continue
+                rows = payload.get("data") if isinstance(payload, dict) else None
+                models = []
+                for row in rows or []:
+                    name = str((row or {}).get("id") or "").strip()
+                    if name and name not in models:
+                        models.append(name)
+                provider = "ollama" if port == 11434 else "openai-compatible"
+                found.append({"base_url": base + "/v1", "label": label, "provider": provider,
+                              "models": models[:200], "model_count": len(models),
+                              "needs_key": False, "port": port})
+                break
+    return found
 
 
 class DiscoveryError(ValueError):

@@ -39,6 +39,7 @@ Base URL `http://localhost:8088`; interactive OpenAPI documentation at `/docs`. 
 | GET/PUT | `/api/model/shared` | Shared model and encrypted key |
 | POST | `/api/model/test` | Real connection check; `simulated` marks mock |
 | GET/POST | `/api/model/presets`, `/api/model/discover` | Presets and bounded `/models` lookup for the saved or explicitly previewed shared/agent destination; auth required |
+| GET | `/api/model/local` | Founder-only detection of model servers on this machine. Probes loopback only (11434, 1234, 8080, 8000, 5000), returns `{servers, found, hint}` with each server's `models`; a closed port is silence, not an error |
 | POST | `/api/tools/github/search`, `/api/tools/github/inspect` | Founder-initiated public repository search and selected-agent README assessment; no install or execution |
 | GET/PUT | `/api/native-apps`, `/api/native-apps/{app_id}` | List and founder-register a trusted executable with explicit per-agent grants |
 | POST | `/api/native-apps/blender/install`, `/api/native-apps/blender/prepare` | Explicitly confirmed pinned Blender install, or agent's bounded scene proposal |

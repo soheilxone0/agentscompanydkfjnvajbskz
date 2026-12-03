@@ -179,6 +179,22 @@ Recommend missing roles only; do not claim they have been hired. The founder mus
         from ..core.providers import PRESETS
         return {"providers": PRESETS}
 
+    @router.get("/api/model/local", tags=["models"])
+    async def local_models(x_founder_token: Optional[str] = Header(default=None)):
+        """Detect model servers running on this computer.
+
+        Loopback only (never the LAN or the internet), short timeout, and
+        one click for the console: if something is listening, the founder can
+        select its models instead of typing a URL from memory.
+        """
+        service.auth.require_founder_or_session(x_founder_token)
+        from ..core.providers import probe_local_models
+        servers = await probe_local_models()
+        return {"servers": servers, "found": bool(servers),
+                "hint": "" if servers else
+                "No local model server answered. Start Ollama (or LM Studio) and retry; "
+                "local models run on this computer and need no API key."}
+
     def preview_model_config(payload, *, clear_key: bool = False):
         """Resolve an unsaved form without loading any model credential."""
         from ..core.model_network import validate_model_network_route

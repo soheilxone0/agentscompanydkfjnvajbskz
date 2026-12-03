@@ -569,3 +569,126 @@ def test_malformed_new_model_keys_are_rejected_without_reusing_saved_or_changing
     invalid_url = client.post("/api/model/discover", headers=headers, json={
         "provider": "tokenrouter-com", "base_url": "https://example.com:not-a-port/v1", "api_key": "temp"})
     assert invalid_url.status_code == 400 and len(seen) == 1
+
+
+# --- Local models: no key, and the context window actually reaches Ollama ---
+
+def test_local_provider_needs_no_api_key(company):
+    """A founder with no account anywhere must still be able to run a model."""
+    from ai_company.core.llm import build_llm, model_credential_audience
+    from ai_company.models import ModelConfig
+    for provider in ("local", "ollama"):
+        cfg = ModelConfig(provider=provider, model="llama3.1:8b")
+        llm = build_llm(company["settings"], cfg, db=company["service"].db)
+        assert llm.base_url == "http://127.0.0.1:11434/v1"
+        assert llm.api_key == ""          # nothing was demanded, nothing is sent
+        assert llm.is_ollama is True
+    # The audience is bound to the destination, so a cloud key is never
+    # shipped to a local server and vice versa.
+    assert json.loads(model_credential_audience("local", None)) == [
+        "local", "http://127.0.0.1:11434/v1"]
+
+
+def test_context_window_reaches_ollama_but_not_other_servers(monkeypatch):
+    from ai_company.core.llm import OpenAICompatibleLLM
+
+    seen = []
+    def handler(req):
+        seen.append(json.loads(req.content))
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}],
+                                         "usage": {"prompt_tokens": 1, "completion_tokens": 1}})
+    mock_http(monkeypatch, handler)
+
+    local = OpenAICompatibleLLM("llama3.1:8b", "http://127.0.0.1:11434/v1", "",
+                                provider_label="local", context_window=32768)
+    asyncio.run(local.chat([{"role": "user", "content": "hi"}]))
+    assert seen[-1]["options"] == {"num_ctx": 32768}
+
+    cloud = OpenAICompatibleLLM("gpt-4o", "https://api.openai.com/v1", "k",
+                                context_window=32768)
+    asyncio.run(cloud.chat([{"role": "user", "content": "hi"}]))
+    assert "options" not in seen[-1]      # unknown keys would be rejected
+    assert "num_ctx" not in json.dumps(seen[-1])
+
+
+def test_ollama_is_detected_by_label_or_port_only():
+    from ai_company.core.llm import looks_like_ollama
+
+    assert looks_like_ollama("http://127.0.0.1:11434/v1")
+    assert looks_like_ollama(None, "ollama") and looks_like_ollama(None, "local")
+    # A remote server on the same port is not Ollama, and a cloud hostnever is.
+    assert not looks_like_ollama("http://192.168.1.9:11434/v1")
+    assert not looks_like_ollama("https://api.openai.com/v1", "openai")
+
+
+def test_local_detection_reports_servers_and_models(client, company, monkeypatch):
+    headers = auth(company)
+
+    def handler(req):
+        if req.url.port == 11434 and req.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "qwen3.5:8b"}, {"id": "gemma4:12b"}]})
+        raise httpx.ConnectError("closed", request=req)
+    mock_http(monkeypatch, handler)
+
+    body = client.get("/api/model/local", headers=headers).json()
+    assert body["found"] is True and len(body["servers"]) == 1
+    server = body["servers"][0]
+    assert server["label"] == "Ollama" and server["needs_key"] is False
+    assert server["models"] == ["qwen3.5:8b", "gemma4:12b"]
+    assert server["base_url"] == "http://127.0.0.1:11434/v1"
+
+
+def test_local_detection_is_honest_when_nothing_is_running(client, company, monkeypatch):
+    headers = auth(company)
+
+    def handler(req):
+        raise httpx.ConnectError("nothing listening", request=req)
+    mock_http(monkeypatch, handler)
+
+    body = client.get("/api/model/local", headers=headers).json()
+    assert body["found"] is False and body["servers"] == []
+    # The hint must tell a beginner what to do, not just report a failure.
+    assert "Ollama" in body["hint"] and "no API key" in body["hint"]
+
+
+def test_local_detection_requires_founder(client, company):
+    company["settings"].require_founder_token = True
+    company["settings"].founder_token = "test-founder"
+    assert client.get("/api/model/local").status_code in (401, 403)
+
+
+def test_local_preset_is_visible_and_marks_itself_keyless():
+    from ai_company.core.providers import PRESETS
+
+    by_id = {p["id"]: p for p in PRESETS}
+    assert by_id["local"]["needs_key"] == "no"
+    assert by_id["local"]["base_url"] == "http://127.0.0.1:11434/v1"
+    assert "کلید" in by_id["local"]["label"]      # the menu itself says it
+
+
+def test_saved_context_window_travels_from_the_form_to_the_local_server(client, company, monkeypatch):
+    """The end-to-end version of the bug: a saved window must actually be sent.
+
+    Saving used to accept a context window and then silently drop it, so a
+    long document was truncated by Ollama's 4096-token default with no error
+    anywhere in the UI.
+    """
+    headers = auth(company)
+    seen = []
+    def handler(req):
+        if req.method == "PUT" or req.url.path.endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": "qwen3.5:8b"}]})
+        seen.append(json.loads(req.content))
+        return httpx.Response(200, json={"choices": [{"message": {"content": "hi"}}],
+                                         "usage": {"prompt_tokens": 1, "completion_tokens": 1}})
+    mock_http(monkeypatch, handler)
+
+    saved = client.put("/api/model/shared", headers=headers, json={
+        "provider": "local", "model": "qwen3.5:8b", "context_window": 32768,
+        "apply_to_all": True})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["has_shared_key"] is False   # nothing was needed
+
+    tested = client.post("/api/model/test", headers=headers, json={})
+    assert tested.status_code == 200 and tested.json()["ok"] is True, tested.text
+    assert seen and seen[-1]["options"] == {"num_ctx": 32768}

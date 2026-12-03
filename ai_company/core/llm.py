@@ -23,6 +23,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -973,9 +974,17 @@ class OpenAICompatibleLLM:
     """Any /chat/completions endpoint (OpenAI, Ollama, vLLM, LM Studio, Groq...)."""
 
     def __init__(self, model: str, base_url: str, api_key: str = "", timeout: float = 90.0,
-                 provider_label: str = "openai-compatible", db=None, network_route: str = "auto"):
+                 provider_label: str = "openai-compatible", db=None, network_route: str = "auto",
+                 context_window: Optional[int] = None):
         from .model_network import validate_model_network_route
         self.model = model
+        # Ollama's OpenAI-compatible endpoint silently ignores num_ctx and
+        # falls back to a small default (4096 tokens at the time of writing),
+        # which truncates long documents without any error. The window is
+        # therefore sent as Ollama's own ``options`` payload. Other servers
+        # reject unknown keys, so this is never sent to them.
+        self.context_window = context_window
+        self.is_ollama = looks_like_ollama(base_url, provider_label)
         self.base_url = (base_url or "https://api.openai.com/v1").rstrip("/")
         self.api_key = api_key
         self.timeout = timeout
@@ -1008,6 +1017,11 @@ class OpenAICompatibleLLM:
             body["reasoning_effort"] = "low"
         if tools:
             body["tools"] = tools
+        if self.is_ollama and self.context_window:
+            # Ollama extension: keeps the prompt from being truncated. The
+            # standard OpenAI fields stay untouched, so this is also accepted
+            # by Ollama versions that ignore it.
+            body["options"] = {"num_ctx": int(self.context_window)}
         text = ""
         raw: Dict[str, Any] = {}
         error = ""
@@ -1123,6 +1137,25 @@ class AnthropicLLM:
                            tokens_out=int(usage["output_tokens"]) if usage.get("output_tokens") is not None else estimate_tokens(text),
                            estimated=usage.get("input_tokens") is None or usage.get("output_tokens") is None,
                            latency_ms=int((time.time() - started) * 1000), raw=raw if isinstance(raw, dict) else {}, error=error)
+
+
+def looks_like_ollama(base_url: Optional[str], provider_label: str = "") -> bool:
+    """Recognise an Ollama endpoint so its extensions can be used safely.
+
+    Ollama is identified by its provider label/preset or by the default port,
+    never by guessing from a model name: a wrong guess would send a key that
+    another server refuses.
+    """
+    if (provider_label or "").lower() in {"ollama", "local"}:
+        return True
+    if not base_url:
+        return False
+    try:
+        parsed = urlsplit(base_url)
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").lower()
+    return parsed.port == 11434 and host in {"127.0.0.1", "localhost", "0.0.0.0", "::1"}
 
 
 def model_credential_audience(provider: str, base_url: Optional[str]) -> str:
@@ -1251,7 +1284,8 @@ def build_llm(settings: Settings, model_cfg: Optional[ModelConfig] = None, *, db
     if not base_url:
         raise ValueError("Set a model base URL for this provider")
     return OpenAICompatibleLLM(model, base_url, api_key or "", settings.llm_timeout,
-                               provider_label=provider, db=db, network_route=cfg.network_route)
+                               provider_label=provider, db=db, network_route=cfg.network_route,
+                               context_window=cfg.context_window)
 
 
 async def call_llm(

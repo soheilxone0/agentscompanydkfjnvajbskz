@@ -453,7 +453,8 @@ def run(executable: Path | None) -> None:
                     for script in ("browser_model_settings.cjs", "browser_document_workflow.cjs", "browser_readiness_usage.cjs",
                                    "browser_departmental.cjs", "browser_recovery_layout.cjs", "browser_live_document.cjs",
                                    "browser_memory_map.cjs", "ui_harness_selftest.cjs",
-                                   "ui_knowledge_upload.cjs", "ui_media_console.cjs"):
+                                   "ui_knowledge_upload.cjs", "ui_media_console.cjs",
+                                   "ui_local_model.cjs"):
                         checkpoint(f"starting {script}")
                         browser = subprocess.run(["node", str(ROOT / "tests" / script)],
                                                  cwd=ROOT, env=browser_env, capture_output=True, text=True, timeout=180)
