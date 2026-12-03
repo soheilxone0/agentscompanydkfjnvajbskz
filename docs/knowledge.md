@@ -13,7 +13,7 @@ There is no extension allowlist and no "this kind is supported, that kind is not
 | XLSX / XLSM | `openpyxl` read-only, every sheet and its name. Formula results are used when the file stores them; a file written by a script has none, so the formula text is kept and counted in the warnings instead of leaving a silent blank |
 | PPTX | `python-pptx`, every slide, shape and table text |
 | Images (PNG, JPEG, WebP, GIF, BMP, TIFF) | OCR when a provider is configured; otherwise metadata and a clear warning |
-| Audio / video (MP3, WAV, M4A, OGG, FLAC, OPUS, AAC, MP4, MKV, MOV, AVI, WebM) | Container metadata via `mutagen` (duration, title, artist, codec, sample rate); a transcript needs a separate speech-to-text model |
+| Audio / video | Container metadata via `mutagen` (duration, bitrate, sample rate, tags). **Audio is transcribed** when a speech-to-text backend is configured; for video, only the audio track is transcribed (extracted with `ffmpeg` when installed) and frames are never described |
 | ZIP and other archives | Every member is parsed with this same extractor, so an archived `.docx`, `.xlsx`, `.pdf` or a nested ZIP is read, not merely listed |
 | EML | Headers, the plain body, **and the contents of every attachment** (each attachment goes through the same extractor) |
 | IPYNB | Code and markdown cells |
@@ -46,6 +46,12 @@ Each agent can retrieve `shared`, its permitted departmental scopes and `agent:<
 `POST /api/knowledge/import` accepts a simple documented JSON shape, such as `{"documents":[{"title":"...","content":"...","scope":"research","allowed_agents":["researcher"]}]}` or `{"knowledge_bases":[{"name":"research","documents":[...]}]}`. This is a generic import adapter **not validated against a live WeKnora deployment or a verified WeKnora export**; transform and test exports yourself. No live WeKnora integration, synchronization, authentication or separate knowledge service is claimed.
 
 The founder may additionally register read-only HTTP sources and explicitly authorize agents to read them. These perform server-side GETs and are SSRF-capable privileged configuration; see [operations](operations.md) before use.
+
+### Speech-to-text
+
+Recordings are unreadable to an index until they become text. `COMPANY_TRANSCRIBE_PROVIDER` accepts `auto` (a local `whisper` binary if found, else a configured endpoint), `local` / `whisper`, `openai-compatible`, or `off`. Point `COMPANY_TRANSCRIBE_BASE_URL` at anything that speaks `POST /audio/transcriptions` in the OpenAI shape — whisper.cpp server, faster-whisper-server, Ollama, Groq — and set `COMPANY_TRANSCRIBE_MODEL`. A local `whisper` CLI is used through `COMPANY_WHISPER_PATH` when it is not on `PATH`. Nothing is installed or downloaded automatically.
+
+Only the soundtrack is sent for video: whole videos would be far too large, and describing frames is a different model that this program does not run. When no backend is configured, audio and video are catalogued by metadata and the upload report says plainly that they were **not** transcribed, so a recording is never silently treated as empty. `/api/config` reports the probed backend, and the knowledge panel shows it.
 
 ## Retrieval and limits
 

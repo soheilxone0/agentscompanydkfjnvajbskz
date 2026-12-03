@@ -106,6 +106,17 @@ class Settings:
     ocr_model: str = field(default_factory=lambda: _env_str("COMPANY_OCR_MODEL", ""))
     ocr_base_url: str = field(default_factory=lambda: _env_str("COMPANY_OCR_BASE_URL", ""))
     ocr_api_key: str = field(default_factory=lambda: _env_str("COMPANY_OCR_API_KEY", ""), repr=False)
+    # ---- Speech-to-text (audio and a video's audio track) ----------------
+    # "auto" uses a local whisper binary when one is on PATH, else the
+    # configured OpenAI-compatible endpoint (Ollama, faster-whisper-server,
+    # OpenAI, Groq...). Nothing is downloaded or installed automatically.
+    transcribe_provider: str = field(default_factory=lambda: _env_str("COMPANY_TRANSCRIBE_PROVIDER", "auto"))
+    transcribe_model: str = field(default_factory=lambda: _env_str("COMPANY_TRANSCRIBE_MODEL", "whisper-1"))
+    transcribe_base_url: str = field(default_factory=lambda: _env_str("COMPANY_TRANSCRIBE_BASE_URL", ""))
+    transcribe_api_key: str = field(default_factory=lambda: _env_str("COMPANY_TRANSCRIBE_API_KEY", ""), repr=False)
+    transcribe_timeout: int = field(default_factory=lambda: max(10, min(3600, _env_int("COMPANY_TRANSCRIBE_TIMEOUT", 600))))
+    transcribe_language: str = field(default_factory=lambda: _env_str("COMPANY_TRANSCRIBE_LANGUAGE", ""))
+    whisper_path: str = field(default_factory=lambda: _env_str("COMPANY_WHISPER_PATH", ""))
     # ---- Media generation (ComfyUI) -------------------------------------
     comfyui_base_url: str = field(default_factory=lambda: _env_str("COMPANY_COMFYUI_BASE_URL", ""))
     comfyui_timeout: int = field(default_factory=lambda: max(30, min(7200, _env_int("COMPANY_COMFYUI_TIMEOUT", 1800))))

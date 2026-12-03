@@ -944,10 +944,14 @@ function describeIngestCapabilities(){
   const types=(state.config?.document_extensions||[]).length;
   const ocr=state.config?.ocr||{};
   if(!types) return '';
+  const stt=state.config?.speech_to_text||{};
+  const sttText = stt.available
+    ? 'صدا و گفتار ویدیو هم پیاده‌سازی می‌شود (روش: ' + esc(stt.backend) + ').'
+    : 'صدا و ویدیو فقط فهرست می‌شوند؛ برای خواندن گفتار، COMPANY_TRANSCRIBE_BASE_URL را روی یک سرور whisper بگذارید.';
   const ocrText = ocr.enabled
     ? `OCR فعال است (${ocr.provider==='auto'?'خودکار':esc(ocr.provider)} · زبان: ${esc(ocr.languages||'—')}) — اسکن و تصویر خوانده می‌شود.`
     : 'OCR روی این سرور فعال نیست؛ متن داخل عکس و صفحهٔ اسکن‌شده خوانده نمی‌شود. برای روشن‌کردن آن Tesseract نصب کنید یا COMPANY_OCR_PROVIDER=openai-compatible را با مدل بینایی تنظیم کنید.';
-  return `${number(types)} پسوند قابل‌خواندن + تشخیص نوع از روی محتوا (فایل بدون پسوند هم بررسی می‌شود). ${ocrText}`;
+  return `${number(types)} پسوند قابل‌خواندن + تشخیص نوع از روی محتوا (فایل بدون پسوند هم بررسی می‌شود). ${ocrText} ${sttText}`;
 }
 async function loadKnowledge(){
   const [data]=await Promise.all([api('/api/knowledge'),state.agents.length?Promise.resolve():loadAgentData()]);

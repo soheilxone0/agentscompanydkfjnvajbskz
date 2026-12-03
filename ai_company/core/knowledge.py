@@ -321,6 +321,143 @@ class OcrEngine:
         return result
 
 
+class Transcriber:
+    """Speech-to-text for audio files and a video's audio track.
+
+    Two backends, chosen by availability and never installed automatically:
+
+    * **OpenAI-compatible** ``POST /audio/transcriptions`` — whisper.cpp server,
+      faster-whisper-server, Ollama, OpenAI, Groq and most local stacks expose
+      this exact shape. Configure ``COMPANY_TRANSCRIBE_BASE_URL`` (plus model
+      and key if needed).
+    * **local whisper** — the ``whisper`` CLI at ``COMPANY_WHISPER_PATH`` or on
+      ``PATH``. Runs offline with the model file that copy already has.
+
+    The transcript is untrusted text: it is indexed and shown, never executed.
+    """
+
+    MAX_AUDIO_BYTES = 100_000_000
+
+    def __init__(self, settings: "Settings", db=None):
+        self.settings = settings
+        self.db = db
+        self.provider = (settings.transcribe_provider or "auto").lower()
+        self.backend = "none"
+        self.reason = ""
+        self._whisper: Optional[str] = None
+        self._detect()
+
+    def _detect(self) -> None:
+        candidates = []
+        if self.settings.whisper_path:
+            candidates.append(self.settings.whisper_path)
+        found = shutil.which("whisper")
+        if found:
+            candidates.append(found)
+        for candidate in candidates:
+            path = Path(candidate)
+            try:
+                if path.is_file() and os.access(path, os.X_OK):
+                    self._whisper = str(path)
+                    break
+            except OSError:
+                continue
+        wants_remote = self.provider in {"openai-compatible", "api", "remote", "whisper"}
+        if self.provider == "off":
+            self.reason = "speech-to-text is switched off (COMPANY_TRANSCRIBE_PROVIDER=off)"
+            return
+        if self._whisper and self.provider in {"auto", "local", "whisper"}:
+            self.backend = "whisper"
+            return
+        if self.settings.transcribe_base_url:
+            self.backend = "endpoint"
+            return
+        if wants_remote or self.provider == "local":
+            self.reason = ("a transcription endpoint needs COMPANY_TRANSCRIBE_BASE_URL "
+                           "(an OpenAI-compatible /audio/transcriptions server)")
+            return
+        self.reason = ("no speech-to-text backend: install whisper, or set "
+                       "COMPANY_TRANSCRIBE_BASE_URL to an OpenAI-compatible endpoint")
+
+    @property
+    def available(self) -> bool:
+        return self.backend != "none"
+
+    def describe(self) -> Dict[str, Any]:
+        return {"backend": self.backend, "available": self.available, "reason": self.reason,
+                "model": self.settings.transcribe_model if self.backend == "endpoint" else None,
+                "language": self.settings.transcribe_language or "auto"}
+
+    def __call__(self, audio: bytes, filename: str = "audio.mp3", mime: str = "") -> str:
+        if not audio or len(audio) > self.MAX_AUDIO_BYTES:
+            return ""
+        if self.backend == "endpoint":
+            return self._endpoint_transcribe(audio, filename, mime)
+        if self.backend == "whisper":
+            return self._whisper_transcribe(audio, filename)
+        return ""
+
+    def _endpoint_transcribe(self, audio: bytes, filename: str, mime: str) -> str:
+        import httpx
+        from .model_network import validate_model_network_route
+
+        base = self.settings.transcribe_base_url.rstrip("/")
+        url = base if base.endswith("/audio/transcriptions") else base + "/audio/transcriptions"
+        headers = {}
+        if self.settings.transcribe_api_key:
+            headers["Authorization"] = f"Bearer {self.settings.transcribe_api_key}"
+        data = {"model": self.settings.transcribe_model, "response_format": "json"}
+        if self.settings.transcribe_language:
+            data["language"] = self.settings.transcribe_language
+        try:
+            with httpx.Client(timeout=float(self.settings.transcribe_timeout), follow_redirects=False) as client:
+                response = client.post(url, headers=headers, data=data,
+                                       files={"file": (filename, audio, mime or "application/octet-stream")})
+        except Exception:
+            logger.warning("Transcription request failed before a response")
+            return ""
+        if response.status_code != 200:
+            logger.warning("Transcription endpoint returned HTTP %s", response.status_code)
+            return ""
+        try:
+            payload = response.json()
+        except ValueError:
+            return _clean_transcript(response.text)
+        text = payload.get("text") if isinstance(payload, dict) else None
+        return _clean_transcript(str(text or ""))
+
+    def _whisper_transcribe(self, audio: bytes, filename: str) -> str:
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix="ravinqa-stt-") as folder:
+            source = Path(folder) / (Path(filename).name or "audio.mp3")
+            source.write_bytes(audio)
+            command = [self._whisper or "whisper", str(source), "--output_format", "txt",
+                       "--output_dir", folder, "--fp16", "False"]
+            if self.settings.transcribe_language:
+                command += ["--language", self.settings.transcribe_language]
+            try:
+                completed = subprocess.run(command, capture_output=True,
+                                           timeout=self.settings.transcribe_timeout)
+            except (OSError, subprocess.TimeoutExpired):
+                logger.warning("Local whisper did not finish")
+                return ""
+            target = source.with_suffix(".txt")
+            if completed.returncode != 0 or not target.is_file():
+                return ""
+            try:
+                return _clean_transcript(target.read_text(encoding="utf-8", errors="replace"))
+            except OSError:
+                return ""
+
+
+def _clean_transcript(text: str) -> str:
+    text = (text or "").strip()
+    if not text or text.lower() in {"[no speech]", "(no speech)", "[silence]"}:
+        return ""
+    return re.sub(r"\n{3,}", "\n\n", text)[:400_000]
+
+
 async def _run_ocr_request(model: Any, messages: List[Dict[str, Any]]) -> str:
     response = await model.chat(messages, temperature=0.0, max_tokens=4096)
     return getattr(response, "text", "") or ""
@@ -452,6 +589,14 @@ class KnowledgeBase:
             self._ocr_engine = engine
         return engine
 
+    def transcriber(self) -> "Transcriber":
+        """Lazily built speech-to-text engine shared by every ingest path."""
+        engine = getattr(self, "_transcriber", None)
+        if engine is None:
+            engine = Transcriber(self.settings, db=self.db)
+            self._transcriber = engine
+        return engine
+
     def extract_file(self, path: Path, raw: bytes):
         """Read any supported file to text, using OCR when available.
 
@@ -463,8 +608,11 @@ class KnowledgeBase:
 
         engine = self.ocr_engine()
         ocr = engine if engine.available else None
+        speech = self.transcriber()
+        transcribe = speech if speech.available else None
         try:
-            result = extract(Path(path), raw, self.settings.max_document_chars, ocr=ocr)
+            result = extract(Path(path), raw, self.settings.max_document_chars, ocr=ocr,
+                             transcribe=transcribe)
         except ExtractionError as exc:
             raise KnowledgeError(str(exc)) from None
         if not engine.available and sniff_magic(raw) in {"image"}:

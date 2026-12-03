@@ -11,9 +11,11 @@ Honest boundaries, stated in the returned ``warnings`` rather than implied:
 * Scanned pages and photographs need OCR. OCR here means either a locally
   installed ``tesseract`` binary or an explicitly configured vision model; with
   neither, the page is reported as unread rather than silently dropped.
-* Audio and video are **not transcribed** by this module. Container/stream
-  metadata (duration, codecs, resolution) is read so the file is catalogued and
-  the model knows what exists. Transcription requires a separate speech model.
+* Audio is transcribed when a speech-to-text backend is configured (an
+  OpenAI-compatible endpoint or a local whisper binary); otherwise the file is
+  catalogued by metadata and the report says it was not read. For video, only
+  the audio track is transcribed, extracted with ffmpeg when it is installed;
+  frames are never described. Container metadata is always read.
 * Legacy binary Office formats (``.doc``, ``.xls``, ``.ppt``) are recognized and
   rejected with an actionable message instead of being decoded as garbage.
 * Every parser runs on bounded input and raises :class:`ExtractionError` with a
@@ -106,6 +108,9 @@ SUPPORTED_LABEL = ("PDF, Word (.docx), Excel (.xlsx/.xlsm), PowerPoint (.pptx), 
 # Callback signature: (image_bytes, filename) -> extracted text. Injected by the
 # knowledge base so this module stays free of network/model dependencies.
 OcrFunc = Callable[[bytes, str], str]
+# Callback signature: (audio_bytes, filename, mime_type) -> text. Injected by
+# the knowledge base so this module needs no network or model knowledge.
+TranscribeFunc = Callable[[bytes, str, str], str]
 
 
 def detect_kind(path: Path) -> str:
@@ -538,7 +543,8 @@ def _extract_image(raw: bytes, path: Path, ocr: Optional[OcrFunc], warnings: Lis
                      metadata={**info, "ocr": True})
 
 
-def _extract_audio(raw: bytes, path: Path, warnings: List[str]) -> Extracted:
+def _extract_audio(raw: bytes, path: Path, warnings: List[str],
+                   transcribe: Optional[TranscribeFunc] = None) -> Extracted:
     info: Dict[str, Any] = {}
     try:
         import mutagen
@@ -562,12 +568,34 @@ def _extract_audio(raw: bytes, path: Path, warnings: List[str]) -> Extracted:
         header = f"Audio file: {path.name} ({summary})"
     else:
         header = f"Audio file: {path.name}"
-    warnings.append("Audio was catalogued but not transcribed; speech-to-text is a separate model "
-                    "and is not part of this extraction.")
+    transcript = ""
+    if transcribe is not None:
+        try:
+            transcript = (transcribe(raw, path.name, _audio_mime(path.suffix.lower())) or "").strip()
+        except Exception:
+            logger.warning("Transcription failed for %s", path.name)
+            transcript = ""
+        if transcript:
+            info["transcribed"] = True
+            return Extracted(text=f"{header}\n\n[Transcript]\n{transcript}", kind="audio",
+                             warnings=warnings, metadata=info)
+        warnings.append("The audio was sent for transcription but no speech was recognised "
+                        "(silence, music, or an unsupported language).")
+    else:
+        warnings.append("Audio was catalogued but not transcribed; configure a speech-to-text model "
+                        "(COMPANY_TRANSCRIBE_BASE_URL or a local whisper binary) to read what is said.")
     return Extracted(text=header, kind="audio", warnings=warnings, metadata=info)
 
 
-def _extract_video(raw: bytes, path: Path, warnings: List[str]) -> Extracted:
+def _audio_mime(suffix: str) -> str:
+    return {".mp3": "audio/mpeg", ".wav": "audio/wav", ".m4a": "audio/mp4",
+            ".ogg": "audio/ogg", ".oga": "audio/ogg", ".opus": "audio/ogg",
+            ".flac": "audio/flac", ".aac": "audio/aac", ".aiff": "audio/aiff",
+            ".amr": "audio/amr", ".3gp": "audio/3gpp"}.get(suffix, "application/octet-stream")
+
+
+def _extract_video(raw: bytes, path: Path, warnings: List[str],
+                   transcribe: Optional[TranscribeFunc] = None) -> Extracted:
     info: Dict[str, Any] = {}
     try:
         import mutagen
@@ -581,14 +609,64 @@ def _extract_video(raw: bytes, path: Path, warnings: List[str]) -> Extracted:
     header = f"Video file: {path.name}"
     if info:
         header += " (" + ", ".join(f"{k}={v}" for k, v in info.items()) + ")"
-    warnings.append("Video was catalogued but its frames and audio were not analysed. Frame sampling "
-                    "and transcription are separate capabilities and are not enabled for this file.")
+    if transcribe is not None:
+        extracted = _video_audio_track(raw, path, warnings)
+        if extracted is not None:
+            track, suffix = extracted
+            try:
+                transcript = (transcribe(track, path.stem + suffix, _audio_mime(suffix)) or "").strip()
+            except Exception:
+                logger.warning("Video transcription failed for %s", path.name)
+                transcript = ""
+            if transcript:
+                info["audio_transcribed"] = True
+                return Extracted(text=f"{header}\n\n[Spoken audio transcript]\n{transcript}", kind="video",
+                                 warnings=warnings, metadata=info)
+            warnings.append("The video's audio track was sent for transcription but no speech was recognised.")
+    else:
+        warnings.append("Video was catalogued but not analysed: its audio track was not transcribed and "
+                        "its frames were not described. Configure speech-to-text for the soundtrack, or "
+                        "extract frames separately.")
     return Extracted(text=header, kind="video", warnings=warnings, metadata=info)
+
+
+def _video_audio_track(raw: bytes, path: Path, warnings: List[str]) -> Optional[tuple[bytes, str]]:
+    """Pull the audio track out with ffmpeg, if it is installed.
+
+    Only the soundtrack is passed to the transcription model: sending whole
+    videos would exceed any sane request size, and frames need a different
+    model. ffmpeg is never installed or downloaded automatically.
+    """
+    import shutil
+    import subprocess
+    import tempfile
+    binary = shutil.which("ffmpeg")
+    if not binary:
+        warnings.append("ffmpeg was not found, so the video's audio track could not be extracted "
+                        "for transcription.")
+        return None
+    with tempfile.TemporaryDirectory(prefix="ravinqa-video-") as folder:
+        source = Path(folder) / ("input" + (path.suffix or ".mp4"))
+        target = Path(folder) / "audio.m4a"
+        source.write_bytes(raw)
+        try:
+            completed = subprocess.run(
+                [binary, "-nostdin", "-y", "-loglevel", "error", "-i", str(source),
+                 "-vn", "-ac", "1", "-ar", "16000", str(target)],
+                capture_output=True, timeout=600)
+        except (OSError, subprocess.TimeoutExpired):
+            warnings.append("The video's audio track could not be extracted.")
+            return None
+        if completed.returncode != 0 or not target.is_file() or target.stat().st_size == 0:
+            warnings.append("This video appears to have no audio track.")
+            return None
+        return target.read_bytes(), ".m4a"
 
 
 # ------------------------------------------------------------------- archives
 def _extract_zip(raw: bytes, max_chars: int, ocr: Optional[OcrFunc],
-                 warnings: List[str]) -> Extracted:
+                 warnings: List[str],
+                 transcribe: Optional[TranscribeFunc] = None) -> Extracted:
     try:
         archive = zipfile.ZipFile(io.BytesIO(raw))
     except Exception:
@@ -621,7 +699,8 @@ def _extract_zip(raw: bytes, max_chars: int, ocr: Optional[OcrFunc],
             # nested archive. Those are parsed with the same extractor rather
             # than skipped as "binary".
             try:
-                inner = extract(Path(name), payload, max(1, MAX_ARCHIVE_CHARS - used), ocr=ocr)
+                inner = extract(Path(name), payload, max(1, MAX_ARCHIVE_CHARS - used),
+                                ocr=ocr, transcribe=transcribe)
             except ExtractionError as exc:
                 unreadable.append(f"{entry.filename} ({str(exc)[:80]})")
                 continue
@@ -737,12 +816,18 @@ def _extract_notebook(raw: bytes) -> Extracted:
 
 # ------------------------------------------------------------------- dispatch
 def extract(path: Path, raw: bytes, max_chars: int = DEFAULT_MAX_CHARS, *,
-            ocr: Optional[OcrFunc] = None) -> Extracted:
+            ocr: Optional[OcrFunc] = None,
+            transcribe: Optional[TranscribeFunc] = None) -> Extracted:
     """Extract text from one file.
 
     ``ocr`` is an optional callable ``(image_bytes, filename) -> text``. When it
     is ``None``, images and scanned pages are reported as unread instead of
     being silently dropped.
+
+    ``transcribe`` is an optional callable
+    ``(audio_bytes, filename, mime_type) -> text`` used for audio files and for
+    a video's audio track. When it is ``None`` those files are catalogued by
+    metadata only, and the warning says so.
     """
     path = Path(path)
     kind = detect_kind(path)
@@ -763,11 +848,11 @@ def extract(path: Path, raw: bytes, max_chars: int = DEFAULT_MAX_CHARS, *,
         if sniffed == "image":
             return _extract_image(raw, path, ocr, warnings)
         if sniffed == "audio":
-            return _extract_audio(raw, path, warnings)
+            return _extract_audio(raw, path, warnings, transcribe)
         if sniffed == "video":
-            return _extract_video(raw, path, warnings)
+            return _extract_video(raw, path, warnings, transcribe)
         if sniffed == "zip":
-            return _extract_zip(raw, max_chars, ocr, warnings)
+            return _extract_zip(raw, max_chars, ocr, warnings, transcribe)
         if sniffed == "legacy_office":
             raise ExtractionError("This is an old binary Office file; re-save it as .docx, .xlsx or .pptx.")
         if _looks_binary(_decode_text(raw[:4000])):
@@ -788,11 +873,11 @@ def extract(path: Path, raw: bytes, max_chars: int = DEFAULT_MAX_CHARS, *,
     if kind == "image":
         return _extract_image(raw, path, ocr, warnings)
     if kind == "audio":
-        return _extract_audio(raw, path, warnings)
+        return _extract_audio(raw, path, warnings, transcribe)
     if kind == "video":
-        return _extract_video(raw, path, warnings)
+        return _extract_video(raw, path, warnings, transcribe)
     if kind == "archive":
-        return _extract_zip(raw, max_chars, ocr, warnings)
+        return _extract_zip(raw, max_chars, ocr, warnings, transcribe)
 
     # Everything else that reaches here is treated as text.
     text = _decode_text(raw)
@@ -872,5 +957,5 @@ def usable_extensions() -> List[str]:
 __all__ = [
     "Extracted", "ExtractionError", "OcrFunc", "SUPPORTED_EXT", "SUPPORTED_LABEL",
     "detect_kind", "extract", "has_readable_text", "sniff_magic", "summarise_warnings",
-    "usable_extensions", "readable_extensions", "TEXT_EXT", "IMAGE_EXT", "AUDIO_EXT", "VIDEO_EXT",
+    "usable_extensions", "readable_extensions", "TranscribeFunc", "TEXT_EXT", "IMAGE_EXT", "AUDIO_EXT", "VIDEO_EXT",
 ]

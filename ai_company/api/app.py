@@ -268,6 +268,12 @@ def create_app() -> FastAPI:
             "projects": len(service.list_projects()),
         }
 
+    def _speech_state(service_, settings_) -> Dict[str, Any]:
+        try:
+            return service_.knowledge.transcriber().describe()
+        except Exception:  # noqa: BLE001 - a broken backend must not break /config
+            return {"backend": "none", "available": False, "reason": "the transcriber could not be built"}
+
     @app.get("/api/config", tags=["system"])
     async def config() -> Dict[str, Any]:
         from ..core.llm import resolve_model_config
@@ -297,6 +303,8 @@ def create_app() -> FastAPI:
             "document_extensions": readable_extensions(),
             "ocr": {"enabled": ocr_available(settings), "provider": settings.ocr_provider,
                     "languages": settings.ocr_languages},
+            # Reported truthfully: the backend is probed, not assumed.
+            "speech_to_text": _speech_state(service, settings),
         }
 
     # --------------------------------------------------------------- dashboard

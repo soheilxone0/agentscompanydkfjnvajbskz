@@ -26,6 +26,9 @@ datas += collect_data_files('docx') + collect_data_files('pypdf') + collect_data
 datas += collect_data_files('openpyxl') + collect_data_files('pptx')
 datas += collect_data_files('pypdfium2') + collect_data_files('pypdfium2_raw')
 datas += collect_data_files('mutagen')
+# Speech-to-text and video audio extraction call *external* programs
+# (whisper, ffmpeg) that the operator installs; they are deliberately not
+# bundled, and the absence of either is reported instead of failing silently.
 # pypdfium2 wraps a compiled PDFium shared library; it must be shipped as a
 # binary, not only as data.
 binaries = collect_dynamic_libs('pypdfium2') + collect_dynamic_libs('pypdfium2_raw')

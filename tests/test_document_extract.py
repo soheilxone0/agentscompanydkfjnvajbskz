@@ -371,3 +371,113 @@ def test_the_console_tells_a_founder_that_a_scan_was_not_saved():
         assert re.search(r"no readable content", body, re.I), "the mapping no longer matches the extractor"
         assert "ذخیره نشد" in body
         assert "OCR" in body, "a refused scan must mention OCR"
+
+
+# ------------------------------------------------------- speech-to-text (audio)
+def _wav_bytes(seconds: float = 0.5, rate: int = 16000) -> bytes:
+    import io
+    import wave
+
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(rate)
+        handle.writeframes(b"\x00\x01" * int(rate * seconds))
+    return buffer.getvalue()
+
+
+def test_audio_is_transcribed_through_an_openai_compatible_endpoint(monkeypatch):
+    """A recording becomes searchable text, not just a duration."""
+    import json
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from pathlib import Path
+
+    from ai_company.core.config import Settings
+    from ai_company.core.document_extract import extract
+    from ai_company.core.knowledge import Transcriber
+
+    seen = {}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(length)
+            seen.update(path=self.path, auth=self.headers.get("Authorization", ""),
+                        has_riff=b"RIFF" in body, size=len(body))
+            payload = json.dumps({"text": "The board approved the winter budget."}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        settings = Settings()
+        settings.transcribe_base_url = f"http://127.0.0.1:{server.server_address[1]}/v1"
+        settings.transcribe_api_key = "stt-key"
+        transcriber = Transcriber(settings)
+        assert transcriber.available and transcriber.backend == "endpoint"
+
+        result = extract(Path("board.wav"), _wav_bytes(), 20_000_000, transcribe=transcriber)
+        assert "board approved the winter budget" in result.text
+        assert "[Transcript]" in result.text
+        assert result.metadata["transcribed"] is True
+        assert result.warnings == []
+        # It is a real multipart POST to the documented OpenAI-shaped route.
+        assert seen["path"] == "/v1/audio/transcriptions"
+        assert seen["auth"] == "Bearer stt-key"
+        assert seen["has_riff"] and seen["size"] > 100
+    finally:
+        server.shutdown()
+
+
+def test_audio_without_a_backend_says_so_instead_of_pretending():
+    from pathlib import Path
+
+    from ai_company.core.document_extract import extract
+
+    result = extract(Path("memo.m4a"), _wav_bytes(), 20_000_000)
+    assert "memo.m4a" in result.text
+    assert any("not transcribed" in warning for warning in result.warnings)
+    assert "transcribed" not in result.metadata
+
+
+def test_video_transcribes_only_its_audio_track(monkeypatch, tmp_path):
+    """Frames need a different model; the soundtrack does not."""
+    import os
+    from pathlib import Path
+
+    from ai_company.core.document_extract import extract
+
+    # A stand-in ffmpeg that copies a prepared WAV to the requested output path.
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    track = tmp_path / "track.wav"
+    track.write_bytes(_wav_bytes())
+    script = bindir / "ffmpeg"
+    script.write_text(
+        '#!/bin/sh\nout=""\nprev=""\nfor a in "$@"; do\n'
+        '  if [ "$prev" = "16000" ]; then out="$a"; fi\n  prev="$a"\ndone\n'
+        f'[ -z "$out" ] && exit 1\ncp "{track}" "$out"\n')
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+
+    calls = []
+
+    def transcribe(audio, name, mime):
+        calls.append((name, mime, len(audio)))
+        return "In the clip the founder approves the launch date."
+
+    raw = b"\x00\x00\x00\x20ftypisom" + b"\x00" * 800
+    result = extract(Path("clip.mp4"), raw, 20_000_000, transcribe=transcribe)
+    assert "founder approves the launch date" in result.text
+    assert "[Spoken audio transcript]" in result.text
+    assert result.metadata["audio_transcribed"] is True
+    assert calls and calls[0][1] == "audio/mp4" and calls[0][2] > 100

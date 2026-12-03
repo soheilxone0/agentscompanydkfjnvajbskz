@@ -32,6 +32,9 @@ Open `http://localhost:8088` and provide the token. The process binds `0.0.0.0` 
 | `COMPANY_OCR_LANGUAGES` | `eng`; Tesseract language tags, e.g. `fas+eng` |
 | `COMPANY_OCR_TESSERACT_PATH` | empty; full path when `tesseract` is not on `PATH` |
 | `COMPANY_OCR_BASE_URL`, `_API_KEY`, `_MODEL`, `_TIMEOUT` | the vision endpoint used for OCR when no Tesseract is present |
+| `COMPANY_TRANSCRIBE_PROVIDER` | `auto` (local `whisper` if found, else the endpoint), or `local`/`whisper`, `openai-compatible`, `off` |
+| `COMPANY_TRANSCRIBE_BASE_URL`, `_MODEL`, `_API_KEY`, `_TIMEOUT`, `_LANGUAGE` | an OpenAI-compatible `/audio/transcriptions` server; model defaults to `whisper-1`, timeout 600s, language `auto` |
+| `COMPANY_WHISPER_PATH` | empty; full path to a local `whisper` CLI when it is not on `PATH` |
 | `COMPANY_MEDIA_ENABLED` | `false`; opt in to the media studio. Requires founder authentication and a reachable ComfyUI |
 | `COMPANY_COMFYUI_BASE_URL` | empty; e.g. `http://127.0.0.1:8188`. Only plain http/https, no credentials, query or path |
 | `COMPANY_COMFYUI_IMAGE_MODEL`, `_VIDEO_MODEL` | `sd_xl_base_1.0.safetensors`, `wan2.2_ti2v_5B_fp16.safetensors`; must exist in that ComfyUI's `models/checkpoints` |
