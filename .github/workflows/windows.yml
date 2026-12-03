@@ -65,6 +65,17 @@ jobs:
           path: dist/release/*
           if-no-files-found: error
           retention-days: 30
+      # Unredacted-by-us but secret-free: these files contain only exit codes and
+      # browser assertions, never the founder token. They are uploaded even when
+      # the browser step fails so a failure is diagnosable.
+      - name: Preserve browser smoke diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-diagnostics
+          path: build/smoke-diagnostics/*
+          if-no-files-found: ignore
+          retention-days: 5
 
   publish-preview:
     # Publication is explicitly requested by this marker in the push commit;

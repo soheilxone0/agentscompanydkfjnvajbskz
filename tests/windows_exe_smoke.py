@@ -436,6 +436,10 @@ def run(executable: Path | None) -> None:
                                                  cwd=ROOT, env=browser_env, capture_output=True, text=True, timeout=180)
                         browser_output = (browser.stdout or "") + (browser.stderr or "")
                         report_ci(f"{script} (exit {browser.returncode})", browser_output)
+                        diagnostics = ROOT / "build" / "smoke-diagnostics"
+                        diagnostics.mkdir(parents=True, exist_ok=True)
+                        (diagnostics / f"{script}.log").write_text(
+                            f"exit={browser.returncode}\n{browser_output}", encoding="utf-8", errors="replace")
                         if browser.returncode != 0:
                             if os.environ.get("GITHUB_ACTIONS") == "true":
                                 safe = browser_output.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")[:2500]
