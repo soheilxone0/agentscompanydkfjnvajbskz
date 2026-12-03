@@ -424,9 +424,14 @@ def run(executable: Path | None) -> None:
                         checkpoint(f"starting {script}")
                         browser = subprocess.run(["node", str(ROOT / "tests" / script)],
                                                  cwd=ROOT, env=browser_env, capture_output=True, text=True, timeout=180)
-                        assert browser.returncode == 0, browser.stdout + browser.stderr
+                        output = (browser.stdout or "") + (browser.stderr or "")
+                        if browser.returncode != 0:
+                            if os.environ.get("GITHUB_ACTIONS") == "true":
+                                safe = output.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")[:2500]
+                                print(f"::error title={script} exit {browser.returncode}::{safe}", flush=True)
+                            raise AssertionError(f"{script} failed with exit {browser.returncode}:\n{output[-4000:]}")
                         checkpoint(f"passed {script}")
-                        print(browser.stdout.strip())
+                        print(output.strip())
                 # Verify that the actual launcher enforces TLS, reports an
                 # untrusted certificate safely, and accepts the same local
                 # endpoint only after an explicitly trusted test CA is set.
