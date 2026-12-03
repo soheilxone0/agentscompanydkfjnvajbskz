@@ -208,6 +208,20 @@ def documents() -> tuple[bytes, bytes]:
     return word_buffer.getvalue(), pdf_buffer.getvalue()
 
 
+def spreadsheet() -> bytes:
+    """An XLSX fixture: proves openpyxl is frozen into the executable."""
+    from openpyxl import Workbook
+
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "Smoke"
+    sheet.append(["Line", "USD"])
+    sheet.append(["Revenue", 1234])
+    buffer = io.BytesIO()
+    book.save(buffer)
+    return buffer.getvalue()
+
+
 def choose_port() -> int:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -351,6 +365,14 @@ def run(executable: Path | None) -> None:
                 assert request(base, "/api/config")["simulated"] is True
 
                 word, pdf = documents()
+                # The universal extractor imports its parsers lazily, so a frozen
+                # build silently loses them unless the spec bundles each one.
+                # Exercise a format from every library before the upload tests.
+                xlsx = spreadsheet()
+                data, kind = multipart("sheet.xlsx", xlsx, {"scope": "shared"})
+                book = request(base, "/api/knowledge/upload", method="POST", token=token,
+                               data=data, content_type=kind)["document"]
+                assert book["chunks"] > 0 and "Smoke" in book["preview"], book
                 for name, content in (("smoke.docx", word), ("smoke.pdf", pdf)):
                     data, kind = multipart(name, content, {"scope": "shared"})
                     doc = request(base, "/api/knowledge/upload", method="POST", token=token,
@@ -430,7 +452,8 @@ def run(executable: Path | None) -> None:
                     browser_env = dict(os.environ, COMPANY_UI_URL=base, COMPANY_FOUNDER_TOKEN=token)
                     for script in ("browser_model_settings.cjs", "browser_document_workflow.cjs", "browser_readiness_usage.cjs",
                                    "browser_departmental.cjs", "browser_recovery_layout.cjs", "browser_live_document.cjs",
-                                   "browser_memory_map.cjs", "ui_media_console.cjs"):
+                                   "browser_memory_map.cjs", "ui_harness_selftest.cjs",
+                                   "ui_knowledge_upload.cjs", "ui_media_console.cjs"):
                         checkpoint(f"starting {script}")
                         browser = subprocess.run(["node", str(ROOT / "tests" / script)],
                                                  cwd=ROOT, env=browser_env, capture_output=True, text=True, timeout=180)

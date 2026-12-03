@@ -131,6 +131,7 @@ def test_sdist_includes_guides_and_self_hosting_files_without_runtime_data(tmp_p
                     'tests/test_founder_rooms.py', 'tests/browser_departmental.cjs',
                     'tests/browser_recovery_layout.cjs', 'tests/test_readiness_diagnostics.py',
                     'tests/jsdom_ui_harness.cjs', 'tests/ui_media_console.cjs',
+                    'tests/ui_harness_selftest.cjs', 'tests/ui_knowledge_upload.cjs',
                     'tests/test_model_funding.py', 'tests/test_project_stop_ui_contract.py',
                     'integrations/openagents/patches/workspace-agent-replies.patch'}
         assert required <= members.keys()

@@ -10,7 +10,15 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
-const {JSDOM, VirtualConsole} = require('jsdom');
+let JSDOM, VirtualConsole;
+try {
+  ({JSDOM, VirtualConsole} = require('jsdom'));
+} catch (error) {
+  // CI installs this next to playwright-core and exposes NODE_PATH; a plain
+  // "Cannot find module 'jsdom'" would hide which setup step is missing.
+  throw new Error("tests/jsdom_ui_harness.cjs needs the 'jsdom' package " +
+    "(npm install jsdom@31 or set NODE_PATH to a directory that contains it): " + error.message);
+}
 
 const ROOT = path.resolve(__dirname, '..');
 
@@ -38,14 +46,19 @@ class Page {
     // Keep jsdom's FormData (the only one that can serialise a <form>), then
     // convert to Node's FormData for the real fetch call.
     const JsdomFormData = window.FormData;
-    window.fetch = (input, init = {}) => {
+    window.fetch = async (input, init = {}) => {
       const target = typeof input === 'string' && input.startsWith('/') ? this.base + input : input;
       let body = init.body;
       if (body instanceof JsdomFormData) {
         const converted = new FormData();
         for (const [key, value] of body.entries()) {
           if (value && typeof value === 'object' && 'name' in value && 'arrayBuffer' in value) {
-            converted.append(key, new Blob([Buffer.from(value._buffer || [])], {type: value.type || ''}), value.name);
+            // Read the bytes now: jsdom's File is not a Node Blob, so it must
+            // be awaited and wrapped before undici will accept it.
+            const bytes = typeof value.arrayBuffer === 'function'
+              ? Buffer.from(await value.arrayBuffer())
+              : Buffer.from(value._buffer || []);
+            converted.append(key, new Blob([bytes], {type: value.type || ''}), value.name);
           } else {
             converted.append(key, value);
           }

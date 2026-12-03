@@ -39,7 +39,10 @@ jobs:
         shell: pwsh
         run: |
           $browserDir = Join-Path $env:RUNNER_TEMP 'ravinqa-browser'
-          npm install --prefix $browserDir --no-package-lock --no-save playwright-core@1.65.1
+          # playwright-core drives the real Edge/Chrome scripts; jsdom is used by
+          # tests/ui_media_console.cjs, which drives the media panel against the
+          # packaged console when a browser is also present.
+          npm install --prefix $browserDir --no-package-lock --no-save playwright-core@1.65.1 jsdom@31.0.1
           if ($LASTEXITCODE -ne 0) { throw 'Could not install browser test dependency' }
           $candidates = @(
             "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",

@@ -18,6 +18,10 @@ const assert = require('node:assert/strict');
 const {boot} = require('./jsdom_ui_harness.cjs');
 
 const base = process.env.COMPANY_UI_URL || 'http://127.0.0.1:8088';
+// The script needs a console that can actually generate. A CI job without a
+// fake ComfyUI sets this to say so explicitly; silently passing would hide a
+// regression in the panel itself.
+const expectMedia = process.env.COMPANY_EXPECT_MEDIA === '1';
 const token = process.env.COMPANY_FOUNDER_TOKEN;
 if (!token) throw new Error('Set COMPANY_FOUNDER_TOKEN to a disposable console token');
 
@@ -33,7 +37,9 @@ async function api(page, path) {
   if (!status.enabled) {
     // A console without media enabled is a valid deployment. Say so instead of
     // pretending the panel passed.
-    console.log('SKIP: media studio is disabled on this console (COMPANY_MEDIA_ENABLED is not true)');
+    const note = 'media studio is disabled on this console (COMPANY_MEDIA_ENABLED is not true)';
+    if (expectMedia) throw new Error('expected a media-capable console, but ' + note);
+    console.log('SKIP: ' + note);
     return;
   }
 
