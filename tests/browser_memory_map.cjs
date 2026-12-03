@@ -55,12 +55,27 @@ async function json(response, label) {
     // The memory view must reach a settled state: the pending list either renders
     // items or the explicit empty state, and the counter is no longer loading.
     await page.click('[data-view=memory]');
-    await page.waitForFunction(() => {
+    const settled = await page.waitForFunction(() => {
       const counter = document.querySelector('#memory-pending-count');
       const list = document.querySelector('#memory-pending-list');
       return counter && !counter.textContent.includes('در حال بارگذاری')
         && list && list.childElementCount > 0;
-    });
+    }, null, {timeout: 15000}).then(() => true, () => false);
+    if (!settled) {
+      const diagnostic = await page.evaluate(() => {
+        const text = node => (node ? node.textContent.trim().slice(0, 120) : 'MISSING');
+        return {counter: text(document.querySelector('#memory-pending-count')),
+                list: text(document.querySelector('#memory-pending-list')),
+                activeView: text(document.querySelector('.view.active')),
+                visible: !!document.querySelector('#view-memory')?.getBoundingClientRect().width,
+                toast: text(document.querySelector('#toast, .toast'))};
+      });
+      const payload = JSON.stringify(diagnostic).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+      if (process.env.GITHUB_ACTIONS === 'true') {
+        console.log(`::error title=memory panel::${payload}`);
+      }
+      throw new Error('memory panel did not settle: ' + payload);
+    }
     const counter = (await page.locator('#memory-pending-count').innerText()).trim();
     assert.ok(!counter.includes('ناموفق'), `pending load failed: ${counter}`);
     const pendingItems = (await json(await page.request.get(
