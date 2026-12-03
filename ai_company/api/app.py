@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 
 from ..core.bus import get_bus
 from ..core.config import get_settings
+from ..core.db import DatabaseUnavailable
 from ..core.security import AccessDenied, ensure_safe_path, redact
 from ..models import AgentStatus, FounderRequest, ModelConfig
 from ..org.directory import DirectoryError
@@ -1251,6 +1252,13 @@ def create_app() -> FastAPI:
     @app.exception_handler(ProjectExecutionError)
     async def execution_error_handler(request, exc):
         return JSONResponse(status_code=502, content={"detail": str(exc)})
+
+    @app.exception_handler(DatabaseUnavailable)
+    async def database_unavailable_handler(request, exc):  # pragma: no cover - framework hook
+        # Refuse to keep serving with a vanished database file. The message is
+        # the operator instruction, not a stack trace; no data is returned.
+        return JSONResponse(status_code=503, content={
+            "detail": str(exc), "code": "database_unavailable"})
 
     from .controls import control_router
     from .tool_discovery import discovery_router

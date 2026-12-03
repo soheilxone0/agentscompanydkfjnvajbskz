@@ -313,6 +313,10 @@ CREATE TABLE IF NOT EXISTS workspace_agent_runs (
 """
 
 
+class DatabaseUnavailable(RuntimeError):
+    """The store is no longer the file this service prepared; refuse to serve."""
+
+
 class Database:
     """Tiny thread-safe sqlite wrapper (JSON documents + a few indexed columns)."""
 
@@ -322,12 +326,40 @@ class Database:
         self.path: Path = self.settings.db_path
         self._lock = threading.RLock()
         self._local = threading.local()
+        # Remember the exact file we prepared. If the file is deleted, replaced
+        # or rolled back underneath a running service, a fresh connection would
+        # otherwise open an empty schema-less database and quietly serve 500s.
+        self._identity = self._file_identity()
         self._init_schema()
+        # A brand-new database file is created by schema initialisation; adopt
+        # that file so later threads compare against the real file, not "absent".
+        self._identity = self._file_identity()
 
     # ------------------------------------------------------------------ helpers
+    def _file_identity(self):
+        try:
+            stat = self.path.stat()
+        except OSError:
+            return None
+        return (stat.st_dev, stat.st_ino)
+
+    def _check_identity(self) -> None:
+        """Refuse to keep serving once the database file is gone or replaced.
+
+        Pooled worker threads keep an open handle, so a deleted or restored file
+        would otherwise look healthy while every read returns empty data. One
+        cheap stat per operation makes that failure explicit.
+        """
+        if self._file_identity() != self._identity:
+            raise DatabaseUnavailable(
+                "The company database file was deleted, replaced or restored while "
+                "the service was running. Stop the service and restart it before "
+                "continuing; refusing to serve a silent empty database.")
+
     def _conn(self) -> sqlite3.Connection:
         conn = getattr(self._local, "conn", None)
         if conn is None:
+            self._check_identity()
             conn = sqlite3.connect(self.path, check_same_thread=False)
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA journal_mode=WAL")
@@ -450,11 +482,18 @@ class Database:
                 self._conn().commit()
             finally:
                 src.close()
+        # An explicit founder restore is an intended replacement, so re-adopt
+        # the file's identity before re-checking the schema.
+        self._identity = self._file_identity()
         self._init_schema()
+        # A brand-new database file is created by schema initialisation; adopt
+        # that file so later threads compare against the real file, not "absent".
+        self._identity = self._file_identity()
 
     # ---------------------------------------------------------- generic helpers
     def execute(self, sql: str, params: Iterable[Any] = ()) -> sqlite3.Cursor:
         with self._lock:
+            self._check_identity()
             conn = self._conn()
             cur = conn.execute(sql, tuple(params))
             conn.commit()
@@ -462,6 +501,7 @@ class Database:
 
     def query(self, sql: str, params: Iterable[Any] = ()) -> List[sqlite3.Row]:
         with self._lock:
+            self._check_identity()
             return list(self._conn().execute(sql, tuple(params)).fetchall())
 
     @contextmanager
@@ -473,6 +513,7 @@ class Database:
         part of the SQLite transaction.
         """
         with self._lock:
+            self._check_identity()
             conn = self._conn()
             try:
                 conn.execute("BEGIN IMMEDIATE")
@@ -589,6 +630,7 @@ class Database:
     def pause_project(self, project_id: str, timestamp: int) -> Dict[str, Any]:
         """Record a reversible pause without invalidating the active run."""
         with self._lock:
+            self._check_identity()
             conn = self._conn()
             try:
                 conn.execute("BEGIN IMMEDIATE")
@@ -624,6 +666,7 @@ class Database:
     def resume_project(self, project_id: str, timestamp: int) -> Dict[str, Any]:
         """Restore the status saved by a reversible project pause."""
         with self._lock:
+            self._check_identity()
             conn = self._conn()
             try:
                 conn.execute("BEGIN IMMEDIATE")
@@ -655,6 +698,7 @@ class Database:
         avoid changing a project that completed or failed in the meantime.
         """
         with self._lock:
+            self._check_identity()
             conn = self._conn()
             try:
                 conn.execute("BEGIN IMMEDIATE")

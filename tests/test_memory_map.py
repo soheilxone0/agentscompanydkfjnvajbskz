@@ -162,3 +162,36 @@ def test_local_vault_mirrors_original_source_and_memory_markdown(tmp_path, compa
     mirrored_point = company["settings"].memory_vault_dir / "memory-map" / "company" / f"{point['memory_id']}.md"
     text = mirrored_point.read_text(encoding="utf-8")
     assert point["memory_id"] in text and "status: \"active\"" in text and point["content"] in text
+
+
+def test_database_refuses_a_silently_replaced_file(tmp_path):
+    """A deleted/replaced SQLite file must fail loudly, not serve empty tables."""
+    import sqlite3
+    import threading
+    from ai_company.core.config import Settings
+    from ai_company.core.db import Database
+
+    # Build a private database, not the shared test app, so this check cannot
+    # disturb other fixtures. A per-thread connection mirrors real request
+    # threads: an existing connection keeps working, a *new* one must not.
+    database = Database(Settings(data_dir=tmp_path, seed_knowledge_dir=tmp_path,
+                                 yaml_agents_dir=tmp_path))
+    assert database.query("SELECT COUNT(*) AS c FROM memory_map_items")[0]["c"] == 0
+    outcome = {}
+
+    def other_thread():
+        try:
+            database.query("SELECT COUNT(*) AS c FROM memory_map_items")
+        except RuntimeError as exc:
+            outcome["error"] = str(exc)
+        else:
+            outcome["error"] = ""
+
+    # Simulate an operator deleting or restoring the file under a live service.
+    database.path.unlink()
+    sqlite3.connect(database.path).close()
+    worker = threading.Thread(target=other_thread)
+    worker.start()
+    worker.join(10)
+    assert not worker.is_alive()
+    assert "deleted, replaced or restored" in outcome.get("error", "")
