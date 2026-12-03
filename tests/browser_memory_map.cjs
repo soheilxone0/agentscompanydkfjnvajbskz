@@ -60,7 +60,7 @@ async function json(response, label) {
       const list = document.querySelector('#memory-pending-list');
       return counter && !counter.textContent.includes('در حال بارگذاری')
         && list && list.childElementCount > 0;
-    }, null, {timeout: 15000}).then(() => true, () => false);
+    }, {timeout: 15000}).then(() => true, () => false);
     if (!settled) {
       const diagnostic = await page.evaluate(() => {
         const text = node => (node ? node.textContent.trim().slice(0, 120) : 'MISSING');
