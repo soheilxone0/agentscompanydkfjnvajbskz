@@ -48,6 +48,7 @@ Base URL `http://localhost:8088`; interactive OpenAPI documentation at `/docs`. 
 | GET/POST | `/api/media/jobs`, `/api/media/jobs/propose` | List media jobs; the founder files a brief or asks an agent's model for a prompt/spec (JSON only) |
 | GET | `/api/media/jobs/{id}` | One job: status, spec, provider/model, files, error, elapsed seconds |
 | POST | `/api/media/jobs/{id}/start` | Founder approval; requires `{"confirmed": true}`. Re-checks readiness, membership and enablement |
+| POST | `/api/media/jobs/{id}/cancel` | Stop a running job: interrupt its ComfyUI prompt, then mark it cancelled (permanent) |
 | GET | `/api/media/jobs/{id}/file/{filename}` | Authenticated download of the generated image or animated WebP |
 | GET | `/api/usage/agents`, `/api/usage/overview` | Recorded per-agent/total chat tokens, known-cost subtotal and partial HTTP-body traffic |
 | GET/PUT | `/api/resources`, `/api/resources/limits` | Process-tree resource snapshot and persistent founder-selected policy |

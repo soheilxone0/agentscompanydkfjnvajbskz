@@ -84,6 +84,12 @@ class Handler(BaseHTTPRequestHandler):
             if not entry:
                 self._json(200, {})
                 return
+            if entry.get("interrupted"):
+                # Real ComfyUI marks an interrupted prompt as an error; the
+                # client must never treat that as a successful generation.
+                self._json(200, {job_id: {"status": {"status_str": "error", "completed": False},
+                                          "outputs": {}}})
+                return
             if time.time() < entry["ready_at"]:
                 self._json(200, {})
                 return
@@ -112,6 +118,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urlparse(self.path)
+        if parsed.path == "/interrupt":
+            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                body = json.loads(self.rfile.read(length) or b"{}")
+            except ValueError:
+                body = {}
+            prompt_id = body.get("prompt_id")
+            if prompt_id in JOBS:
+                JOBS[prompt_id]["interrupted"] = True
+            self._json(200, {})
+            return
         if parsed.path != "/prompt":
             self._json(404, {"error": "unknown endpoint"})
             return
@@ -137,7 +154,9 @@ class Handler(BaseHTTPRequestHandler):
         ext = "webp" if is_video else "png"
         filename = f"ravinqa_{job_id[:8]}.{ext}"
         FILES[filename] = make_webp(str(text)) if is_video else make_png(str(text))
-        JOBS[job_id] = {"filename": filename, "ready_at": time.time() + 0.4,
+        # "SLOW" keeps a prompt unfinished so cancellation can be exercised.
+        delay = 30.0 if "SLOW" in str(text).upper() else 0.4
+        JOBS[job_id] = {"filename": filename, "ready_at": time.time() + delay,
                         "fail": "FAIL" in str(text).upper()}
         self._json(200, {"prompt_id": job_id, "number": 1, "node_errors": {}})
 

@@ -187,6 +187,15 @@ def media_router(studio: MediaStudio) -> APIRouter:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"job": job}
 
+    @router.post("/api/media/jobs/{job_id}/cancel", tags=["media"])
+    async def cancel_job(job_id: str,
+                         x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+        guard(x_founder_token, execute=True)
+        try:
+            return {"job": await studio.cancel(job_id)}
+        except MediaError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     @router.get("/api/media/jobs/{job_id}/file/{filename}", tags=["media"])
     async def download(job_id: str, filename: str,
                        x_founder_token: Optional[str] = Header(default=None)) -> FileResponse:

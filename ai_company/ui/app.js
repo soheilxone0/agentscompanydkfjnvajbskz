@@ -24,7 +24,7 @@ const views = {
   dashboard:'نمای کلی', company:'تعریف شرکت', workspace:'اتاق گفتگو', agents:'اعضای تیم', projects:'پروژه‌ها',
   knowledge:'پایگاه دانش', media:'استودیوی رسانه', memory:'نقشهٔ حافظهٔ مشترک', quality:'اهداف و ارزیابی', integrations:'برنامه‌ها و ابزارها', models:'مدل‌های هوش مصنوعی', usage:'مصرف و هزینه‌ها', network:'زیرساخت همکاری'
 };
-const statuses = {active:'فعال',paused:'متوقف',retired:'بازنشسته',draft:'پیش‌نویس',planning:'در حال برنامه‌ریزی',running:'در حال اجرا',review:'در حال بررسی',awaiting_approval:'منتظر تأیید',completed:'تکمیل‌شده',cancelled:'لغوشده',failed:'نیازمند بررسی',pending:'در انتظار',in_progress:'در حال انجام',waiting_for_review:'در انتظار بررسی',needs_revision:'نیازمند اصلاح',approved:'تأییدشده',approve:'تأیید',invalid_or_missing:'نامعتبر یا ثبت‌نشده',decided:'تصمیم‌گیری‌شده',request_changes:'نیازمند اصلاح',prepared:'آمادهٔ تأیید',interrupted:'متوقف‌شده'};
+const statuses = {active:'فعال',paused:'متوقف',retired:'بازنشسته',draft:'پیش‌نویس',planning:'در حال برنامه‌ریزی',running:'در حال اجرا',review:'در حال بررسی',awaiting_approval:'منتظر تأیید',completed:'تکمیل‌شده',cancelled:'لغوشده',failed:'نیازمند بررسی',pending:'در انتظار',in_progress:'در حال انجام',waiting_for_review:'در انتظار بررسی',needs_revision:'نیازمند اصلاح',approved:'تأییدشده',approve:'تأیید',invalid_or_missing:'نامعتبر یا ثبت‌نشده',decided:'تصمیم‌گیری‌شده',request_changes:'نیازمند اصلاح',prepared:'آمادهٔ تأیید',interrupted:'ناتمام (توقف سرور)',cancelled:'لغوشده'};
 const statusLabel = s => statuses[s] || s || '—';
 const statusClass = s => ['active','completed','approved','approve','decided'].includes(s) ? 'good' : ['failed','cancelled','retired','needs_revision','request_changes','interrupted'].includes(s) ? 'bad' : 'warn';
 const statusPill = s => `<span class="status-pill ${statusClass(s)}">${esc(statusLabel(s))}</span>`;
@@ -186,6 +186,7 @@ function renderMediaJobs(data){
       ${job.status==='completed'?mediaPreview(job)+`<button type="button" class="secondary-btn" data-media-download="${esc(job.job_id)}">دانلود ${esc((job.files||[])[0]||'')}</button>`:''}
       ${canStart?`<button type="button" class="primary-btn" data-media-start="${esc(job.job_id)}">تأیید و شروع ساخت</button>`:''}
       ${job.kind==='video'&&job.status==='completed'?`<p class="hint">خروجی ویدیو WebP متحرک است؛ برای MP4 به ffmpeg جداگانه نیاز دارید.</p>`:''}
+      ${running?`<button type="button" class="secondary-btn" data-media-cancel="${esc(job.job_id)}">توقف این ساخت</button>`:''}
       </div></div>`;
   }).join('') || '<p class="hint">هنوز کاری ساخته نشده است.</p>';
   jobs.filter(j=>j.status==='completed'&&(j.files||[]).length).slice(0,6).forEach(j=>loadMediaPreview(j.job_id));
@@ -268,6 +269,17 @@ document.addEventListener('click', async event=>{
       link.href=url; link.download=file; document.body.append(link); link.click(); link.remove();
       setTimeout(()=>URL.revokeObjectURL(url),30000);
     }catch(err){ handleError(err); } finally{ dl.disabled=false; }
+    return;
+  }
+  const stop=event.target.closest('[data-media-cancel]');
+  if(stop){
+    event.preventDefault();
+    if(!confirm('این ساخت متوقف و برای همیشه لغو شود؟')) return;
+    stop.disabled=true;
+    try{
+      await api(`/api/media/jobs/${encodeURIComponent(stop.dataset.mediaCancel)}/cancel`,{method:'POST',body:'{}'});
+      toast('ساخت رسانه لغو شد'); await loadMediaJobs();
+    }catch(e){ handleError(e); } finally{ stop.disabled=false; }
     return;
   }
   const start=event.target.closest('[data-media-start]');

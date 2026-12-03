@@ -244,3 +244,42 @@ def test_the_offline_mock_model_can_produce_a_media_spec():
     payload = jsonlib.loads(reply.text)
     assert payload["prompt"].startswith("Simulated media description")
     assert 3 <= len(payload["prompt"]) <= 4000
+
+
+def test_a_running_job_can_be_stopped_and_never_reports_success(client, company, fake_comfy, monkeypatch):
+    """Stopping is permanent; the interrupted ComfyUI prompt must not complete."""
+    import time
+
+    settings = company["settings"]
+    monkeypatch.setattr(settings, "media_enabled", True)
+    monkeypatch.setattr(settings, "require_founder_token", True)
+    monkeypatch.setattr(settings, "comfyui_base_url", fake_comfy)
+    headers = {"X-Founder-Token": "test-founder"}
+    project = company["service"].create_project(goal="Stop a long render", team=["researcher"])
+    # A slow prompt keeps the job in "running" long enough to cancel it.
+    client.post("/api/media/jobs", headers=headers, json={
+        "agent_id": "researcher", "project_id": project.project_id, "kind": "image",
+        "brief": "SLOW: a wide empty landscape"})
+    job = client.get("/api/media/jobs", headers=headers).json()["jobs"][0]
+
+    readiness = client.get("/api/agents/researcher/readiness", headers=headers).json()
+    if not readiness.get("ready"):
+        # The gate needs a current passed assessment; the mock provider can
+        # produce one, so a real approval is possible in this console.
+        assert client.post("/api/agents/researcher/readiness/retry", headers=headers,
+                           json={}).status_code == 200
+    started = client.post(f"/api/media/jobs/{job['job_id']}/start", headers=headers,
+                          json={"confirmed": True})
+    assert started.status_code == 200, started.text
+    stopped = client.post(f"/api/media/jobs/{job['job_id']}/cancel", headers=headers)
+    assert stopped.status_code == 200, stopped.text
+    assert stopped.json()["job"]["status"] == "cancelled"
+    # It stays cancelled: no late success flips it back.
+    for _ in range(6):
+        time.sleep(0.2)
+        assert client.get(f"/api/media/jobs/{job['job_id']}",
+                          headers=headers).json()["job"]["status"] == "cancelled"
+    # Only a running job can be stopped, and a finished one cannot be restarted.
+    assert client.post(f"/api/media/jobs/{job['job_id']}/cancel", headers=headers).status_code == 400
+    assert client.post(f"/api/media/jobs/{job['job_id']}/start", headers=headers,
+                       json={"confirmed": True}).status_code == 400

@@ -34,6 +34,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import logging
 import os
 import re
 import uuid
@@ -45,6 +46,8 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ..models import AgentStatus, ProjectStatus, new_id, now_ts
+
+logger = logging.getLogger(__name__)
 
 MAX_JOB_SECONDS = 3600
 MAX_FILE_BYTES = 400_000_000
@@ -62,6 +65,10 @@ MAGIC = {
     ".mp4": (None, MAX_FILE_BYTES),
     ".webm": (b"\x1aE\xdf\xa3", MAX_FILE_BYTES),
 }
+
+
+class MediaCancelled(RuntimeError):
+    """The founder stopped the job; the ComfyUI side was asked to stop too."""
 
 
 class MediaError(ValueError):
@@ -241,6 +248,13 @@ class ComfyClient:
                             sub = ""
                         return name, sub, str(item.get("type") or "output")
         raise MediaError("ComfyUI finished but returned no output file")
+
+    async def interrupt(self, prompt_id: str) -> bool:
+        """Ask ComfyUI to stop a running prompt. Returns whether it accepted."""
+        async with self._client(30) as client:
+            response = await client.post(f"{self.base_url}/interrupt",
+                                         json={"prompt_id": prompt_id})
+        return response.status_code == 200
 
     async def download(self, filename: str, subfolder: str, kind: str, destination: Path) -> None:
         params = {"filename": filename, "subfolder": subfolder, "type": kind}
@@ -477,6 +491,7 @@ class MediaStudio:
                      else self.settings.comfyui_image_model)
             workflow = build_workflow(spec, model)
             prompt_id = await client.submit(workflow, client_id="ravinqa-" + uuid.uuid4().hex[:12])
+            job["comfy_prompt_id"] = prompt_id
             self.update_job(job, "running", comfy_prompt_id=prompt_id)
             deadline = started + self.settings.comfyui_timeout
             entry = await client.wait(prompt_id, deadline)
@@ -499,6 +514,10 @@ class MediaStudio:
             self.update_job(job, "completed", files=[stored], error="",
                             elapsed_seconds=round(time.monotonic() - started, 1),
                             size_bytes=final.stat().st_size, comfy_prompt_id=prompt_id)
+        except MediaCancelled:
+            self.update_job(job, "cancelled", error="Stopped by the founder.",
+                            stage="cancelled",
+                            elapsed_seconds=round(time.monotonic() - started, 1))
         except asyncio.CancelledError:
             self.update_job(job, "interrupted",
                             error="Server stopped; the ComfyUI job may still be running on the host")
@@ -507,6 +526,36 @@ class MediaStudio:
             self.update_job(job, "failed", error=str(exc))
         except Exception as exc:
             self.update_job(job, "failed", error=f"Media job failed ({type(exc).__name__})")
+
+    async def cancel(self, job_id: str) -> Dict[str, Any]:
+        """Stop a running job: interrupt ComfyUI, then mark it cancelled.
+
+        Two separate meanings are kept: this is a permanent cancellation. A
+        server stop marks the job ``interrupted`` instead, which can be retried
+        by approving a fresh proposal.
+        """
+        task = self.tasks.get(job_id)
+        job = self.job(job_id)
+        if not job:
+            raise MediaError("Unknown media job")
+        if job.get("status") != "running":
+            raise MediaError("Only a running media job can be stopped")
+        prompt_id = job.get("comfy_prompt_id")
+        if prompt_id:
+            # Best effort: the server may already have finished. A failure to
+            # interrupt must not leave the object stuck in "running" forever.
+            try:
+                await self._client().interrupt(prompt_id)
+            except Exception as exc:  # noqa: BLE001 - reported on the job itself
+                logger.warning("ComfyUI interrupt failed for %s: %s", job_id, exc)
+        if task and not task.done():
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+        self.update_job(job, "cancelled", error="Stopped by the founder.", stage="cancelled")
+        return self.job(job_id) or job
 
     # ------------------------------------------------------------------ output
     def output_path(self, job_id: str, filename: str) -> Path:
