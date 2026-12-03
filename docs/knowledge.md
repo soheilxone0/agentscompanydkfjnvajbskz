@@ -10,12 +10,12 @@ There is no extension allowlist and no "this kind is supported, that kind is not
 | --- | --- |
 | PDF | `pypdfium2` per page; pages with no text layer are rendered and OCR'd |
 | DOCX | WordprocessingML body text, tables, headers/footers |
-| XLSX / XLSM | `openpyxl` read-only, every sheet, cell coordinates kept |
+| XLSX / XLSM | `openpyxl` read-only, every sheet and its name. Formula results are used when the file stores them; a file written by a script has none, so the formula text is kept and counted in the warnings instead of leaving a silent blank |
 | PPTX | `python-pptx`, every slide, shape and table text |
 | Images (PNG, JPEG, WebP, GIF, BMP, TIFF) | OCR when a provider is configured; otherwise metadata and a clear warning |
 | Audio / video (MP3, WAV, M4A, OGG, FLAC, OPUS, AAC, MP4, MKV, MOV, AVI, WebM) | Container metadata via `mutagen` (duration, title, artist, codec, sample rate); a transcript needs a separate speech-to-text model |
-| ZIP and other archives | Entry listing, then each text entry is read within the size cap |
-| EML | Headers plus the plain and HTML bodies |
+| ZIP and other archives | Every member is parsed with this same extractor, so an archived `.docx`, `.xlsx`, `.pdf` or a nested ZIP is read, not merely listed |
+| EML | Headers, the plain body, **and the contents of every attachment** (each attachment goes through the same extractor) |
 | IPYNB | Code and markdown cells |
 | CSV / TSV / JSON / YAML / XML / HTML / MD / TXT / RST | Decoded as text (UTF-8 strict, UTF-16 only with a BOM) |
 | Legacy `.doc` / `.xls` / `.ppt` | Rejected with an explicit "re-save as the OOXML format" message rather than silent garbage |

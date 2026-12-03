@@ -40,6 +40,7 @@ DEFAULT_MAX_CHARS = 20_000_000
 # Archives are expanded member-by-member; cap both the count and the total.
 MAX_ARCHIVE_MEMBERS = 500
 MAX_ARCHIVE_CHARS = 8_000_000
+MAX_ATTACHMENT_BYTES = 40_000_000
 MAX_SPREADSHEET_CELLS = 400_000
 MAX_SLIDES = 500
 MAX_SHEET_ROWS = 50_000
@@ -89,6 +90,9 @@ LEGACY_OFFICE = {".doc": "an old Word 97-2003 file", ".xls": "an old Excel 97-20
 OFFICE_EXT = {".pdf", ".docx", ".xlsx", ".xlsm", ".pptx"}
 
 SUPPORTED_EXT = TEXT_EXT | IMAGE_EXT | AUDIO_EXT | VIDEO_EXT | ARCHIVE_EXT | OFFICE_EXT
+# Formats a container (ZIP or EML) can hold and that must be parsed, not
+# skipped as opaque bytes. Images are included so an attached scan is OCR'd.
+DOCUMENT_EXT = OFFICE_EXT | ARCHIVE_EXT | IMAGE_EXT | {'.eml', '.ipynb'}
 
 # Human-readable list used in error messages. It names every family that is
 # actually parsed; keep it in step with the sets above, since it is the text a
@@ -376,19 +380,33 @@ def _extract_xlsx(raw: bytes) -> Extracted:
         import openpyxl
     except ImportError as exc:  # pragma: no cover
         raise ExtractionError("Excel support is not installed on this server") from exc
+    # Two passes on purpose. data_only=True yields the cached results Excel
+    # saved, which is what a reader wants — but a file written by a script or a
+    # service has no cache at all, and every formula would come back as None.
+    # The second pass recovers the formula text so those cells are never
+    # silently blank.
     try:
         workbook = openpyxl.load_workbook(io.BytesIO(raw), data_only=True, read_only=True)
+        formulas = None
+        try:
+            formula_book = openpyxl.load_workbook(io.BytesIO(raw), data_only=False, read_only=True)
+            formulas = {sheet.title: sheet for sheet in formula_book.worksheets}
+        except Exception:
+            formula_book = None
     except Exception:
         raise ExtractionError("Could not parse this spreadsheet; the file may be corrupt or password-protected") from None
     warnings: List[str] = []
     sections: List[str] = []
     sheets: List[str] = []
     cells = 0
+    formula_cells = 0
     try:
         for sheet in workbook.worksheets:
             sheets.append(sheet.title)
             rows: List[str] = [f"### Sheet: {sheet.title}"]
             kept = 0
+            mirror = (formulas or {}).get(sheet.title)
+            mirror_rows = mirror.iter_rows(values_only=True) if mirror is not None else None
             for row in sheet.iter_rows(values_only=True):
                 if kept >= MAX_SHEET_ROWS:
                     warnings.append(f"Sheet '{sheet.title}' exceeded {MAX_SHEET_ROWS:,} rows; the rest was not indexed.")
@@ -397,7 +415,17 @@ def _extract_xlsx(raw: bytes) -> Extracted:
                 if cells > MAX_SPREADSHEET_CELLS:
                     warnings.append("The workbook exceeded the total cell limit; later sheets were not indexed.")
                     break
+                raw_row = next(mirror_rows, None) if mirror_rows is not None else None
                 values = [_cell_text(value) for value in row]
+                if raw_row is not None and any(not v for v in values):
+                    # Only look at the formula pass where the result is missing.
+                    for index, value in enumerate(values):
+                        if value or index >= len(raw_row):
+                            continue
+                        candidate = raw_row[index]
+                        if isinstance(candidate, str) and candidate.startswith("="):
+                            values[index] = f"{candidate} (not calculated yet)"
+                            formula_cells += 1
                 if not any(values):
                     continue
                 rows.append(", ".join(values).rstrip(", "))
@@ -409,15 +437,20 @@ def _extract_xlsx(raw: bytes) -> Extracted:
     except Exception:
         warnings.append("Part of the workbook could not be read.")
     finally:
-        try:
-            workbook.close()
-        except Exception:
-            pass
+        for book in (workbook, formula_book if formulas is not None else None):
+            try:
+                book.close()
+            except Exception:
+                pass
+    if formula_cells:
+        warnings.append(
+            f"{formula_cells} formula cell(s) had no saved result, so their formula text is shown instead. "
+            "Open and save the file in Excel/LibreOffice to let it calculate them.")
     if not sections:
-        warnings.append("The workbook contained no readable cell values (formulas without cached results may be empty).")
+        warnings.append("The workbook contained no readable cell values.")
     return Extracted(text="\n\n".join(sections), kind="xlsx", warnings=warnings,
-                     metadata={"sheets": sheets, "cells_read": cells,
-                               "note": "Formula results are read only when the file stores cached values."})
+                     metadata={"sheets": sheets, "cells_read": cells, "formula_cells_without_result": formula_cells,
+                               "note": "Formula results are used when the file stores them; otherwise the formula text is kept."})
 
 
 # ---------------------------------------------------------------------- PPTX
@@ -566,31 +599,53 @@ def _extract_zip(raw: bytes, max_chars: int, ocr: Optional[OcrFunc],
     if len(members) > MAX_ARCHIVE_MEMBERS:
         warnings.append(f"The archive has {len(members)} files; only the first {MAX_ARCHIVE_MEMBERS} were read.")
         members = members[:MAX_ARCHIVE_MEMBERS]
+    unreadable: List[str] = []
     for entry in members:
         if used >= MAX_ARCHIVE_CHARS or len(parts) >= MAX_ARCHIVE_MEMBERS:
             break
         name = Path(entry.filename.replace("\\", "/")).name
         suffix = Path(name).suffix.lower()
-        if suffix not in TEXT_EXT or entry.file_size > 2_000_000:
+        if entry.file_size > MAX_ATTACHMENT_BYTES:
+            unreadable.append(entry.filename)
             continue
         try:
             with archive.open(entry) as handle:
-                text = _decode_text(handle.read(2_000_000))
+                payload = handle.read(MAX_ATTACHMENT_BYTES)
         except Exception:
+            unreadable.append(entry.filename)
             continue
-        if _looks_binary(text):
+        if suffix in TEXT_EXT and not _looks_binary(_decode_text(payload[:2_000_000])):
+            text = _decode_text(payload)
+        elif suffix in DOCUMENT_EXT:
+            # A ZIP often holds the real deliverable: a .docx, a .pptx or a
+            # nested archive. Those are parsed with the same extractor rather
+            # than skipped as "binary".
+            try:
+                inner = extract(Path(name), payload, max(1, MAX_ARCHIVE_CHARS - used), ocr=ocr)
+            except ExtractionError as exc:
+                unreadable.append(f"{entry.filename} ({str(exc)[:80]})")
+                continue
+            text = inner.text or ""
+            warnings.extend(f"{entry.filename}: {warning}" for warning in inner.warnings[:3])
+        else:
+            continue
+        text = (text or "").strip()
+        if not text:
             continue
         block = f"### {entry.filename}\n{text}"
         used += len(block)
         parts.append(block)
+    if unreadable:
+        warnings.append("Some archive members could not be read: " + "; ".join(unreadable[:10]))
     if not parts:
-        warnings.append("The archive contained no readable text files; binary members were listed only.")
+        warnings.append("The archive contained no readable documents; members were listed only.")
     return Extracted(text="\n\n".join(parts), kind="zip", warnings=warnings,
-                     metadata={"members": [entry.filename for entry in members[:200]]})
+                     metadata={"members": [entry.filename for entry in members[:200]],
+                               "members_read": len(parts)})
 
 
 # ---------------------------------------------------------------------- email
-def _extract_eml(raw: bytes) -> Extracted:
+def _extract_eml(raw: bytes, ocr: Optional[OcrFunc] = None, max_chars: int = 20_000_000) -> Extracted:
     import email
     from email import policy as email_policy
     try:
@@ -617,11 +672,46 @@ def _extract_eml(raw: bytes) -> Extracted:
     attachments = [part.get_filename() for part in message.walk() if part.get_filename()]
     header_block = "\n".join(f"{key}: {value}" for key, value in headers.items())
     warnings: List[str] = []
-    if attachments:
-        warnings.append(f"The email has {len(attachments)} attachment(s); only the body was read: "
-                        + ", ".join(str(name)[:60] for name in attachments[:10]))
-    return Extracted(text=f"{header_block}\n\n{body}" if header_block else body, kind="eml",
-                     warnings=warnings, metadata={"headers": headers, "attachments": attachments[:50]})
+    # Attachments are read too: a board memo whose numbers live in the attached
+    # spreadsheet is the normal case, and naming the file without reading it
+    # would leave the most important content out of the index.
+    sections: List[str] = [body.strip()] if body.strip() else []
+    read, skipped = [], []
+    budget = max_chars
+    for part in message.walk():
+        filename = part.get_filename()
+        if not filename:
+            continue
+        try:
+            payload = part.get_payload(decode=True) or b""
+        except Exception:
+            skipped.append(str(filename))
+            continue
+        if not payload or len(payload) > MAX_ATTACHMENT_BYTES or budget <= 0:
+            skipped.append(str(filename))
+            continue
+        try:
+            inner = extract(Path(str(filename)), payload, budget, ocr=ocr)
+        except ExtractionError as exc:
+            skipped.append(f"{filename} ({str(exc)[:120]})")
+            continue
+        text = (inner.text or "").strip()
+        if inner.pages:
+            text = "\n".join(page for page in inner.pages if page.strip())
+        if not text:
+            skipped.append(str(filename))
+            continue
+        sections.append(f"### Attachment: {filename}\n{text}")
+        budget -= len(text)
+        read.append(str(filename))
+    if read:
+        warnings.append(f"Read {len(read)} email attachment(s): " + ", ".join(read[:10]))
+    if skipped:
+        warnings.append("Some attachments could not be read: " + "; ".join(skipped[:10]))
+    text = f"{header_block}\n\n" + "\n\n".join(sections) if header_block else "\n\n".join(sections)
+    return Extracted(text=text, kind="eml", warnings=warnings,
+                     metadata={"headers": headers, "attachments": attachments[:50],
+                               "attachments_read": read[:50]})
 
 
 # ------------------------------------------------------------------ notebook
@@ -694,7 +784,7 @@ def extract(path: Path, raw: bytes, max_chars: int = DEFAULT_MAX_CHARS, *,
     if suffix == ".ipynb":
         return _extract_notebook(raw)
     if suffix == ".eml":
-        return _extract_eml(raw)
+        return _extract_eml(raw, ocr=ocr, max_chars=max_chars)
     if kind == "image":
         return _extract_image(raw, path, ocr, warnings)
     if kind == "audio":
