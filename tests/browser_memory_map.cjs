@@ -52,10 +52,20 @@ async function json(response, label) {
     await page.click('#login-form button[type=submit]');
     await page.waitForSelector('.metric');
 
-    // The memory view must load and list the seeded project point.
+    // The memory view must reach a settled state: the pending list either renders
+    // items or the explicit empty state, and the counter is no longer loading.
     await page.click('[data-view=memory]');
-    await page.waitForFunction(() => document.querySelector('#memory-pending-count')?.textContent?.trim()
-      && !document.querySelector('#memory-pending-count').textContent.includes('در حال بارگذاری'));
+    await page.waitForFunction(() => {
+      const counter = document.querySelector('#memory-pending-count');
+      const list = document.querySelector('#memory-pending-list');
+      return counter && !counter.textContent.includes('در حال بارگذاری')
+        && list && list.childElementCount > 0;
+    });
+    const counter = (await page.locator('#memory-pending-count').innerText()).trim();
+    assert.ok(!counter.includes('ناموفق'), `pending load failed: ${counter}`);
+    const pendingItems = (await json(await page.request.get(
+      base + '/api/memory/pending?limit=200', {headers}), 'pending')).items;
+    assert.equal(pendingItems.length, 0, 'disposable console starts without candidates');
     assert.equal(await page.locator('#view-memory').isVisible(), true);
     assert.equal(await page.locator('#memory-search-form').isVisible(), true);
     assert.equal(await page.locator('#memory-write-form').isVisible(), true);

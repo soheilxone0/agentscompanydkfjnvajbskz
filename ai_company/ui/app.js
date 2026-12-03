@@ -794,14 +794,24 @@ function renderMemoryPoint(item,{pending=false}={}){
   const refs=(item.source_refs||[]).map(ref=>`<code>${esc(ref)}</code>`).join('، ')||'بدون ارجاع منبع';
   return `<div class="stack-item"><div class="row-between"><b>${esc(item.entity||item.kind)} · ${esc(item.kind)}</b>${statusPill(item.status)}</div><p dir="auto">${esc(item.content)}</p><p class="hint">دامنه: ${esc(item.scope)} · اطمینان اعلام‌شده: ${number(Math.round(Number(item.confidence||0)*100))}٪ · منابع: ${refs}</p>${item.supersedes_id?`<p class="hint">نسخهٔ جایگزین‌شده: ${esc(item.supersedes_id)}</p>`:''}<div class="button-row">${pending?`<button class="secondary-btn" data-memory-revise="${esc(item.memory_id)}" data-memory-content="${esc(item.content)}" data-memory-confidence="${esc(item.confidence)}">اصلاح گزاره</button>${(item.source_refs||[]).length?`<button class="secondary-btn" data-memory-action="approve" data-memory-scope="company" data-memory-id="${esc(item.memory_id)}">تأیید برای کل شرکت</button>`:'<span class="hint">برای ارتقای شرکتی، ابتدا منبع معتبر اضافه کنید.</span>'}<button class="secondary-btn" data-memory-action="approve" data-memory-scope="keep" data-memory-id="${esc(item.memory_id)}">تأیید فقط در پروژه</button><button class="secondary-btn danger-btn" data-memory-action="reject" data-memory-id="${esc(item.memory_id)}">رد</button>`:`<button class="secondary-btn" data-memory-revise="${esc(item.memory_id)}" data-memory-content="${esc(item.content)}" data-memory-confidence="${esc(item.confidence)}">اصلاح و ثبت نسخهٔ تازه</button>`}<button class="link-btn" data-memory-history="${esc(item.memory_id)}">تاریخچه</button></div></div>`;
 }
+let memoryLoadedOnce=false;
 async function loadMemory(){
-  const pending=await api('/api/memory/pending?limit=200');
-  $('#memory-pending-count').textContent=`${number((pending.items||[]).length)} نامزد در انتظار بررسی`;
-  $('#memory-pending-list').innerHTML=(pending.items||[]).map(item=>renderMemoryPoint(item,{pending:true})).join('')||empty('spark','نامزدی برای بررسی نیست','پیشنهادهای منبع‌دار عامل‌ها اینجا می‌آیند.');
+  const count=$('#memory-pending-count');
+  if(count&&!memoryLoadedOnce)count.textContent='در حال بارگذاری...';
+  try{
+    const pending=await api('/api/memory/pending?limit=200');
+    memoryLoadedOnce=true;
+    if(!count)return;
+    count.textContent=`${number((pending.items||[]).length)} نامزد در انتظار بررسی`;
+    $('#memory-pending-list').innerHTML=(pending.items||[]).map(item=>renderMemoryPoint(item,{pending:true})).join('')||empty('spark','نامزدی برای بررسی نیست','پیشنهادهای منبع‌دار عامل‌ها اینجا می‌آیند.');
+  }catch(err){
+    if(count)count.textContent='بارگذاری نامزدها ناموفق بود';
+    handleError(err);
+  }
 }
-$('#memory-search-form').addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget,q=f.elements.namedItem('query').value.trim(),pid=f.elements.namedItem('project_id').value.trim();if(!q)return;try{const suffix=pid?`&project_id=${encodeURIComponent(pid)}`:'';const data=await api(`/api/memory/search?q=${encodeURIComponent(q)}${suffix}&top_k=12`);$('#memory-search-results').innerHTML=(data.items||[]).map(item=>renderMemoryPoint(item)).join('')||empty('search','نتیجه‌ای نیست','عبارت دیگری امتحان کنید یا شناسهٔ پروژه را بررسی کنید.');}catch(err){handleError(err);}});
-$('#memory-write-form').addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget,refs=f.elements.namedItem('source_refs').value.split(',').map(x=>x.trim()).filter(Boolean);try{await api('/api/memory/points',{method:'POST',body:json({kind:f.elements.namedItem('kind').value,entity:f.elements.namedItem('entity').value.trim(),content:f.elements.namedItem('content').value.trim(),scope:'company',source_refs:refs,confidence:1})});f.reset();toast('دانسته در حافظهٔ شرکت ثبت شد');await loadMemory();}catch(err){handleError(err);}});
-$('#memory-refresh').addEventListener('click',()=>loadMemory().then(()=>toast('نامزدهای حافظه تازه شدند')).catch(handleError));
+$('#memory-search-form')?.addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget,q=f.elements.namedItem('query').value.trim(),pid=f.elements.namedItem('project_id').value.trim();if(!q)return;try{const suffix=pid?`&project_id=${encodeURIComponent(pid)}`:'';const data=await api(`/api/memory/search?q=${encodeURIComponent(q)}${suffix}&top_k=12`);$('#memory-search-results').innerHTML=(data.items||[]).map(item=>renderMemoryPoint(item)).join('')||empty('search','نتیجه‌ای نیست','عبارت دیگری امتحان کنید یا شناسهٔ پروژه را بررسی کنید.');}catch(err){handleError(err);}});
+$('#memory-write-form')?.addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget,refs=f.elements.namedItem('source_refs').value.split(',').map(x=>x.trim()).filter(Boolean);try{await api('/api/memory/points',{method:'POST',body:json({kind:f.elements.namedItem('kind').value,entity:f.elements.namedItem('entity').value.trim(),content:f.elements.namedItem('content').value.trim(),scope:'company',source_refs:refs,confidence:1})});f.reset();toast('دانسته در حافظهٔ شرکت ثبت شد');await loadMemory();}catch(err){handleError(err);}});
+$('#memory-refresh')?.addEventListener('click',()=>loadMemory().then(()=>toast('نامزدهای حافظه تازه شدند')));
 async function reviseMemory(button){const id=button.dataset.memoryRevise,current=button.dataset.memoryContent||'',content=window.prompt('متن اصلاح‌شدهٔ حافظه را بنویسید. منابع نسخهٔ فعلی حفظ می‌شوند:',current);if(content===null||content.trim()===current.trim()||content.trim().length<8)return;button.disabled=true;try{await api(`/api/memory/points/${encodeURIComponent(id)}/revise`,{method:'POST',body:json({content:content.trim(),confidence:Number(button.dataset.memoryConfidence)||0.8})});toast('نسخهٔ تازه ثبت شد؛ اگر نامزد بود همچنان منتظر تأیید می‌ماند');$('#memory-history').innerHTML='';await loadMemory();}catch(err){handleError(err);}finally{button.disabled=false;}}
 
 /* Quality, apps, models */
