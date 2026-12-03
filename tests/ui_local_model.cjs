@@ -52,8 +52,11 @@ const clean = (el) => (el?.textContent || '').replace(/\s+/g, ' ').trim();
     console.log('cloud option        : key required, url', document.querySelector('#model-url').value);
 
     // Detection must answer truthfully either way; it must never pretend.
+    // The probe walks five ports with a short timeout each, so wait for the
+    // panel to reach a conclusion instead of guessing a fixed delay.
     await page.click('#detect-local-models');
-    await page.settle(6000);
+    await page.waitFor(() => /پیدا شد|پیدا نشد/.test(clean(document.querySelector('#model-local-status'))),
+      {timeout: 45000, label: 'local detection to finish'});
     const status = clean(document.querySelector('#model-local-status'));
     assert.ok(status, 'the detection button must always report something');
     const found = /سرور مدل لوکال پیدا شد/.test(status);
