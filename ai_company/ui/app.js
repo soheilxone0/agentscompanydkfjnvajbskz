@@ -886,9 +886,16 @@ function setupModelDiscovery(form,agentId,button,select,status,freeOnly){
     status.textContent='در حال دریافت با ارائه‌دهنده و کلید همین فرم...';
     try{const data=await api('/api/model/discover',{method:'POST',body:json(body)});
       if(current!==version||!form.isConnected)return;
+      // The backend may have corrected a pasted URL. Adopt the working
+      // address so saving does not store the one that returned 404.
+      let corrected='';
+      if(data.corrected_base_url&&data.corrected_base_url!==url.value.trim()){
+        url.value=data.corrected_base_url;corrected=data.corrected_base_url;
+      }
       const models=data.models||[];
       select.innerHTML='<option value="">یک مدل انتخاب کنید</option>'+models.map(m=>`<option value="${esc(m.id)}">${esc(m.id)}${m.free_listed?' · قیمت فهرست‌شده صفر':''}</option>`).join('');
-      status.textContent=`${number(models.length)} مدل پیدا شد${data.truncated||data.has_more?'؛ فهرست ممکن است کامل نباشد':''}. ${models.length?'مدل را انتخاب و تنظیمات را ذخیره کنید.':'دسترسی حساب و آدرس را بررسی کنید.'} ${body.free_only?'فیلتر قیمت صفر فقط فهرست رسمی OpenRouter را بررسی می‌کند؛ برای Arena و دیگر سرویس‌ها خاموش باشد.':'قیمت‌ها و سهمیه را در سایت ارائه‌دهنده بررسی کنید.'}`;
+      status.innerHTML=(corrected?`<div class="info-banner">${svg('check')}<span>آدرسی که وارد کردید ۴۰۴ داد؛ آدرس درست <b dir="ltr">${esc(corrected)}</b> بود و خودکار جای آن گذاشته شد. همین را ذخیره کنید.</span></div>`:'')
+        +`${number(models.length)} مدل پیدا شد${data.truncated||data.has_more?'؛ فهرست ممکن است کامل نباشد':''}. ${models.length?'مدل را انتخاب و تنظیمات را ذخیره کنید.':'دسترسی حساب و آدرس را بررسی کنید.'} ${body.free_only?'فیلتر قیمت صفر فقط فهرست رسمی OpenRouter را بررسی می‌کند؛ برای Arena و دیگر سرویس‌ها خاموش باشد.':'قیمت‌ها و سهمیه را در سایت ارائه‌دهنده بررسی کنید.'}`;
       form.dispatchEvent(new CustomEvent('model-network-diagnostic-finish',{detail:{...networkTicket,ok:true}}));
     }catch(err){if(current!==version||!form.isConnected)return;select.innerHTML='<option value="">فهرست در دسترس نیست</option>';
       status.classList.add('discovery-error');status.textContent=discoveryErrorMessage(err);

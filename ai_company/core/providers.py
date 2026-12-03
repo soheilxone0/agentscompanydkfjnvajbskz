@@ -235,6 +235,38 @@ async def check_model_connection(base_url: str, network_route: str) -> Dict[str,
     return result
 
 
+def base_url_suggestions(base_url: str) -> List[str]:
+    """Likely corrections for a base URL that returned 404.
+
+    A founder very often pastes the endpoint from the provider's docs, so it
+    ends in /chat/completions or /models, or the /v1 segment is missing. These
+    are pure rewrites of the same destination — no new host is contacted —
+    and are only tried after the exact URL the user typed has failed.
+    """
+    value = (base_url or "").strip().rstrip("/")
+    if not value:
+        return []
+    candidates: List[str] = []
+    for suffix in ("/chat/completions", "/completions", "/models"):
+        if value.endswith(suffix):
+            candidates.append(value[: -len(suffix)])
+            break
+    base = candidates[0] if candidates else value
+    if not re.search(r"/v\d+[a-z0-9]*$", base, re.IGNORECASE):
+        candidates.append(base + "/v1")
+    # Keep the original URL's scheme and host; never invent a destination.
+    parsed = urlsplit(value)
+    unique: List[str] = []
+    for item in candidates:
+        other = urlsplit(item)
+        if (other.scheme, other.netloc) != (parsed.scheme, parsed.netloc):
+            continue
+        item = item.rstrip("/")
+        if item and item != value and item not in unique:
+            unique.append(item)
+    return unique[:2]
+
+
 async def discover_models(llm: Any, *, free_only: bool = False) -> Dict[str, Any]:
     """Read /models from an already-built adapter; never follow redirects.
 

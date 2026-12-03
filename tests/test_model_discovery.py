@@ -692,3 +692,91 @@ def test_saved_context_window_travels_from_the_form_to_the_local_server(client, 
     tested = client.post("/api/model/test", headers=headers, json={})
     assert tested.status_code == 200 and tested.json()["ok"] is True, tested.text
     assert seen and seen[-1]["options"] == {"num_ctx": 32768}
+
+
+def test_pasted_keys_lose_paste_artifacts_but_keep_security_rejections():
+    """A correct key must not look wrong because of how it was copied.
+
+    A key copied from a provider's page arrives with a trailing newline or a
+    zero-width mark; a key re-typed on a Persian keyboard has Persian digits.
+    All three used to be rejected as "malformed", which reads to a founder as
+    "my key is wrong" when the key itself was fine.
+    """
+    from ai_company.core.llm import normalize_model_api_key as normalize
+
+    # artifacts that are never part of a key are removed
+    assert normalize("  sk-abc123  \n") == "sk-abc123"
+    assert normalize("sk-abc123\n") == "sk-abc123"
+    assert normalize("Bearer sk-abc123") == "sk-abc123"
+    assert normalize("Bearer sk-abc123\n") == "sk-abc123"
+    assert normalize("\ufeffsk-abc123\u00a0") == "sk-abc123"
+    assert normalize("sk-abc\u200c123") == "sk-abc123"      # zero-width non-joiner
+    assert normalize("sk-۱۲۳") == "sk-123"                  # Persian digits
+    assert normalize("sk-٤٥٦") == "sk-456"                  # Arabic-Indic digits
+
+    # still refused, because joining these would build a different key or
+    # allow header injection
+    for bad in ("sk abc", "sk-ab\nc123", "sk-ab\tc", "   ", "", "کلید", "x" * 5000):
+        with pytest.raises(ValueError):
+            normalize(bad)
+
+
+def test_a_missing_v1_segment_is_corrected_instead_of_reported_as_a_404(client, company, monkeypatch):
+    """Pasting the endpoint instead of the base URL is the most common mistake.
+
+    The app must try the corrected path on the SAME host and say which URL
+    worked. It must never invent a different destination.
+    """
+    headers = auth(company)
+    seen = []
+    def handler(req):
+        seen.append(str(req.url))
+        if req.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "openai/gpt-4o"}]})
+        return httpx.Response(404, json={"error": {"message": "no such route"}})
+    mock_http(monkeypatch, handler)
+
+    for wrong in ("http://127.0.0.1:8400", "http://127.0.0.1:8400/v1/models",
+                  "http://127.0.0.1:8400/v1/chat/completions"):
+        body = client.post("/api/model/discover", headers=headers,
+                           json={"provider": "openai-compatible", "base_url": wrong,
+                                 "api_key": "k"}).json()
+        assert body["corrected_base_url"] == "http://127.0.0.1:8400/v1", (wrong, body)
+        assert [m["id"] for m in body["models"]] == ["openai/gpt-4o"]
+        assert "http://127.0.0.1:8400/v1" in body["note"]
+    # every attempt stayed on the typed host
+    assert all(url.startswith("http://127.0.0.1:8400") for url in seen)
+
+
+def test_self_correction_never_leaves_the_typed_host(client, company, monkeypatch):
+    """A wrong URL must not turn into a request to somewhere else."""
+    headers = auth(company)
+    seen = []
+    def handler(req):
+        seen.append(str(req.url))
+        return httpx.Response(404, json={"error": {"message": "no such route"}})
+    mock_http(monkeypatch, handler)
+
+    response = client.post("/api/model/discover", headers=headers,
+                           json={"provider": "openai-compatible",
+                                 "base_url": "https://provider.example/v9/api",
+                                 "api_key": "k"})
+    assert response.status_code == 502
+    assert response.json()["code"] == "upstream_http"
+    assert all(url.startswith("https://provider.example/") for url in seen)
+    assert not any("openai.com" in url for url in seen)
+
+
+def test_base_url_suggestions_are_pure_rewrites_of_the_same_destination():
+    from ai_company.core.providers import base_url_suggestions
+
+    # a bare host gets the conventional /v1
+    assert base_url_suggestions("http://h:1") == ["http://h:1/v1"]
+    # a pasted /models is dropped, and the bare host is also offered because
+    # some servers really do serve /models at the root
+    assert base_url_suggestions("http://h:1/models") == ["http://h:1", "http://h:1/v1"]
+    assert base_url_suggestions("http://h:1/v1/chat/completions") == ["http://h:1/v1"]
+    assert base_url_suggestions("http://h:1/v1") == []
+    # an existing non-v1 version segment is respected, not appended to
+    assert base_url_suggestions("https://api.example.com/api/v2") == []
+    assert base_url_suggestions("") == []

@@ -17,6 +17,37 @@ The default `mock` provider produces deterministic simulated output for tests an
 
 Presets are conveniences, not endorsements or guarantees. Confirm the exact service, URL and model with the provider before sending data or a key. GapGPT's [quickstart](https://gapgpt.app/platform-v2/docs/quickstart) uses the preset URL. Kaya's examples have varied. The TokenRouter domains refer to different operators; a key for one must not be sent to another. Any preset URL remains editable. Only `anthropic` uses the Anthropic Messages protocol; the other named remote presets use OpenAI-compatible chat completions. Not every model supports the JSON response format used by planning, reflection or tool proposals.
 
+## Entering an API key and a base URL (the cloud path)
+
+1. Pick the provider in the menu. The URL is prefilled and stays editable.
+2. Paste the key. Any provider that needs one says so under the field; a local
+   provider disables the field instead of leaving it blank and unexplained.
+3. Press **دریافت فهرست مدل‌ها**, choose a model, save, then test.
+
+**Keys that were only *copied* wrong now work.** A key taken from a provider's
+web page usually arrives with a trailing newline, a non-breaking space, a
+byte-order mark, or zero-width/bidi marks from an RTL editor; a key re-typed on
+a Persian keyboard carries Persian (۱۲۳) or Arabic-Indic (٤٥٦) digits. All of
+these used to be rejected as "the API key must be a single-line ASCII key",
+which reads as *your key is wrong* when the key is fine. They are now removed
+or mapped back to ASCII before validation. A whitespace character or newline
+**inside** the key is still refused (it would build a different key and allow
+header injection), and the key is never echoed in an error or a log.
+
+**A pasted endpoint is corrected.** Pasting `…/v1/chat/completions`,
+`…/v1/models`, or an address missing `/v1` is the most common mistake. That
+URL returns 404 and discovery now retries the corrected path **on the same
+host** (never a different destination), returns `corrected_base_url` plus a
+`note`, and the console visibly puts the working URL in the field and says it
+did so — so the saved setting is the one that works. If no correction works you
+still get the original 404 with its explanation.
+
+**Every failure is explained in Persian** next to the form, with a stable
+identifier (`upstream_http/401`, `connection_error`, `tls_error`, `timeout/…`)
+and what to check. A `502` shown in the browser's network panel is *this* app's
+local answer, not the provider's status; the panel says so. Errors never
+include the key, and there is an explicit reminder not to send it to anyone.
+
 ## Discovering models and free listings
 
 With founder authentication enabled, the UI can discover models using the provider, URL and optional key currently entered in the shared or agent form, **before saving and without entering a model name**. Select a model from the returned list and save the settings to use it; manual model entry is optional. A newly typed key is sent to the selected destination for discovery but is not stored until saving; if the field is empty, only a credential bound to the effective provider and URL may be reused. The UI clears an unsaved key when the provider or URL changes, and discards stale results and a selected list model after relevant edits. Verify the destination before entering a key.

@@ -1224,6 +1224,18 @@ def validate_base_url(url: str) -> None:
         raise ValueError("Model base URL must be an http(s) URL without credentials, query or fragment") from exc
 
 
+# Characters that look like nothing and are never part of a key. They come
+# from copy/paste and from right-to-left editors used to type Persian.
+_INVISIBLE_KEY_CHARS = "\u200b\u200c\u200d\u200e\u200f\u2060\ufeff\u00a0\t "
+
+# Persian (۰-۹) and Arabic-Indic (٠-٩) digits mapped back to ASCII, because a
+# key typed or edited on an RTL keyboard silently becomes invalid otherwise.
+_LOCALIZED_DIGITS = {ord(persian): ord(ascii_digit) for persian, ascii_digit
+                     in zip("۰۱۲۳۴۵۶۷۸۹", "0123456789")}
+_LOCALIZED_DIGITS.update({ord(arabic): ord(ascii_digit) for arabic, ascii_digit
+                          in zip("٠١٢٣٤٥٦٧٨٩", "0123456789")})
+
+
 def normalize_model_api_key(value: str) -> str:
     """Normalize newly entered model keys, never exposing their value in errors.
 
@@ -1233,10 +1245,30 @@ def normalize_model_api_key(value: str) -> str:
     Existing vault/environment secrets are left untouched.
     """
     message = "The model API key must be a non-empty single-line ASCII key without spaces (maximum 4096 characters)"
-    if not value or len(value) > 4096 or "\r" in value or "\n" in value:
+    if not value or len(value) > 4096:
         raise ValueError(message)
-    key = value.strip()
-    key = re.sub(r"^Bearer(?:[ \t]+|$)", "", key, count=1, flags=re.IGNORECASE).strip()
+    # A key pasted from a provider's web page routinely arrives with a
+    # leading/trailing newline or with invisible characters around it
+    # (zero-width space, BOM, non-breaking space). Those are not part of any
+    # key, and rejecting them makes a correct key look like a wrong one, so
+    # they are stripped instead of refused. Anything remaining inside the key
+    # is still validated below.
+    # Invisible marks are never part of a key and are removed wherever they
+    # are: they land in the middle of a key when it is copied from an RTL page
+    # or editor, and rejecting the key there would look like a wrong password.
+    key = value
+    for mark in ("\u200b", "\u200c", "\u200d", "\u200e", "\u200f", "\u2060", "\ufeff"):
+        key = key.replace(mark, "")
+    # Digits typed on a Persian/Arabic keyboard are not ASCII, so they are
+    # mapped back instead of being silently refused by the provider.
+    key = key.translate(_LOCALIZED_DIGITS)
+    # A copied key routinely carries a trailing newline or non-breaking space.
+    # Only the OUTER whitespace is stripped: a newline or tab that survives
+    # inside the key is rejected below, because it would allow header
+    # injection and must never be joined silently into a different key.
+    key = key.strip(" \t\r\n\u00a0")
+    key = re.sub(r"^Bearer(?:[ \t]+|$)", "", key, count=1, flags=re.IGNORECASE)
+    key = key.strip(" \t\r\n\u00a0")
     if not key or any(not "!" <= char <= "~" for char in key):
         raise ValueError(message)
     return key

@@ -264,7 +264,30 @@ Recommend missing roles only; do not claim they have been hired. The founder mus
             # credential is written until a separate founder save. Without a
             # key, build_llm enforces existing provider/URL bindings.
             llm = build_llm(settings, cfg, db=service.db, temporary_api_key=key)
-            return await discover_models(llm, free_only=payload.free_only)
+            try:
+                return await discover_models(llm, free_only=payload.free_only)
+            except DiscoveryError as exc:
+                # A 404 usually means the pasted URL ends in /models or
+                # /chat/completions, or the /v1 segment was dropped. Retry the
+                # same host with the corrected path and tell the founder which
+                # URL actually worked, instead of making them guess.
+                if exc.code != "upstream_http" or exc.upstream_status != 404:
+                    raise
+                from ..core.providers import base_url_suggestions
+                for candidate in base_url_suggestions(llm.base_url):
+                    try:
+                        guessed = build_llm(settings, cfg.model_copy(update={"base_url": candidate}),
+                                            db=service.db, temporary_api_key=key)
+                        result = await discover_models(guessed, free_only=payload.free_only)
+                    except (DiscoveryError, ValueError):
+                        continue
+                    result["corrected_base_url"] = candidate
+                    result["note"] = (
+                        f"The address you entered returned HTTP 404, so "
+                        f"{candidate} was used instead. Save the model with this "
+                        f"address: the working URL is {candidate}")
+                    return result
+                raise
         except DiscoveryError as exc:
             # The local 502 is not necessarily the provider's HTTP status.
             # Keep the old string detail for API clients, and expose only a
