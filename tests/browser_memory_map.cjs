@@ -27,10 +27,13 @@ async function json(response, label) {
 
     // Seed a project plus an evidence-linked candidate from a real agent route:
     // the founder API is used here only to create the project and its source.
-    const project = (await json(await page.request.post(base + '/api/projects', {
+    const projectResponse = await page.request.post(base + '/api/projects', {
       headers, data: {name: 'Memory panel project', team: ['researcher'],
-                      goal: 'Verify the shared memory panel end to end', run: false}}),
-      'project')).project;
+                      goal: 'Verify the shared memory panel end to end', run: false}});
+    assert.equal(projectResponse.status(), 200,
+      `project setup failed: ${await projectResponse.text()}`);
+    const project = (await projectResponse.json()).project;
+    assert.ok(project && project.project_id, 'project setup returned no project');
     const uploaded = await page.request.post(base + '/api/knowledge/upload', {
       headers, multipart: {file: {name: 'margin.md', mimeType: 'text/markdown',
         buffer: Buffer.from('# Margin\n\nExpansion requires verified 82 percent gross margin.\n')},
@@ -39,7 +42,9 @@ async function json(response, label) {
     const hits = await page.request.get(base + '/api/knowledge/search?q=gross+margin+expansion&top_k=3',
                                         {headers});
     assert.equal(hits.status(), 200, await hits.text());
-    const source = (await hits.json()).hits[0].chunk_id;
+    const hitRows = (await hits.json()).hits || [];
+    assert.ok(hitRows.length && hitRows[0].chunk_id, 'knowledge source was not indexed');
+    const source = hitRows[0].chunk_id;
     const candidate = (await json(await page.request.post(base + '/api/memory/points', {
       headers, data: {kind: 'policy', entity: 'Expansion',
                       content: 'Expansion needs verified margin evidence from the finance lead.',
@@ -90,23 +95,37 @@ async function json(response, label) {
     await page.fill('#memory-search-form input[name=query]', 'verified margin evidence');
     await page.fill('#memory-search-form input[name=project_id]', project.project_id);
     await page.click('#memory-search-form button[type=submit]');
-    await page.waitForFunction(id => document.querySelector('#memory-search-results')
-      ?.textContent?.includes(id), candidate.memory_id);
-    assert.match(await page.locator('#memory-search-results').innerText(), /Expand|margin/i);
+    // The rendered card shows entity, status, content and source references; it
+    // intentionally does not print the internal memory id.
+    const found = await page.waitForFunction(() => (document.querySelector('#memory-search-results')
+      ?.textContent || '').includes('Expansion needs verified margin evidence'))
+      .then(() => true, () => false);
+    if (!found) {
+      const state = await page.evaluate(() => ({
+        results: (document.querySelector('#memory-search-results')?.textContent || '').trim().slice(0, 200),
+        query: document.querySelector('#memory-search-form input[name=query]')?.value,
+        project: document.querySelector('#memory-search-form input[name=project_id]')?.value}));
+      throw new Error('memory search did not render the project point: ' + JSON.stringify(state));
+    }
+    const search_text = await page.locator('#memory-search-results').innerText();
+    assert.match(search_text, /Expansion/);
+    assert.match(search_text, new RegExp(source));
 
     // Founder writes a company point through the form.
     const company_text = 'Founder prefers every plan to state its evidence and owner.';
     await page.fill('#memory-write-form textarea[name=content]', company_text);
     await page.fill('#memory-write-form input[name=entity]', 'Planning');
     await page.click('#memory-write-form button[type=submit]');
-    await page.waitForFunction(text => document.querySelector('#memory-search-results')
-      ?.textContent?.includes('') !== undefined && document.body.textContent.includes(text), company_text);
-    const created = (await json(await page.request.get(
-      base + '/api/memory/search?q=every+plan+state+evidence+owner', {headers}), 'company search')).items[0];
+    // The form must clear only after a successful write; the created company
+    // point is then verifiable through the same API the console uses.
+    await page.waitForFunction(() => document.querySelector('#memory-write-form textarea[name=content]')
+      .value === '', null, {timeout: 15000});
     const stored = await json(await page.request.get(
       base + '/api/memory/search?q=every+plan+state+evidence+owner', {headers}), 'company search');
+    assert.ok(stored.items.length, 'the written company point was not searchable');
     assert.equal(stored.items[0].scope, 'company');
-    assert.equal(created.memory_id, stored.items[0].memory_id);
+    assert.equal(stored.items[0].content, company_text);
+    const created = stored.items[0];
 
     // A founder-written project point is shown by the panel and is not pending.
     const proposal = (await json(await page.request.post(base + '/api/memory/points', {
@@ -122,9 +141,11 @@ async function json(response, label) {
     // History button in the search result renders the real event log.
     await page.fill('#memory-search-form input[name=query]', 'every plan state evidence owner');
     await page.click('#memory-search-form button[type=submit]');
-    await page.waitForFunction(id => document.querySelector('#memory-search-results')
-      ?.textContent?.includes(id), created.memory_id);
-    await page.locator(`#memory-search-results [data-memory-history="${created.memory_id}"]`).first().click();
+    await page.waitForFunction(() => (document.querySelector('#memory-search-results')
+      ?.textContent || '').includes('Founder prefers every plan'), null, {timeout: 15000});
+    const history_button = page.locator('#memory-search-results [data-memory-history]').first();
+    assert.ok(await history_button.count(), 'search result has no history button');
+    await history_button.click();
     await page.waitForFunction(() => document.querySelector('#memory-history')
       ?.textContent?.includes('created'));
     const history = await json(await page.request.get(

@@ -44,7 +44,10 @@ def memory_router(service, settings) -> APIRouter:
     memory = service.engine.memory_map
 
     def authorize(token: Optional[str]) -> None:
-        service.auth.require_founder(token)
+        # The console authenticates with a signed founder session after login,
+        # so accept either it or the raw founder token exactly like the rest of
+        # the founder API. The restricted connector token is never accepted here.
+        service.auth.require_founder_or_session(token)
 
     @router.get("/api/memory/search", tags=["memory map"])
     async def search_memory(q: str = Query(min_length=2, max_length=1000),

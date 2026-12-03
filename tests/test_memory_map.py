@@ -74,6 +74,15 @@ def test_memory_map_api_requires_founder_and_exposes_curated_company_points(clie
     mcp = client.post("/mcp", headers={"Authorization": "Bearer narrow-memory-connector-test-secret"},
                       json={"jsonrpc": "2.0", "id": 7, "method": "tools/list", "params": {}})
     assert mcp.status_code == 200 and "memory_propose" in {t["name"] for t in mcp.json()["result"]["tools"]}
+    # A signed founder session (what the console actually uses after login)
+    # must work too; otherwise the memory panel is unusable in the browser.
+    session = client.post("/api/auth/session", headers=headers, json={"hours": 1}).json()["token"]
+    session_write = client.post("/api/memory/points", headers={"X-Founder-Token": session}, json={
+        "kind": "goal", "entity": "Session", "content": "A founder session can curate the memory map."})
+    assert session_write.status_code == 200, session_write.text
+    session_search = client.get("/api/memory/search?q=session+curate+memory", headers={"X-Founder-Token": session})
+    assert session_search.status_code == 200 and session_search.json()["items"]
+
     # The limited bearer is not accepted by founder-curation REST routes.
     forbidden = client.post("/api/memory/points", headers={"Authorization": "Bearer narrow-memory-connector-test-secret"},
                             json={"kind": "policy", "content": "Only a founder can write company policy."})
