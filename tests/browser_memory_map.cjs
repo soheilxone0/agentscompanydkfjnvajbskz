@@ -69,7 +69,8 @@ async function json(response, label) {
                 activeView: text(document.querySelector('.view.active')),
                 visible: !!document.querySelector('#view-memory')?.getBoundingClientRect().width,
                 toast: text(document.querySelector('#toast, .toast'))};
-      });
+      }).catch(async () => ({evaluate: 'failed',
+        url: page.url(), body: (await page.content()).slice(0, 200)}));
       const payload = JSON.stringify(diagnostic).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
       if (process.env.GITHUB_ACTIONS === 'true') {
         console.log(`::error title=memory panel::${payload}`);
@@ -142,4 +143,14 @@ async function json(response, label) {
   } finally {
     await browser.close();
   }
-})().catch(error => { console.error(error); process.exit(1); });
+})().catch(error => {
+  console.error(error);
+  if (process.env.GITHUB_ACTIONS === 'true') {
+    const frame = String(error && error.stack || '').split('\n').find(line => line.includes('browser_memory_map.cjs'));
+    const line = (frame && frame.match(/browser_memory_map\.cjs:(\d+)/) || [])[1] || 'unknown';
+    const message = String(error && error.message || error).replace(/%/g, '%25')
+      .replace(/\r/g, '%0D').replace(/\n/g, '%0A').slice(0, 500);
+    console.log(`::error title=memory panel script ${line}::${message}`);
+  }
+  process.exit(1);
+});
