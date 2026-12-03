@@ -206,9 +206,13 @@ class AgentDirectory:
 
     def set_status(self, agent_id: str, status: AgentStatus | str) -> AgentProfile:
         agent = self.get(agent_id)
-        if agent.is_ceo and str(status) in {"retired", AgentStatus.RETIRED}:
+        # Compare the plain value, never str(status): AgentStatus is a str
+        # Enum, so str(AgentStatus.RETIRED) is "AgentStatus.RETIRED" and the
+        # guard silently let the CEO be retired.
+        wanted = status.value if isinstance(status, AgentStatus) else str(status)
+        if agent.is_ceo and wanted == AgentStatus.RETIRED.value:
             raise DirectoryError("The CEO cannot be retired - reassign the CEO role first")
-        agent.status = AgentStatus(status.value if hasattr(status, "value") else status)
+        agent.status = AgentStatus(wanted)
         return self.save(agent)
 
     def retire(self, agent_id: str) -> AgentProfile:

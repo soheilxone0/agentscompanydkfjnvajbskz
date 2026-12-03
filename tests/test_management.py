@@ -315,3 +315,44 @@ async def test_ceo_rechecks_full_message_during_review(company, mutation):
     result = await task
     assert result["status"] == "invalid" and result["reason"] == "CEO review evidence changed"
     assert not service.evolution.history("researcher")
+
+
+# --- The documented limits must be the enforced limits ---------------------
+#
+# docs/self-improvement.md and docs/agents.md state these numbers. They once
+# disagreed (agents.md said "three" for a path that accepts two), which would
+# make a reader distrust both the document and the code. This test fails the
+# moment either side drifts again, instead of waiting for someone to notice.
+
+def test_documented_management_limits_match_the_enforced_ones():
+    import re
+    from pathlib import Path
+
+    from ai_company.org.management import MAX_CHANGES, MAX_TARGETS
+    from ai_company.org.evolution import EvolutionEngine  # noqa: F401  (import side effect)
+    from ai_company.strategies import MAX_ACTIVE_STRATEGIES
+
+    root = Path(__file__).resolve().parents[1]
+    doc = (root / "docs" / "self-improvement.md").read_text(encoding="utf-8")
+    agents = (root / "docs" / "agents.md").read_text(encoding="utf-8")
+
+    # "at most three catalogue additions/removals, at most one per target"
+    assert MAX_CHANGES == 3, "the CEO review cap changed; update the docs with it"
+    assert MAX_TARGETS == 8
+    assert "at most three catalogue additions/removals" in doc
+    assert "up to eight active project participants" in doc
+    assert "at most two additions/removals" in doc          # individual reflection
+    assert "limits the active list to four" in doc
+    assert MAX_ACTIVE_STRATEGIES == 4
+    # agents.md must not promise a different number for the same review
+    assert "up to three evidence-linked catalogue changes" not in agents
+    assert "at most three evidence-linked catalogue changes in total" in agents
+
+    # the one-change-per-subordinate rule is code, not prose
+    source = (root / "ai_company" / "org" / "management.py").read_text(encoding="utf-8")
+    assert "aid in seen" in source, "the one-change-per-target guard disappeared"
+
+    # individual reflection still accepts two, and the prompt says so
+    evo = (root / "ai_company" / "org" / "evolution.py").read_text(encoding="utf-8")
+    assert re.search(r"len\(raw\) > 2", evo), "individual reflection cap changed; update docs/self-improvement.md"
+    assert "at most two changes" in evo
