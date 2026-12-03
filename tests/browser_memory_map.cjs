@@ -84,9 +84,15 @@ async function json(response, label) {
     }
     const counter = (await page.locator('#memory-pending-count').innerText()).trim();
     assert.ok(!counter.includes('ناموفق'), `pending load failed: ${counter}`);
+    // The panel count must match the API, whether or not earlier runs left data.
     const pendingItems = (await json(await page.request.get(
       base + '/api/memory/pending?limit=200', {headers}), 'pending')).items;
-    assert.equal(pendingItems.length, 0, 'disposable console starts without candidates');
+    if (pendingItems.length === 0) {
+      assert.match(await page.locator('#memory-pending-list').innerText(), /نامزدی برای بررسی نیست/);
+    } else {
+      const shown = await page.locator('#memory-pending-list .stack-item').count();
+      assert.equal(shown, pendingItems.length, 'pending cards do not match the API');
+    }
     assert.equal(await page.locator('#view-memory').isVisible(), true);
     assert.equal(await page.locator('#memory-search-form').isVisible(), true);
     assert.equal(await page.locator('#memory-write-form').isVisible(), true);
