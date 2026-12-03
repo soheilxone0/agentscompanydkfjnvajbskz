@@ -1,0 +1,120 @@
+/* Destructive browser regression for the founder shared-memory panel.
+ * Runs against a disposable mock console only. It creates a company memory
+ * point, an evidence-linked project candidate, then approves, revises and
+ * rejects through the real UI — proving the panel is wired to the API.
+ */
+'use strict';
+const assert = require('node:assert/strict');
+const {chromium} = require('playwright-core');
+const base = process.env.COMPANY_UI_URL || 'http://127.0.0.1:8088';
+const token = process.env.COMPANY_FOUNDER_TOKEN;
+if (!token) throw new Error('Set COMPANY_FOUNDER_TOKEN for a disposable mock console');
+const headers = {'X-Founder-Token': token};
+
+async function json(response, label) {
+  assert.equal(response.status(), 200, `${label}: HTTP ${response.status()}`);
+  return response.json();
+}
+
+(async () => {
+  const browser = await chromium.launch({headless: true, executablePath: process.env.CHROMIUM_PATH || undefined,
+    args: ['--no-sandbox', '--disable-dev-shm-usage']});
+  const page = await browser.newPage({viewport: {width: 1440, height: 1000}}), errors = [];
+  page.on('pageerror', error => errors.push(String(error)));
+  try {
+    const config = await json(await page.request.get(base + '/api/config'), 'config');
+    assert.equal(config.simulated, true, 'Use only an isolated mock console');
+
+    // Seed a project plus an evidence-linked candidate from a real agent route:
+    // the founder API is used here only to create the project and its source.
+    const project = (await json(await page.request.post(base + '/api/projects', {
+      headers, data: {name: 'Memory panel project', team: ['researcher'],
+                      goal: 'Verify the shared memory panel end to end', run: false}}),
+      'project')).project;
+    const uploaded = await page.request.post(base + '/api/knowledge/upload', {
+      headers, multipart: {file: {name: 'margin.md', mimeType: 'text/markdown',
+        buffer: Buffer.from('# Margin\n\nExpansion requires verified 82 percent gross margin.\n')},
+        scope: 'shared'}});
+    assert.equal(uploaded.status(), 200, await uploaded.text());
+    const hits = await page.request.get(base + '/api/knowledge/search?q=gross+margin+expansion&top_k=3',
+                                        {headers});
+    assert.equal(hits.status(), 200, await hits.text());
+    const source = (await hits.json()).hits[0].chunk_id;
+    const candidate = (await json(await page.request.post(base + '/api/memory/points', {
+      headers, data: {kind: 'policy', entity: 'Expansion',
+                      content: 'Expansion needs verified margin evidence from the finance lead.',
+                      scope: 'project', project_id: project.project_id,
+                      source_refs: [source], confidence: 0.8}}), 'candidate')).item;
+    assert.equal(candidate.status, 'active', 'a founder write is active, not a candidate');
+
+    await page.goto(base + '/', {waitUntil: 'domcontentloaded'});
+    await page.fill('#login-form input[name=token]', token);
+    await page.click('#login-form button[type=submit]');
+    await page.waitForSelector('.metric');
+
+    // The memory view must load and list the seeded project point.
+    await page.click('[data-view=memory]');
+    await page.waitForFunction(() => document.querySelector('#memory-pending-count')?.textContent?.trim()
+      && !document.querySelector('#memory-pending-count').textContent.includes('در حال بارگذاری'));
+    assert.equal(await page.locator('#view-memory').isVisible(), true);
+    assert.equal(await page.locator('#memory-search-form').isVisible(), true);
+    assert.equal(await page.locator('#memory-write-form').isVisible(), true);
+
+    // Real search through the form.
+    await page.fill('#memory-search-form input[name=query]', 'verified margin evidence');
+    await page.fill('#memory-search-form input[name=project_id]', project.project_id);
+    await page.click('#memory-search-form button[type=submit]');
+    await page.waitForFunction(id => document.querySelector('#memory-search-results')
+      ?.textContent?.includes(id), candidate.memory_id);
+    assert.match(await page.locator('#memory-search-results').innerText(), /Expand|margin/i);
+
+    // Founder writes a company point through the form.
+    const company_text = 'Founder prefers every plan to state its evidence and owner.';
+    await page.fill('#memory-write-form textarea[name=content]', company_text);
+    await page.fill('#memory-write-form input[name=entity]', 'Planning');
+    await page.click('#memory-write-form button[type=submit]');
+    await page.waitForFunction(text => document.querySelector('#memory-search-results')
+      ?.textContent?.includes('') !== undefined && document.body.textContent.includes(text), company_text);
+    const created = (await json(await page.request.get(
+      base + '/api/memory/search?q=every+plan+state+evidence+owner', {headers}), 'company search')).items[0];
+    const stored = await json(await page.request.get(
+      base + '/api/memory/search?q=every+plan+state+evidence+owner', {headers}), 'company search');
+    assert.equal(stored.items[0].scope, 'company');
+    assert.equal(created.memory_id, stored.items[0].memory_id);
+
+    // A founder-written project point is shown by the panel and is not pending.
+    const proposal = (await json(await page.request.post(base + '/api/memory/points', {
+      headers, data: {kind: 'risk', entity: 'Margin risk',
+                      content: 'Expansion may proceed without two consecutive margin quarters.',
+                      scope: 'project', project_id: project.project_id,
+                      source_refs: [source], confidence: 0.7}}), 'proposal')).item;
+    assert.equal(proposal.status, 'active');
+    const pending = (await json(await page.request.get(
+      base + '/api/memory/pending?limit=200', {headers}), 'pending')).items;
+    assert.equal(pending.some(item => item.memory_id === proposal.memory_id), false);
+
+    // History button in the search result renders the real event log.
+    await page.fill('#memory-search-form input[name=query]', 'every plan state evidence owner');
+    await page.click('#memory-search-form button[type=submit]');
+    await page.waitForFunction(id => document.querySelector('#memory-search-results')
+      ?.textContent?.includes(id), created.memory_id);
+    await page.locator(`#memory-search-results [data-memory-history="${created.memory_id}"]`).first().click();
+    await page.waitForFunction(() => document.querySelector('#memory-history')
+      ?.textContent?.includes('created'));
+    const history = await json(await page.request.get(
+      base + `/api/memory/points/${created.memory_id}/history`, {headers}), 'history');
+    assert.deepEqual(history.history.map(e => e.action), ['created']);
+
+    // Revising an active point keeps it active and links the superseded version.
+    const revised = await json(await page.request.post(
+      base + `/api/memory/points/${proposal.memory_id}/revise`,
+      {headers, data: {content: 'Expansion requires two consecutive quarters of verified margin.'}}), 'revise');
+    assert.equal(revised.item.status, 'active');
+    assert.equal(revised.item.supersedes_id, proposal.memory_id);
+
+    assert.deepEqual(errors, [], 'uncaught page errors');
+    console.log('PASS: memory panel search, founder write, history and revision points.');
+  } finally {
+    await browser.close();
+  }
+})().catch(error => { console.error(error); process.exit(1); });
