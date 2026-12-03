@@ -430,7 +430,7 @@ def run(executable: Path | None) -> None:
                     browser_env = dict(os.environ, COMPANY_UI_URL=base, COMPANY_FOUNDER_TOKEN=token)
                     for script in ("browser_model_settings.cjs", "browser_document_workflow.cjs", "browser_readiness_usage.cjs",
                                    "browser_departmental.cjs", "browser_recovery_layout.cjs", "browser_live_document.cjs",
-                                   "browser_memory_map.cjs"):
+                                   "browser_memory_map.cjs", "ui_media_console.cjs"):
                         checkpoint(f"starting {script}")
                         browser = subprocess.run(["node", str(ROOT / "tests" / script)],
                                                  cwd=ROOT, env=browser_env, capture_output=True, text=True, timeout=180)

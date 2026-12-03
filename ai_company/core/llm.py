@@ -438,6 +438,17 @@ class MockLLM:
         elif task == "github_inspect":
             text = json.dumps({"assessment": "Simulated assessment only; a person must inspect the repository for suitability.",
                                "risks": ["Safety, licence and actual compatibility have not been verified."]})
+        elif task == "media_spec":
+            # Deterministic placeholder: it proves the plumbing works and is
+            # labelled simulated. A real model produces the actual description.
+            request = ""
+            found = re.search(r"FOUNDER REQUEST:\s*(.+?)(?:\n\n|\Z)", user, re.S)
+            if found:
+                request = re.sub(r"\s+", " ", found.group(1)).strip()[:200]
+            text = json.dumps({
+                "prompt": ("Simulated media description (not a real model): " + request).strip()[:700],
+                "negative_prompt": "blurry, watermark, low quality",
+                "steps": 20, "cfg": 5.0})
         elif task == "blender_scene":
             text = json.dumps({"title": "Simulated sample scene", "background": "#ebe9fa",
                                "objects": [{"kind": "cube", "position": [0, 0, 0], "size": 1, "color": "#7465db"}]})

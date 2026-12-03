@@ -54,6 +54,8 @@ class KnowledgeDoc(BaseModel):
     preview: str = ""
     pages: Optional[int] = None
     pages_without_text: List[int] = Field(default_factory=list)
+    ocr_pages: List[int] = Field(default_factory=list)
+    warnings: List[str] = Field(default_factory=list)
     created_at: int = Field(default_factory=now_ts)
     version: int = 1
 
@@ -157,65 +159,212 @@ def build_embedder(settings: Settings, db=None):
     return OpenAIEmbedder(settings.embedding_model, url, key, db=db)
 
 
-# ------------------------------------------------------------------- extraction
-def _extract_pdf_pages(raw: bytes, max_chars: int = 20_000_000) -> List[str]:
-    """Extract every page's text layer. Image-only pages require external OCR."""
-    try:
-        from pypdf import PdfReader
-        reader = PdfReader(io.BytesIO(raw))
-        pages, size = [], 0
-        for page in reader.pages:
-            text = page.extract_text() or ""
-            size += len(text) + 1
-            if size > max_chars:
-                raise KnowledgeError(f"Extracted document exceeds the configured {max_chars} character limit")
-            pages.append(text)
-        return pages
-    except KnowledgeError:
-        raise
-    except Exception:
-        # Parser errors can include file contents or private filesystem paths.
-        raise KnowledgeError("Could not parse PDF") from None
+# ------------------------------------------------------------------------ OCR
+class OcrUnavailable(KnowledgeError):
+    """OCR was requested but no engine is installed or configured."""
 
 
-def _extract_text(path: Path, raw: bytes, max_chars: int = 20_000_000) -> str:
-    suffix = path.suffix.lower()
-    if suffix == ".pdf":
-        return "\n".join(_extract_pdf_pages(raw, max_chars))
-    if suffix in {".docx", ".doc"}:
+class OcrEngine:
+    """Image-to-text through a local ``tesseract`` binary or a vision model.
+
+    Two independent backends, chosen by availability:
+
+    * **tesseract** — offline, no model server. Detected on ``PATH`` (or at
+      ``COMPANY_TESSERACT_PATH``). Nothing is installed or downloaded
+      automatically: an operating-system package is an operator decision.
+    * **vision model** — any OpenAI-compatible ``/chat/completions`` endpoint
+      that accepts image content parts (Ollama ``qwen3-vl``/``gemma4``/``llava``,
+      cloud vision models). Configured explicitly with
+      ``COMPANY_OCR_PROVIDER=openai-compatible``, ``COMPANY_OCR_MODEL`` and
+      ``COMPANY_OCR_BASE_URL``.
+
+    Every call is bounded by the configured timeout and image size. Output is
+    treated as untrusted text: it is indexed and shown, never executed.
+    """
+
+    MAX_IMAGE_BYTES = 12_000_000
+    PROMPT = ("Transcribe all text from this image exactly as written, preserving line breaks. "
+              "If it contains tables, render each row as fields separated by ' | '. "
+              "Do not describe the picture and do not add commentary. "
+              "If there is no readable text, reply with exactly: [no text]")
+
+    def __init__(self, settings: "Settings", db=None):
+        self.settings = settings
+        self.db = db
+        self.provider = (settings.ocr_provider or "auto").lower()
+        self._tesseract: Optional[str] = None
+        self._detected = False
+        self.backend = "none"
+        self.reason = ""
+        self._detect()
+
+    def _detect(self) -> None:
+        if self._detected:
+            return
+        self._detected = True
+        candidates = []
+        if self.settings.tesseract_path:
+            candidates.append(self.settings.tesseract_path)
+        found = shutil.which("tesseract")
+        if found:
+            candidates.append(found)
+        for candidate in candidates:
+            path = Path(candidate)
+            try:
+                if path.is_file() and os.access(path, os.X_OK):
+                    self._tesseract = str(path)
+                    break
+            except OSError:
+                continue
+        wants_vision = self.provider in {"openai-compatible", "vision", "model"}
+        wants_tesseract = self.provider in {"tesseract", "local"}
+        if self._tesseract and (self.provider in {"auto", "tesseract", "local"}):
+            self.backend = "tesseract"
+            return
+        if wants_vision or (self.provider == "auto" and self.settings.ocr_model and self.settings.ocr_base_url):
+            if self.settings.ocr_model and self.settings.ocr_base_url:
+                self.backend = "vision"
+                return
+            self.reason = "a vision OCR model needs COMPANY_OCR_MODEL and COMPANY_OCR_BASE_URL"
+            return
+        if self.provider == "tesseract" and not self._tesseract:
+            self.reason = "tesseract was requested but the binary was not found on PATH"
+            return
+        if wants_vision:
+            self.reason = "a vision OCR model needs COMPANY_OCR_MODEL and COMPANY_OCR_BASE_URL"
+            return
+        self.reason = ("no OCR engine is available: install the 'tesseract' package or set "
+                       "COMPANY_OCR_PROVIDER=openai-compatible with COMPANY_OCR_MODEL/COMPANY_OCR_BASE_URL")
+
+    @property
+    def available(self) -> bool:
+        return self.backend != "none"
+
+    def describe(self) -> Dict[str, Any]:
+        return {"backend": self.backend, "available": self.available, "reason": self.reason,
+                "model": self.settings.ocr_model if self.backend == "vision" else None,
+                "languages": self.settings.ocr_languages}
+
+    def __call__(self, image: bytes, filename: str = "image.png") -> str:
+        """Extract text from one image. Raises nothing the caller cannot handle."""
+        if not image or len(image) > self.MAX_IMAGE_BYTES:
+            return ""
+        if self.backend == "tesseract":
+            return self._tesseract_ocr(image, filename)
+        if self.backend == "vision":
+            return self._vision_ocr(image, filename)
+        return ""
+
+    # -- tesseract ---------------------------------------------------------
+    def _tesseract_ocr(self, image: bytes, filename: str) -> str:
+        import subprocess
+        import tempfile
+        suffix = Path(filename).suffix or ".png"
+        with tempfile.TemporaryDirectory(prefix="ravinqa-ocr-") as folder:
+            source = Path(folder) / ("image" + suffix)
+            source.write_bytes(image)
+            args = [self._tesseract or "tesseract", str(source), "stdout",
+                    "-l", self.settings.ocr_languages or "eng", "--psm", "3"]
+            try:
+                completed = subprocess.run(args, capture_output=True, timeout=min(120, self.settings.ocr_timeout),
+                                           check=False)
+            except (OSError, subprocess.SubprocessError):
+                return ""
+        if completed.returncode != 0:
+            logger.warning("tesseract OCR failed with status %s", completed.returncode)
+            return ""
+        return _clean_ocr_text(completed.stdout.decode("utf-8", errors="replace"))
+
+    # -- vision model ------------------------------------------------------
+    def _vision_ocr(self, image: bytes, filename: str) -> str:
+        import base64
+
+        from .llm import OpenAICompatibleLLM
+        from .model_network import validate_model_network_route
+        mime = "image/png"
         try:
-            import docx
-
-            # DOCX is a ZIP: reject extreme expansion before the parser loads it.
-            with zipfile.ZipFile(io.BytesIO(raw)) as archive:
-                entries = archive.infolist()
-                if len(entries) > 2000 or sum(entry.file_size for entry in entries) > 50 * 1024 * 1024:
-                    raise KnowledgeError("DOCX expanded size exceeds the limit")
-            document = docx.Document(io.BytesIO(raw))
-            # Preserve the order of ordinary paragraphs and table rows. Images,
-            # scanned pages and more complex structures still require review.
-            from docx.oxml.ns import qn
-            from docx.table import Table
-            from docx.text.paragraph import Paragraph
-            blocks = []
-            for child in document.element.body.iterchildren():
-                if child.tag == qn("w:p"):
-                    blocks.append(Paragraph(child, document).text)
-                elif child.tag == qn("w:tbl"):
-                    table = Table(child, document)
-                    blocks.extend(" | ".join(cell.text for cell in row.cells) for row in table.rows)
-            return "\n".join(blocks)
-        except KnowledgeError:
-            raise
+            from PIL import Image  # noqa: F401  (best-effort MIME guess)
+            if image[:3] == b"\xff\xd8\xff":
+                mime = "image/jpeg"
+            elif image[:4] == b"RIFF":
+                mime = "image/webp"
+        except ImportError:
+            pass
+        encoded = base64.b64encode(image).decode("ascii")
+        model = OpenAICompatibleLLM(self.settings.ocr_model, self.settings.ocr_base_url,
+                                    self.settings.ocr_api_key, timeout=float(self.settings.ocr_timeout),
+                                    provider_label="ocr", db=self.db,
+                                    network_route=getattr(self.settings, "ocr_network_route", "auto"))
+        message = [{"role": "user", "content": [
+            {"type": "text", "text": self.PROMPT},
+            {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{encoded}"}},
+        ]}]
+        try:
+            response = asyncio.run(_run_ocr_request(model, message))
         except Exception:
-            raise KnowledgeError("Could not parse DOCX") from None
-    if suffix in SUPPORTED_TEXT_EXT:
-        return raw.decode("utf-8", errors="replace")
-    # last resort: decode as text, reject obvious binaries
-    text = raw.decode("utf-8", errors="replace")
-    if text.count("\ufffd") > len(text) * 0.1:
-        raise KnowledgeError(f"Unsupported binary file: {path.name}")
-    return text
+            logger.warning("Vision OCR request failed")
+            return ""
+        return _clean_ocr_text(response)
+
+    # -- diagnostics -------------------------------------------------------
+    def probe(self) -> Dict[str, Any]:
+        """Report the engine state and, for tesseract, the detected version."""
+        result = self.describe()
+        if self.backend == "tesseract" and self._tesseract:
+            import subprocess
+            try:
+                completed = subprocess.run([self._tesseract, "--version"], capture_output=True, timeout=15, check=False)
+                first = completed.stdout.decode("utf-8", errors="replace").splitlines()
+                result["version"] = first[0][:120] if first else ""
+            except (OSError, subprocess.SubprocessError):
+                result["version"] = ""
+        return result
+
+
+async def _run_ocr_request(model: Any, messages: List[Dict[str, Any]]) -> str:
+    response = await model.chat(messages, temperature=0.0, max_tokens=4096)
+    return getattr(response, "text", "") or ""
+
+
+def _clean_ocr_text(text: str) -> str:
+    """Normalise OCR output and drop the model's 'no text' sentinel."""
+    text = (text or "").strip()
+    if not text:
+        return ""
+    if text.strip().strip("[]").strip().lower() in {"no text", "no text found", "none"}:
+        return ""
+    # Drop isolated single-character noise lines that tesseract emits for specs.
+    lines = [line.rstrip() for line in text.splitlines()]
+    kept = [line for line in lines if len(line.strip()) > 1 or not line.strip()]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()[:200_000]
+
+
+# ------------------------------------------------------------------- extraction
+def _extract_pdf_pages(raw: bytes, max_chars: int = 20_000_000,
+                       ocr: Optional[Any] = None) -> List[str]:
+    """Extract every page's text layer, OCR'ing pages that have none."""
+    from .document_extract import ExtractionError, extract
+
+    try:
+        result = extract(Path("document.pdf"), raw, max_chars, ocr=ocr)
+    except ExtractionError as exc:
+        raise KnowledgeError(str(exc)) from None
+    return result.pages or []
+
+
+def _extract_text(path: Path, raw: bytes, max_chars: int = 20_000_000,
+                  ocr: Optional[Any] = None) -> str:
+    """Extract text from any supported file.
+
+    Delegates to :mod:`document_extract` for every format. Kept as a thin
+    function because the API and its tests import it by name.
+    """
+    from .document_extract import ExtractionError, extract
+
+    try:
+        return extract(Path(path), raw, max_chars, ocr=ocr).text
+    except ExtractionError as exc:
+        raise KnowledgeError(str(exc)) from None
 
 
 def chunk_text(text: str, size: int = 900, overlap: int = 120) -> List[str]:
@@ -253,7 +402,9 @@ class KnowledgeBase:
     def prepare_document(self, *, title: str, text: str, scope: str, source: str = "",
                          kind: str = "txt", tags: Optional[List[str]] = None,
                          allowed_agents: Optional[List[str]] = None,
-                         pages: Optional[List[str]] = None
+                         pages: Optional[List[str]] = None,
+                         warnings: Optional[List[str]] = None,
+                         ocr_pages: Optional[List[int]] = None
                          ) -> Tuple[KnowledgeDoc, List[Tuple[str, List[float], Optional[int]]]]:
         """Prepare complete text and embeddings before any database mutation.
 
@@ -275,30 +426,64 @@ class KnowledgeBase:
                            size=len(text), chunks=len(prepared), tags=tags or [], allowed_agents=allowed_agents or [],
                            pages=len(pages) if pages is not None else None,
                            pages_without_text=[i for i, page in enumerate(pages or [], 1) if not page.strip()],
+                           ocr_pages=sorted(ocr_pages or []), warnings=list(warnings or [])[:20],
                            preview=text[:280].replace("\n", " "))
         return doc, prepared
 
     def add_document(
         self, *, title: str, text: str, scope: str = "shared", source: str = "", kind: str = "txt",
         tags: Optional[List[str]] = None, allowed_agents: Optional[List[str]] = None,
-        pages: Optional[List[str]] = None,
+        pages: Optional[List[str]] = None, warnings: Optional[List[str]] = None,
+        ocr_pages: Optional[List[int]] = None,
     ) -> KnowledgeDoc:
         doc, chunks = self.prepare_document(title=title, text=text, scope=scope, source=source, kind=kind,
-                                            tags=tags, allowed_agents=allowed_agents, pages=pages)
+                                            tags=tags, allowed_agents=allowed_agents, pages=pages,
+                                            warnings=warnings, ocr_pages=ocr_pages)
         self.db.save_prepared_document(doc, chunks)
         logger.info("Ingested %s (%s chunks, scope=%s)", title, len(chunks), scope)
         return doc
+
+    # -------------------------------------------------------------- extraction
+    def ocr_engine(self) -> "OcrEngine":
+        """Lazily built OCR engine shared by every ingest path."""
+        engine = getattr(self, "_ocr_engine", None)
+        if engine is None:
+            engine = OcrEngine(self.settings, db=self.db)
+            self._ocr_engine = engine
+        return engine
+
+    def extract_file(self, path: Path, raw: bytes):
+        """Read any supported file to text, using OCR when available.
+
+        Returns a :class:`document_extract.Extracted`. When the file has no
+        readable text at all, a ``KnowledgeError`` explains why instead of
+        storing an empty document that would look indexed but be useless.
+        """
+        from .document_extract import ExtractionError, extract, has_readable_text, sniff_magic
+
+        engine = self.ocr_engine()
+        ocr = engine if engine.available else None
+        try:
+            result = extract(Path(path), raw, self.settings.max_document_chars, ocr=ocr)
+        except ExtractionError as exc:
+            raise KnowledgeError(str(exc)) from None
+        if not engine.available and sniff_magic(raw) in {"image"}:
+            result.warnings.append(f"OCR is unavailable ({engine.reason}).")
+        if not has_readable_text(result):
+            reason = " ".join(result.warnings)[:400] or "no readable text was found"
+            raise KnowledgeError(f"No readable content in '{Path(path).name}': {reason}")
+        return result
 
     def add_file(self, path: Path, scope: str = "shared", title: Optional[str] = None,
                  tags: Optional[List[str]] = None, allowed_agents: Optional[List[str]] = None) -> KnowledgeDoc:
         path = Path(path)
         raw = path.read_bytes()
-        pages = _extract_pdf_pages(raw, self.settings.max_document_chars) if path.suffix.lower() == ".pdf" else None
-        text = "\n".join(pages) if pages is not None else _extract_text(path, raw, self.settings.max_document_chars)
+        result = self.extract_file(path, raw)
         doc = self.add_document(
             title=title or path.stem.replace("_", " ").replace("-", " ").title(),
-            text=text, scope=scope, source=str(path), kind=path.suffix.lstrip(".").lower(),
-            tags=tags, allowed_agents=allowed_agents, pages=pages,
+            text=result.text, scope=scope, source=str(path), kind=path.suffix.lstrip(".").lower(),
+            tags=tags, allowed_agents=allowed_agents, pages=result.pages,
+            warnings=result.warnings, ocr_pages=result.ocr_pages,
         )
         # Keep the original file in the local Obsidian-compatible vault as well
         # as in the indexed database. Copy only after successful extraction and

@@ -6,6 +6,14 @@ httpx[socks]>=0.27
 PyYAML>=6.0
 pypdf>=4.0
 python-docx>=1.1
+# Universal document understanding: spreadsheets, presentations, images and
+# scanned pages. Every one of these is import-guarded, so a missing optional
+# package degrades to a clear message instead of breaking the server.
+openpyxl>=3.1,<4          # .xlsx / .xlsm cell values and sheet names
+python-pptx>=1.0,<2       # .pptx slides, tables and speaker notes
+Pillow>=10.0              # image validation, PDF page rendering to PNG
+pypdfium2>=4.0            # render scanned PDF pages for OCR
+mutagen>=1.47             # audio/video container metadata (duration, codecs)
 cryptography>=42.0
 python-multipart>=0.0.9
 # Process-tree CPU and memory measurement for founder resource controls.

@@ -27,6 +27,15 @@ Open `http://localhost:8088` and provide the token. The process binds `0.0.0.0` 
 | `COMPANY_MAX_ROUNDS`, `_TURNS`, `_SECONDS`, `_TOKENS` | 6, 80, 900, 240000 per project unless overridden; readiness uses the same project budget |
 | `RAVINQA_CGROUP_PATH` | optional Linux cgroup v2 **exclusive delegated leaf** already containing this process; required for Linux hard limits |
 | `COMPANY_MAX_UPLOAD_BYTES` | 20 MiB default, clamped to 1 KiB–50 MiB |
+| `COMPANY_MAX_DOCUMENT_CHARS` | 20,000,000 extracted characters, minimum 10,000; over that the upload fails with 413 |
+| `COMPANY_OCR_PROVIDER` | `auto` by default (Tesseract if found, else the configured vision model), or `tesseract`, `local`, `openai-compatible`, `off` |
+| `COMPANY_OCR_LANGUAGES` | `eng`; Tesseract language tags, e.g. `fas+eng` |
+| `COMPANY_OCR_TESSERACT_PATH` | empty; full path when `tesseract` is not on `PATH` |
+| `COMPANY_OCR_BASE_URL`, `_API_KEY`, `_MODEL`, `_TIMEOUT` | the vision endpoint used for OCR when no Tesseract is present |
+| `COMPANY_MEDIA_ENABLED` | `false`; opt in to the media studio. Requires founder authentication and a reachable ComfyUI |
+| `COMPANY_COMFYUI_BASE_URL` | empty; e.g. `http://127.0.0.1:8188`. Only plain http/https, no credentials, query or path |
+| `COMPANY_COMFYUI_IMAGE_MODEL`, `_VIDEO_MODEL` | `sd_xl_base_1.0.safetensors`, `wan2.2_ti2v_5B_fp16.safetensors`; must exist in that ComfyUI's `models/checkpoints` |
+| `COMPANY_COMFYUI_TIMEOUT` | 1800 seconds per generation |
 | `COMPANY_EVOLUTION` | `true`; enables bounded post-project practice selection, not background training |
 | `COMPANY_EVOLUTION_MIN_MESSAGES` | 1 project-specific agent message; clamped 1–20 |
 | `COMPANY_EVOLUTION_MAX_ATTEMPTS` | 12 per project by default; nonnegative and limited by the project budget |
@@ -39,6 +48,22 @@ Open `http://localhost:8088` and provide the token. The process binds `0.0.0.0` 
 
 A company Dockerfile and root `docker-compose.yml` are provided but were **not built or run** in this environment. Set `COMPANY_FOUNDER_TOKEN` and inspect `.env.example` first; `docker compose up --build` runs the company. The company port is published to host loopback by default; for remote access, use a trusted TLS reverse proxy and explicitly configure its IP in `FORWARDED_ALLOW_IPS` rather than trusting arbitrary forwarded headers. The optional `openagents` profile starts the **older SDK network**, not the current PostgreSQL-backed Workspace. For experimental Workspace workers set `INSTALL_OPENAGENTS_SDK=true` at build time and connect to a separately deployed patched Workspace. In a container, `localhost` refers to that container; use reachable service names or an appropriately secured host gateway. Restrict network access and replace sample/default secrets before deployment.
 
+## Media studio (image and video)
+
+The studio generates images and short videos on a ComfyUI server that **you** run. It is not an embedded model server and it is not a cloud service: the company only speaks ComfyUI's HTTP API. Enable it with `COMPANY_MEDIA_ENABLED=true` and `COMPANY_COMFYUI_BASE_URL`. `GET /api/media/probe` reports whether the server answers and which GPU devices it lists, without generating anything.
+
+```bash
+# On the machine with the GPU (ComfyUI listens on 8188 by default):
+python main.py --listen 0.0.0.0 --port 8188
+# Download the checkpoint you name in COMPANY_COMFYUI_IMAGE_MODEL into ComfyUI/models/checkpoints.
+```
+
+The workflow is composed by the server from a validated spec (`ai_company/core/media_studio.py`); the model only ever returns JSON fields — prompt, negative prompt, steps, cfg — and never code, node graphs or file paths. Sizes are clamped to 256–2048, steps 1–80, cfg 0–30, frames 9–161 at 4–30 fps. Output lands in `data/media-jobs/<job_id>/` and is served back through an authenticated route, so a browser must fetch it with the founder token (the console uses a blob URL for exactly this reason).
+
+Every job moves `prepared → running → completed | failed | interrupted`. A prepared job is only a proposal; it stays inert until the founder approves it with an explicit `{"confirmed": true}`, and the same readiness, project-membership and active-agent checks as other host work are re-verified at that moment. Only one media job runs at a time. Video output is an animated WebP — turning that into MP4 needs a separate `ffmpeg` step, which this program does not run for you.
+
+Honest status: the pipeline is tested end-to-end against a **fake ComfyUI server** that returns real PNG and animated WebP bytes (`tests/fake_comfyui.py`), and the console panel is driven in a real DOM by `tests/ui_media_console.cjs`. No real ComfyUI, checkpoint or GPU has been exercised here, so treat first-time generation quality, VRAM limits and checkpoint names as untested until you run it on your own hardware.
+
 ## Backups and restore
 
 SQLite uses WAL. **Do not copy only a live `company.db`**: it can omit committed transactions. The authenticated backup API uses SQLite's backup API to create a consistent snapshot:
@@ -48,7 +73,7 @@ curl -fsS -X POST http://localhost:8088/api/admin/backup \
   -H "X-Founder-Token: $COMPANY_FOUNDER_TOKEN"
 ```
 
-Back up the returned `data/backups/company-*.db`, the separate `data/.vault.key` (or securely managed `COMPANY_VAULT_KEY`), `data/uploads/`, `data/artifacts/`, and your `agents/` definitions. If using native applications, also separately back up `data/native-apps/` and `data/native-jobs/` as appropriate, respecting third-party licences and project privacy; they are not included in the database snapshot. The vault key decrypts database credentials; store it securely and separately. The database snapshot alone cannot recover credentials without it. Take and verify separate PostgreSQL and file backups for the official Workspace according to upstream guidance; its data is not in company SQLite.
+Back up the returned `data/backups/company-*.db`, the separate `data/.vault.key` (or securely managed `COMPANY_VAULT_KEY`), `data/uploads/`, `data/artifacts/`, and your `agents/` definitions. If using the media studio, back up `data/media-jobs/` as well; generated images are not in the database snapshot. If using native applications, also separately back up `data/native-apps/` and `data/native-jobs/` as appropriate, respecting third-party licences and project privacy; they are not included in the database snapshot. The vault key decrypts database credentials; store it securely and separately. The database snapshot alone cannot recover credentials without it. Take and verify separate PostgreSQL and file backups for the official Workspace according to upstream guidance; its data is not in company SQLite.
 
 Use **one server process per data directory**; multi-process scheduling is unsupported. The Windows desktop launcher uses a single-instance lock for its own home, but a separately started server is not covered by that lock and must not share the database concurrently. Starting another server could mark a live study interrupted, allow duplicate paid work, or interfere with project state. For a controlled recovery, stop the company process and all model studies, projects and native work; preserve the old data directory, WAL and SHM files. Restore a tested SQLite snapshot into a clean data directory, restore the matching vault key, uploads and YAML/artifact files, then start one process. Verify integrity and test with a non-sensitive request before reconnecting Workspace. Do not mix a restored DB with a stale WAL/SHM. The snapshot contains document-study cursors, notes and private extracted text; protect it accordingly. A study saved as running is marked interrupted at startup, never automatically retried. Restoring an earlier cursor can cause explicitly resumed batches to be sent and billed again. `CompanyService.restore()` uses SQLite's backup API and is tested only with quiesced work; restoring under load is unsupported and may race with active tasks or side effects. Workspace agent runs do not resume after a crash; a stale run claim may need cancellation.
 
@@ -57,6 +82,7 @@ Use **one server process per data directory**; multi-process scheduling is unsup
 - Use a long random founder token, TLS, network restrictions, backups and least-privilege OS permissions. Sessions are stateless HMAC tokens signed by the founder secret; rotating it invalidates them. There is no MFA, multi-user RBAC or individual session revocation.
 - Keys entered in the UI are encrypted in SQLite using a separate local key. They are still accessible to the server process and anyone who can read both DB and key. Model credentials are bound to provider and endpoint; changing either requires re-entering the key. Old unbound model credentials also require re-entry. Environment keys are sent only to their configured provider/endpoint. Redaction is best effort, **not** guaranteed.
 - A founder-configured read-only HTTP integration and model discovery perform server-side requests, including to internal addresses. These are **privileged SSRF-capable features**, not safe for untrusted operators; do not configure attacker-controlled destinations or responses. Use an egress firewall/proxy and host restrictions as needed. URL credentials, queries and fragments are rejected, discovery redirects are not followed, response size is capped, and configured bearer keys are encrypted. DNS rebinding, internal services, prompt injection and secret-bearing response text remain risks. GitHub research sends the search to GitHub and its untrusted README excerpt to the agent's selected model.
+- Opt-in media generation is host work too: the prompts, sizes and negative prompts you approve are sent to the configured ComfyUI server, which may be remote. Generated files are stored unencrypted under `data/media-jobs/`, and the prompts you write may contain sensitive business detail. A remote ComfyUI sees every prompt you approve.
 - Opt-in native applications are host processes running with the server account's privileges, not a sandbox. Only register trusted executables, use a dedicated low-privilege account, and grant only selected agents. Each limited Blender scene requires explicit confirmation; Unity is registration-only. Review [native applications](native-apps.md) before enabling.
 - Agents receive scoped knowledge and integration excerpts, but their output enters a shared thread; recipients may learn what an agent repeats. External integration content and documents are untrusted instructions from the model's perspective; labels and prompts cannot guarantee prompt-injection resistance. Model/embedding endpoints and Workspace receive the data needed for their operations; remotely hosted services are data egress.
 - Workspace tokens have broad access, and machine-authored metadata is not proof of human identity. Use a dedicated trusted Workspace; do not share its token with untrusted agents. Privacy checks have time-of-check/time-of-use windows, and local and remote writes cannot be fully atomic.

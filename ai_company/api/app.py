@@ -36,7 +36,14 @@ UI_DIR = Path(__file__).resolve().parent.parent / "ui"
 # Large documents are indexed fully, but only an explicitly labelled excerpt
 # can be placed in the initial project goal/model context.
 CEO_DOCUMENT_CONTEXT_CHARS = 12_000
-CEO_DOCUMENT_EXTENSIONS = {".txt", ".md", ".markdown", ".pdf", ".docx", ".csv", ".json", ".yaml", ".yml", ".rst", ".html"}
+# Every ordinary business file, not a hand-picked subset. The extractor decides
+# what it can actually read and says so; the extension list only gates the
+# request so a .exe or a database file is refused before being parsed.
+from ..core.document_extract import (SUPPORTED_EXT as _EXTRACTABLE_EXT, ocr_available,
+                                      readable_extensions, usable_extensions)
+CEO_DOCUMENT_EXTENSIONS = set(usable_extensions())
+# Legacy binary Office formats are listed so the error can explain the fix.
+CEO_LEGACY_OFFICE = {".doc", ".xls", ".ppt"}
 
 
 class UploadLimitError(ValueError):
@@ -285,6 +292,11 @@ def create_app() -> FastAPI:
                            "legacy_mirror_requested": settings.openagents_mirror_messages,
                            "workspace_agents_enabled": settings.workspace_agents_enabled},
             "requires_founder_token": settings.require_founder_token,
+            # The picker is generated from the extractor itself, so the console
+            # can never advertise less (or more) than the server can read.
+            "document_extensions": readable_extensions(),
+            "ocr": {"enabled": ocr_available(settings), "provider": settings.ocr_provider,
+                    "languages": settings.ocr_languages},
         }
 
     # --------------------------------------------------------------- dashboard
@@ -607,8 +619,17 @@ def create_app() -> FastAPI:
                 # Do not silently downgrade an opted-in but broken Workspace.
                 raise HTTPException(status_code=409, detail=error)
         safe_name = Path((file.filename or "document.txt").replace("\\", "/")).name[:180] or "document.txt"
-        if "\x00" in safe_name or Path(safe_name).suffix.lower() not in CEO_DOCUMENT_EXTENSIONS:
-            raise HTTPException(status_code=400, detail="Use a TXT, Markdown, PDF, DOCX or supported text document")
+        suffix = Path(safe_name).suffix.lower()
+        if "\x00" in safe_name or (suffix not in CEO_DOCUMENT_EXTENSIONS):
+            if suffix in CEO_LEGACY_OFFICE:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Old binary Office files (.doc/.xls/.ppt) cannot be read reliably; "
+                           "re-save as .docx/.xlsx/.pptx and upload again")
+            from ..core.document_extract import SUPPORTED_LABEL
+            raise HTTPException(status_code=400, detail=f"Unsupported file type. Supported: {SUPPORTED_LABEL}")
+        # The folder is required because the knowledge upload path resolves a
+        # relative name against the configured uploads directory.
         try:
             raw = await file.read(settings.max_upload_bytes + 1)
         finally:
@@ -616,27 +637,51 @@ def create_app() -> FastAPI:
         if len(raw) > settings.max_upload_bytes:
             raise HTTPException(status_code=413, detail="Upload exceeds the configured size limit")
         pages = None
+        extraction_warnings = []
+        from ..core.document_extract import TEXT_EXT as _TEXT_EXT
+        if suffix in _TEXT_EXT:
+            # A declared text file must be real text. Silently replacing bad
+            # bytes would change legal or financial characters without warning.
+            try:
+                raw.decode("utf-8-sig")
+            except UnicodeDecodeError as exc:
+                raise HTTPException(status_code=400, detail="Text documents must be UTF-8") from exc
+            if b"\x00" in raw:
+                raise HTTPException(status_code=400, detail="Text document contains binary data")
         try:
-            if Path(safe_name).suffix.lower() in CEO_DOCUMENT_EXTENSIONS - {".pdf", ".docx"}:
-                # A declared text file with invalid UTF-8 is rejected rather
-                # than silently replacing potentially important characters.
-                text = raw.decode("utf-8-sig").strip()
-                if "\x00" in text:
-                    raise KnowledgeError("Text document contains binary data")
-            elif Path(safe_name).suffix.lower() == ".pdf":
-                pages = await asyncio.to_thread(_extract_pdf_pages, raw, settings.max_document_chars)
+            extracted = await asyncio.to_thread(
+                service.knowledge.extract_file, Path(safe_name), raw)
+            text = extracted.text.strip()
+            pages = extracted.pages
+            extraction_warnings = extracted.warnings
+            if pages is not None:
                 text = "\n".join(pages).strip()
+            if extracted.truncated:
+                # Checked after the other fields are read, but outside the try
+                # below so the 413 is not re-wrapped as a generic 400.
+                truncated = True
             else:
-                text = (await asyncio.to_thread(_extract_text, Path(safe_name), raw, settings.max_document_chars)).strip()
-        except UnicodeDecodeError as exc:
-            raise HTTPException(status_code=400, detail="Text documents must be UTF-8") from exc
+                truncated = False
         except KnowledgeError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            message = str(exc)
+            if "OCR" in message or "no text layer" in message:
+                probe = await asyncio.to_thread(lambda: service.knowledge.ocr_engine().probe())
+                message = (f"{message} OCR status: {probe.get('backend')}"
+                           f"{' — ' + probe['reason'] if probe.get('reason') else ''}")
+            raise HTTPException(status_code=400, detail=message) from exc
         except Exception as exc:
+            if isinstance(exc, HTTPException):
+                raise
             logger.warning("CEO document extraction failed (%s)", type(exc).__name__)
             raise HTTPException(status_code=400, detail="Could not extract the document") from None
+        if truncated:
+            raise HTTPException(status_code=413,
+                                detail="Extracted document exceeds the configured character limit")
         if len(text) < 10:
-            raise HTTPException(status_code=400, detail="The document needs at least 10 extractable characters; scanned images need OCR first")
+            raise HTTPException(
+                status_code=400,
+                detail="The document needs at least 10 extractable characters. "
+                       + " ".join(extraction_warnings)[:300])
         if len(text) > settings.max_document_chars:
             raise HTTPException(status_code=413, detail="Extracted document exceeds the configured character limit")
 
@@ -665,6 +710,8 @@ def create_app() -> FastAPI:
                 "characters": len(text), "upload_sha256": hashlib.sha256(raw).hexdigest(),
                 "pages": doc.pages, "pages_without_text": doc.pages_without_text,
                 "initial_context_excerpt": long_document,
+                "extraction_warnings": extraction_warnings[:10],
+                "ocr_pages": extracted.ocr_pages[:200],
                 "model_read_all_pages": False,  # indexing is not proof of comprehension or OCR
                 "full_text_workflow_version": 1,
                 "autonomous_roles_authorized": True, "original_file_retained": False,
@@ -1266,25 +1313,32 @@ def create_app() -> FastAPI:
     from .document_study import study_router
     from .memory import memory_router
     from ..core.native_apps import NativeManager
+    from ..core.media_studio import MediaStudio
+    from .media import media_router
     native_manager = NativeManager(service, settings)
+    media_studio = MediaStudio(service, settings)
     study_manager = service.document_study
     app.state.study_manager = study_manager
     app.state.native_manager = native_manager
+    app.state.media_studio = media_studio
     app.router.routes.extend(control_router(service, settings).routes)
     app.router.routes.extend(discovery_router(service, settings).routes)
     app.router.routes.extend(native_router(native_manager).routes)
+    app.router.routes.extend(media_router(media_studio).routes)
     app.router.routes.extend(study_router(study_manager).routes)
     app.router.routes.extend(memory_router(service, settings).routes)
 
     @app.on_event("startup")
     async def recover_native_jobs():
         native_manager.recover_interrupted()
+        media_studio.recover_interrupted()
         study_manager.recover_interrupted()
         service.clear_interrupted_document_permissions()
 
     @app.on_event("shutdown")
     async def stop_native_jobs():
-        tasks = list(native_manager.tasks.values()) + list(study_manager.tasks.values())
+        tasks = (list(native_manager.tasks.values()) + list(media_studio.tasks.values())
+                 + list(study_manager.tasks.values()))
         for task in tasks:
             task.cancel()
         if tasks:

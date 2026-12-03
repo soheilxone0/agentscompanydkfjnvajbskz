@@ -4,7 +4,29 @@ The built-in open-source knowledge layer stores documents, chunks and vectors in
 
 ## Ingest and search
 
-The founder console accepts pasted text or uploads (PDF with a text layer, DOCX, Markdown, text, CSV, JSON, YAML, HTML, RST). The upload limit defaults to 20 MiB and is configurable within 1 KiB–50 MiB. PDF page/extracted-text limits and DOCX expanded-size/entry limits reduce resource risk; they do not make arbitrary files safe. OCR is not provided. Text is chunked and indexed; filenames and data can be sensitive.
+There is no extension allowlist and no "this kind is supported, that kind is not" filter. Every upload is inspected for its real type and sent to a single extractor, `ai_company/core/document_extract.py`, which either returns readable text or says precisely why it could not. The founder console accepts pasted text and any file whose bytes it can read as text or parse as a known container.
+
+| What you upload | How it is read |
+| --- | --- |
+| PDF | `pypdfium2` per page; pages with no text layer are rendered and OCR'd |
+| DOCX | WordprocessingML body text, tables, headers/footers |
+| XLSX / XLSM | `openpyxl` read-only, every sheet, cell coordinates kept |
+| PPTX | `python-pptx`, every slide, shape and table text |
+| Images (PNG, JPEG, WebP, GIF, BMP, TIFF) | OCR when a provider is configured; otherwise metadata and a clear warning |
+| Audio / video (MP3, WAV, M4A, OGG, FLAC, OPUS, AAC, MP4, MKV, MOV, AVI, WebM) | Container metadata via `mutagen` (duration, title, artist, codec, sample rate); a transcript needs a separate speech-to-text model |
+| ZIP and other archives | Entry listing, then each text entry is read within the size cap |
+| EML | Headers plus the plain and HTML bodies |
+| IPYNB | Code and markdown cells |
+| CSV / TSV / JSON / YAML / XML / HTML / MD / TXT / RST | Decoded as text (UTF-8 strict, UTF-16 only with a BOM) |
+| Legacy `.doc` / `.xls` / `.ppt` | Rejected with an explicit "re-save as the OOXML format" message rather than silent garbage |
+
+Binary detection is not a guess by filename: replacement characters above about 10% or C0 control characters above 2% mark a file as binary, so a random `.bin` renamed to `.txt` is refused instead of being indexed as noise.
+
+The upload limit defaults to 20 MiB and is configurable within 1 KiB–50 MiB. PDF page/extracted-text limits and DOCX/ZIP expanded-size limits reduce resource risk; they do not make arbitrary files safe. Extracted text over `COMPANY_MAX_DOCUMENT_CHARS` is truncated and the response says so with HTTP 413 instead of quietly storing a partial document. Text is chunked and indexed; filenames and data can be sensitive.
+
+### OCR
+
+OCR is off by default because it needs an engine on the host. `COMPANY_OCR_PROVIDER` accepts `auto` (use Tesseract if the binary is found, otherwise the configured model), `tesseract` (set `COMPANY_OCR_TESSERACT_PATH` if it is not on `PATH`), `local` / `openai-compatible` (a vision model at `COMPANY_OCR_BASE_URL`), or `off`. `COMPANY_OCR_LANGUAGES` defaults to `eng`; use `fas+eng` for Persian mixed with Latin text. Scanned PDF pages and image uploads are OCR'd page by page, and `metadata.ocr_pages` in the upload response lists exactly which pages were read that way. OCR output is inherently lossy: review it, and remember a page counted as OCR'd is not proof the reading was correct.
 
 ```bash
 curl -fsS -X POST http://localhost:8088/api/knowledge/upload \
@@ -29,11 +51,11 @@ The founder may additionally register read-only HTTP sources and explicitly auth
 
 The default hashing embedder is local and lexical-oriented. The hybrid scorer combines vector cosine with weighted lexical overlap; an optional OpenAI-compatible embedding endpoint can be configured separately ([models](models.md)). Search results include document and chunk IDs, title, scope, score and snippets; some agent messages and artifacts record these as citations. A citation shows what was retrieved, **not** proof that a claim is supported or factually true. Automated QA's evidence checks and model instructions cannot guarantee source correctness.
 
-Knowledge documents and HTTP responses are untrusted model inputs: malicious text may contain prompt injection, and agents can repeat private excerpts in a shared thread. Per-agent retrieval restrictions are not end-to-end output confidentiality. Local models, Workspace, remote model and embedding services all need appropriate trust and data handling. There is no OCR, semantic reranker, external vector DB, automatic re-embedding on model changes, or verified compatibility with an external knowledge product.
+Knowledge documents and HTTP responses are untrusted model inputs: malicious text may contain prompt injection, and agents can repeat private excerpts in a shared thread. Per-agent retrieval restrictions are not end-to-end output confidentiality. Local models, Workspace, remote model and embedding services all need appropriate trust and data handling. There is no semantic reranker, external vector DB, automatic re-embedding on model changes, or verified compatibility with an external knowledge product.
 
 ## Long founder documents and study
 
-`COMPANY_MAX_DOCUMENT_CHARS` defaults to 20,000,000 extracted characters (minimum 10,000); `COMPANY_MAX_UPLOAD_BYTES` defaults to 20 MiB and is clamped to 1 KiB–50 MiB. These are resource limits, not a promise of unlimited processing. PDF chunks retain page numbers and pages without extractable text are reported. The founder report can show and download the **entire extracted text**; compare it with the original. Extraction can omit or misorder content, images, tables and scanned pages; there is no OCR. If an upload response is lost, inspect existing projects and knowledge before uploading again.
+`COMPANY_MAX_DOCUMENT_CHARS` defaults to 20,000,000 extracted characters (minimum 10,000); `COMPANY_MAX_UPLOAD_BYTES` defaults to 20 MiB and is clamped to 1 KiB–50 MiB. These are resource limits, not a promise of unlimited processing. PDF chunks retain page numbers, and pages without extractable text are reported (and OCR'd when an engine is configured) so a blank page is visible rather than silently missing. The founder report can show and download the **entire extracted text**; compare it with the original. Extraction can omit or misorder content, image-internal text, complex tables and handwriting; OCR reduces but does not remove that risk. If an upload response is lost, inspect existing projects and knowledge before uploading again.
 
 For a new CEO document project, after readiness passes and **before planning**, the CEO's model receives every indexed text chunk in sequential bounded batches. Each successful batch persists its ordered chunk IDs, page references, note, provider and model. Planning stops if the study is partial or a response is empty, known-truncated, overlong or erroneous. All notes are then joined or combined in a bounded, persisted synthesis tree, and its final digest is sent to the CEO planner and authorized project members. Each synthesis receives every input note in its group; the digest is **lossy model output**, can omit important details and is not proof of comprehension, factual accuracy or full extraction. Consult the saved per-batch notes and original document. The goal itself still contains only the labelled beginning/end excerpt when extracted text exceeds **12,000 characters**, but this is no longer the only basis of planning for a new document run. Existing projects are not silently reprocessed by an update. `model_read_all_pages` remains false because coverage cannot prove page comprehension.
 

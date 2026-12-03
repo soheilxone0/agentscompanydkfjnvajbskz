@@ -96,6 +96,22 @@ class Settings:
     cors_origins: str = field(default_factory=lambda: _env_str("COMPANY_CORS_ORIGINS", ""))
     # Opt-in only: native programs run with the service account's OS rights.
     native_apps_enabled: bool = field(default_factory=lambda: _env_bool("COMPANY_NATIVE_APPS_ENABLED", False))
+    # ---- OCR (scanned pages and images) ---------------------------------
+    # "auto" uses a local tesseract binary if present, else a configured
+    # vision model. Never downloads or installs an engine by itself.
+    ocr_provider: str = field(default_factory=lambda: _env_str("COMPANY_OCR_PROVIDER", "auto"))
+    ocr_languages: str = field(default_factory=lambda: _env_str("COMPANY_OCR_LANGUAGES", "eng"))
+    ocr_timeout: int = field(default_factory=lambda: max(5, min(600, _env_int("COMPANY_OCR_TIMEOUT", 120))))
+    tesseract_path: str = field(default_factory=lambda: _env_str("COMPANY_TESSERACT_PATH", ""))
+    ocr_model: str = field(default_factory=lambda: _env_str("COMPANY_OCR_MODEL", ""))
+    ocr_base_url: str = field(default_factory=lambda: _env_str("COMPANY_OCR_BASE_URL", ""))
+    ocr_api_key: str = field(default_factory=lambda: _env_str("COMPANY_OCR_API_KEY", ""), repr=False)
+    # ---- Media generation (ComfyUI) -------------------------------------
+    comfyui_base_url: str = field(default_factory=lambda: _env_str("COMPANY_COMFYUI_BASE_URL", ""))
+    comfyui_timeout: int = field(default_factory=lambda: max(30, min(7200, _env_int("COMPANY_COMFYUI_TIMEOUT", 1800))))
+    comfyui_image_model: str = field(default_factory=lambda: _env_str("COMPANY_COMFYUI_IMAGE_MODEL", "sd_xl_base_1.0.safetensors"))
+    comfyui_video_model: str = field(default_factory=lambda: _env_str("COMPANY_COMFYUI_VIDEO_MODEL", "wan2.2_ti2v_5B_fp16.safetensors"))
+    media_enabled: bool = field(default_factory=lambda: _env_bool("COMPANY_MEDIA_ENABLED", False))
     openagents_base_url: str = field(
         default_factory=lambda: _env_str("OPENAGENTS_BASE_URL", "http://localhost:8700")
     )

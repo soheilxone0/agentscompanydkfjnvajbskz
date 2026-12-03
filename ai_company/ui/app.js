@@ -22,11 +22,11 @@ let resourceTimer=null, resourceHydrated=false, resourceSaving=false, resourceLo
 let roomLoadVersion=0, projectsLoadVersion=0;
 const views = {
   dashboard:'نمای کلی', company:'تعریف شرکت', workspace:'اتاق گفتگو', agents:'اعضای تیم', projects:'پروژه‌ها',
-  knowledge:'پایگاه دانش', memory:'نقشهٔ حافظهٔ مشترک', quality:'اهداف و ارزیابی', integrations:'برنامه‌ها و ابزارها', models:'مدل‌های هوش مصنوعی', usage:'مصرف و هزینه‌ها', network:'زیرساخت همکاری'
+  knowledge:'پایگاه دانش', media:'استودیوی رسانه', memory:'نقشهٔ حافظهٔ مشترک', quality:'اهداف و ارزیابی', integrations:'برنامه‌ها و ابزارها', models:'مدل‌های هوش مصنوعی', usage:'مصرف و هزینه‌ها', network:'زیرساخت همکاری'
 };
-const statuses = {active:'فعال',paused:'متوقف',retired:'بازنشسته',draft:'پیش‌نویس',planning:'در حال برنامه‌ریزی',running:'در حال اجرا',review:'در حال بررسی',awaiting_approval:'منتظر تأیید',completed:'تکمیل‌شده',cancelled:'لغوشده',failed:'نیازمند بررسی',pending:'در انتظار',in_progress:'در حال انجام',waiting_for_review:'در انتظار بررسی',needs_revision:'نیازمند اصلاح',approved:'تأییدشده',approve:'تأیید',invalid_or_missing:'نامعتبر یا ثبت‌نشده',decided:'تصمیم‌گیری‌شده',request_changes:'نیازمند اصلاح'};
+const statuses = {active:'فعال',paused:'متوقف',retired:'بازنشسته',draft:'پیش‌نویس',planning:'در حال برنامه‌ریزی',running:'در حال اجرا',review:'در حال بررسی',awaiting_approval:'منتظر تأیید',completed:'تکمیل‌شده',cancelled:'لغوشده',failed:'نیازمند بررسی',pending:'در انتظار',in_progress:'در حال انجام',waiting_for_review:'در انتظار بررسی',needs_revision:'نیازمند اصلاح',approved:'تأییدشده',approve:'تأیید',invalid_or_missing:'نامعتبر یا ثبت‌نشده',decided:'تصمیم‌گیری‌شده',request_changes:'نیازمند اصلاح',prepared:'آمادهٔ تأیید',interrupted:'متوقف‌شده'};
 const statusLabel = s => statuses[s] || s || '—';
-const statusClass = s => ['active','completed','approved','approve','decided'].includes(s) ? 'good' : ['failed','cancelled','retired','needs_revision','request_changes'].includes(s) ? 'bad' : 'warn';
+const statusClass = s => ['active','completed','approved','approve','decided'].includes(s) ? 'good' : ['failed','cancelled','retired','needs_revision','request_changes','interrupted'].includes(s) ? 'bad' : 'warn';
 const statusPill = s => `<span class="status-pill ${statusClass(s)}">${esc(statusLabel(s))}</span>`;
 const canCancelProject = p => !!p && ['draft','planning','running','paused','review','awaiting_approval'].includes(p.status);
 const projectPauseButton = p => p?.status==='paused'
@@ -133,7 +133,7 @@ async function setView(view) {
 }
 async function loadView(view=state.view) {
   const loaders = {dashboard:loadDashboard, company:loadCompany, workspace:loadRooms, agents:loadAgents,
-    projects:loadProjects, knowledge:loadKnowledge, memory:loadMemory, quality:loadQuality, integrations:loadIntegrations,
+    projects:loadProjects, knowledge:loadKnowledge, media:loadMedia, memory:loadMemory, quality:loadQuality, integrations:loadIntegrations,
     models:loadModels, usage:loadUsage, network:loadNetwork};
   return loaders[view]?.();
 }
@@ -141,6 +141,152 @@ async function loadAgentData() {
   const [a,u] = await Promise.all([api('/api/agents?include_retired=true'), api('/api/usage/agents')]);
   state.agents = a.agents || []; state.usage = u.agents || {}; return state.agents;
 }
+
+
+/* ------------------------------------------------------------------ media */
+let mediaJobsTimer=null, mediaConfig=null;
+const mediaStatusLabels={prepared:'آمادهٔ تأیید',running:'در حال ساخت',completed:'تکمیل‌شده',failed:'ناموفق',interrupted:'متوقف‌شده',cancelled:'لغوشده'};
+function mediaFileUrl(job){
+  const file=(job.files||[])[0]; if(!file) return '';
+  return `/api/media/jobs/${encodeURIComponent(job.job_id)}/file/${encodeURIComponent(file)}`;
+}
+function mediaPreview(job){
+  // Blob fetch, not an <img src>: the founder token travels in a header, so a
+  // plain image URL would 403 when authentication is enabled.
+  return `<div class="media-preview" data-media-preview="${esc(job.job_id)}"><span class="hint">در حال بارگذاری پیش‌نمایش…</span></div>`;
+}
+async function loadMediaPreview(jobId){
+  const box=document.querySelector(`[data-media-preview="${CSS.escape(jobId)}"]`);
+  if(!box) return;
+  const jobs=window.__mediaJobs||[], job=jobs.find(j=>j.job_id===jobId); if(!job) return;
+  const file=(job.files||[])[0]; if(!file) return;
+  try{
+    const headers={}; if(state.token) headers['X-Founder-Token']=state.token;
+    const response=await fetch(`/api/media/jobs/${encodeURIComponent(jobId)}/file/${encodeURIComponent(file)}`,{headers});
+    if(!response.ok) throw new Error(`خطای دریافت فایل ${response.status}`);
+    const blob=await response.blob(), url=URL.createObjectURL(blob);
+    box.innerHTML = job.kind==='video'
+      ? `<video src="${url}" controls autoplay muted loop playsinline></video>`
+      : `<img src="${url}" alt="${esc(job.spec?.prompt||'تصویر تولیدشده')}" loading="lazy">`;
+  }catch(err){ box.innerHTML=`<span class="hint">${esc(err.message)}</span>`; }
+}
+function renderMediaJobs(data){
+  const jobs=Array.isArray(data?.jobs)?data.jobs:[]; window.__mediaJobs=jobs;
+  $('#media-count').textContent = jobs.length ? `${number(jobs.length)} کار رسانه` : 'هنوز کاری ثبت نشده';
+  $('#media-jobs').innerHTML = jobs.map(job=>{
+    const spec=job.spec||{}, running=job.status==='running';
+    const canStart=job.status==='prepared' && mediaConfig?.enabled;
+    return `<div class="document-row" data-media-job="${esc(job.job_id)}">
+      <div><b>${job.kind==='video'?'ویدیو':'تصویر'} · ${esc(spec.title||spec.prompt||'')}</b>
+      <p>${statusPill(job.status)} ${running?'<span class="hint">در حال ساخت…</span>':''}
+      ${job.simulated?' · <span class="hint">مدل آزمایشی (شبیه‌سازی)</span>':''}
+      ${Number.isFinite(job.elapsed_seconds)?` · ${number(job.elapsed_seconds)} ثانیه`:''}</p>
+      <p dir="auto" class="hint">${esc((spec.prompt||'').slice(0,220))}</p>
+      ${job.error?`<p class="hint" dir="auto">${esc(job.error)}</p>`:''}
+      ${job.status==='completed'?mediaPreview(job)+`<button type="button" class="secondary-btn" data-media-download="${esc(job.job_id)}">دانلود ${esc((job.files||[])[0]||'')}</button>`:''}
+      ${canStart?`<button type="button" class="primary-btn" data-media-start="${esc(job.job_id)}">تأیید و شروع ساخت</button>`:''}
+      ${job.kind==='video'&&job.status==='completed'?`<p class="hint">خروجی ویدیو WebP متحرک است؛ برای MP4 به ffmpeg جداگانه نیاز دارید.</p>`:''}
+      </div></div>`;
+  }).join('') || '<p class="hint">هنوز کاری ساخته نشده است.</p>';
+  jobs.filter(j=>j.status==='completed'&&(j.files||[]).length).slice(0,6).forEach(j=>loadMediaPreview(j.job_id));
+}
+function refreshMediaAgents(){
+  // Only members of the selected project can start media work, so the picker
+  // must never offer someone the server will reject.
+  const agents=window.__mediaAgents||[], projects=window.__mediaProjects||[];
+  const projectId=$('#media-project').value;
+  const project=projects.find(p=>p.project_id===projectId);
+  const members=new Set(project?.team||[]);
+  const eligible=agents.filter(a=>a.status==='active'&&(!projectId||members.has(a.agent_id)));
+  $('#media-agent').innerHTML=eligible.map(a=>`<option value="${esc(a.agent_id)}">${esc(a.name)} · ${esc(a.role)}</option>`).join('')
+    || '<option value="">عضو فعالی در این پروژه نیست</option>';
+}
+async function loadMediaJobs(){
+  try { renderMediaJobs(await api('/api/media/jobs')); }
+  catch(e){ $('#media-jobs').innerHTML=`<p class="hint">${esc(e.message)}</p>`; }
+}
+async function loadMedia(){
+  const [status, config] = await Promise.all([api('/api/media'), api('/api/projects')]);
+  mediaConfig = status.config || {};
+  const enabled = !!status.enabled;
+  const probeNote = enabled ? '' : ' · برای فعال‌سازی COMPANY_MEDIA_ENABLED=true و COMPANY_COMFYUI_BASE_URL را روی سرور تنظیم کنید';
+  $('#media-status').innerHTML = enabled
+    ? `استودیو فعال است · سرور: <b dir="ltr">${esc(mediaConfig.base_url||'—')}</b> · مدل تصویر: <span dir="ltr">${esc(mediaConfig.models?.image||'—')}</span>`
+    : `استودیوی رسانه غیرفعال است${probeNote}`;
+  const agents=(state.agents&&state.agents.length)?state.agents:await loadAgentData();
+  window.__mediaAgents=agents;
+  const projects=(config.projects||[]).filter(p=>p.status!=='cancelled');
+  window.__mediaProjects=projects;
+  $('#media-project').innerHTML=projects.map(p=>`<option value="${esc(p.project_id)}">${esc(p.name||p.project_id)}</option>`).join('')||'<option value="">ابتدا یک پروژه بسازید</option>';
+  refreshMediaAgents();
+  if(enabled){
+    try{
+      const probe=await api('/api/media/probe');
+      $('#media-status').textContent = probe.ok
+        ? `استودیو فعال و ComfyUI در دسترس است · نسخهٔ ${probe.comfyui_version||'?'} · دستگاه: ${(probe.devices||[]).map(d=>d.name).join(', ')||'—'}`
+        : `استودیو فعال است اما ComfyUI پاسخ نداد: ${probe.error||'خطای نامشخص'}`;
+    }catch(e){ /* keep the configuration line */ }
+  }
+  await loadMediaJobs();
+  clearTimeout(mediaJobsTimer);
+  if(state.view==='media') mediaJobsTimer=setTimeout(loadMediaJobs, 4000);
+}
+async function submitMediaProposal(form){
+  const data=new FormData(form);
+  const payload={ kind:data.get('kind'), agent_id:data.get('agent_id'), project_id:data.get('project_id'),
+    brief:data.get('brief'), width:Number(data.get('width')||1024), height:Number(data.get('height')||1024),
+    frames:Number(data.get('frames')||33) };
+  if(!payload.project_id) throw new Error('ابتدا یک پروژه بسازید');
+  const useModel=form.querySelector('[name=use_model]')?.checked;
+  const path=useModel?'/api/media/jobs/propose':'/api/media/jobs';
+  const body=useModel?{...payload,request:payload.brief}:payload;
+  const result=await api(path,{method:'POST',body:JSON.stringify(body)});
+  const spec=result.proposal||result.job?.spec||{};
+  $('#media-proposal').innerHTML=`<div class="info-banner"><svg><use href="#i-check"/></svg><span>پیشنهاد ساخته شد و «آمادهٔ تأیید» است. پرامپت نهایی:</span></div>
+    <p dir="auto" class="report-text">${esc(spec.prompt||'')}</p>
+    ${spec.negative_prompt?`<p class="hint" dir="auto">پرهیز: ${esc(spec.negative_prompt)}</p>`:''}
+    <p class="hint">هیچ اجرایی انجام نشده است؛ از فهرست کنار، دکمهٔ «تأیید و شروع ساخت» را بزنید.</p>`;
+  await loadMediaJobs();
+}
+async function startMediaJob(jobId){
+  const result=await api(`/api/media/jobs/${encodeURIComponent(jobId)}/start`,{method:'POST',body:JSON.stringify({confirmed:true})});
+  toast('ساخت رسانه آغاز شد');
+  await loadMediaJobs();
+  return result;
+}
+document.addEventListener('click', async event=>{
+  const dl=event.target.closest('[data-media-download]');
+  if(dl){
+    event.preventDefault(); dl.disabled=true;
+    try{
+      const job=(window.__mediaJobs||[]).find(j=>j.job_id===dl.dataset.mediaDownload);
+      const file=(job?.files||[])[0]; if(!file) throw new Error('فایلی برای این کار ثبت نشده است');
+      const headers={}; if(state.token) headers['X-Founder-Token']=state.token;
+      const response=await fetch(`/api/media/jobs/${encodeURIComponent(job.job_id)}/file/${encodeURIComponent(file)}`,{headers});
+      if(!response.ok) throw new Error(`خطای دریافت فایل ${response.status}`);
+      const blob=await response.blob(), url=URL.createObjectURL(blob), link=document.createElement('a');
+      link.href=url; link.download=file; document.body.append(link); link.click(); link.remove();
+      setTimeout(()=>URL.revokeObjectURL(url),30000);
+    }catch(err){ handleError(err); } finally{ dl.disabled=false; }
+    return;
+  }
+  const start=event.target.closest('[data-media-start]');
+  if(start){
+    event.preventDefault(); start.disabled=true;
+    try{ await startMediaJob(start.dataset.mediaStart); }
+    catch(e){ handleError(e); } finally{ start.disabled=false; }
+  }
+});
+document.addEventListener('change', event=>{
+  if(event.target.id==='media-project') refreshMediaAgents();
+});
+document.addEventListener('submit', async event=>{
+  if(event.target.id!=='media-form') return;
+  event.preventDefault(); const button=event.target.querySelector('button[type=submit]');
+  if(button) button.disabled=true;
+  try{ await submitMediaProposal(event.target); }
+  catch(e){ handleError(e); } finally{ if(button) button.disabled=false; }
+});
 
 /* Actual in-flight model calls and durable document coverage. The pulse is
    only shown for an observed call, never for an assumed working agent. */
@@ -775,10 +921,20 @@ async function showAgent(id){
 }
 
 /* Knowledge */
+function describeIngestCapabilities(){
+  const types=(state.config?.document_extensions||[]).length;
+  const ocr=state.config?.ocr||{};
+  if(!types) return '';
+  const ocrText = ocr.enabled
+    ? `OCR فعال است (${ocr.provider==='auto'?'خودکار':esc(ocr.provider)} · زبان: ${esc(ocr.languages||'—')}) — اسکن و تصویر خوانده می‌شود.`
+    : 'OCR روی این سرور فعال نیست؛ متن داخل عکس و صفحهٔ اسکن‌شده خوانده نمی‌شود. برای روشن‌کردن آن Tesseract نصب کنید یا COMPANY_OCR_PROVIDER=openai-compatible را با مدل بینایی تنظیم کنید.';
+  return `${number(types)} پسوند قابل‌خواندن + تشخیص نوع از روی محتوا (فایل بدون پسوند هم بررسی می‌شود). ${ocrText}`;
+}
 async function loadKnowledge(){
   const [data]=await Promise.all([api('/api/knowledge'),state.agents.length?Promise.resolve():loadAgentData()]);
   const sel=$('#knowledge-scope'), current=sel.value;sel.innerHTML='<option value="shared">مشترک برای همه اعضا</option>'+state.agents.filter(a=>a.status!=='retired').map(a=>`<option value="agent:${esc(a.agent_id)}">خصوصی · ${esc(a.name)} (${esc(a.role)})</option>`).join('');if([...sel.options].some(o=>o.value===current))sel.value=current;
   $('#knowledge-stats').textContent=`${number(data.stats.documents)} سند · ${number(data.stats.chunks)} بخش · ${data.stats.embedder}`;
+  const capabilities=$('#knowledge-capabilities'); if(capabilities) capabilities.textContent=describeIngestCapabilities();
   $('#knowledge-docs').innerHTML=(data.documents||[]).slice(0,200).map(d=>`<div class="document-row"><b>${esc(d.title)}</b><p>${esc(d.scope)} · ${number(d.chunks)} بخش · ${number(d.size)} نویسه${Number.isInteger(d.pages)?' · '+esc(pdfCoverage(d))+' OCR انجام نشده؛ متن ممکن است ناقص یا ناخوانا باشد.':''}</p><p dir="auto">${esc((d.preview||'').slice(0,160))}</p></div>`).join('')||empty('book','هنوز سندی وجود ندارد','فایل یا متن به دانش شرکت اضافه کنید.');
   if(data.documents.length>200)$('#knowledge-docs').insertAdjacentHTML('beforeend',`<p class="hint">${number(data.documents.length)} سند ذخیره شده؛ ۲۰۰ مورد اول نمایش داده می‌شود. از جست‌وجو برای همه اسناد استفاده کنید.</p>`);
 }
