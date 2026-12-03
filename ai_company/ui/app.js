@@ -809,9 +809,13 @@ async function loadMemory(){
     handleError(err);
   }
 }
+// Keep the shared-memory block isolated: a missing node must never abort the
+// rest of the console's event wiring.
+try{
 $('#memory-search-form')?.addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget,q=f.elements.namedItem('query').value.trim(),pid=f.elements.namedItem('project_id').value.trim();if(!q)return;try{const suffix=pid?`&project_id=${encodeURIComponent(pid)}`:'';const data=await api(`/api/memory/search?q=${encodeURIComponent(q)}${suffix}&top_k=12`);$('#memory-search-results').innerHTML=(data.items||[]).map(item=>renderMemoryPoint(item)).join('')||empty('search','نتیجه‌ای نیست','عبارت دیگری امتحان کنید یا شناسهٔ پروژه را بررسی کنید.');}catch(err){handleError(err);}});
 $('#memory-write-form')?.addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget,refs=f.elements.namedItem('source_refs').value.split(',').map(x=>x.trim()).filter(Boolean);try{await api('/api/memory/points',{method:'POST',body:json({kind:f.elements.namedItem('kind').value,entity:f.elements.namedItem('entity').value.trim(),content:f.elements.namedItem('content').value.trim(),scope:'company',source_refs:refs,confidence:1})});f.reset();toast('دانسته در حافظهٔ شرکت ثبت شد');await loadMemory();}catch(err){handleError(err);}});
 $('#memory-refresh')?.addEventListener('click',()=>loadMemory().then(()=>toast('نامزدهای حافظه تازه شدند')));
+}catch(err){console.error('Memory panel wiring failed', err);}
 async function reviseMemory(button){const id=button.dataset.memoryRevise,current=button.dataset.memoryContent||'',content=window.prompt('متن اصلاح‌شدهٔ حافظه را بنویسید. منابع نسخهٔ فعلی حفظ می‌شوند:',current);if(content===null||content.trim()===current.trim()||content.trim().length<8)return;button.disabled=true;try{await api(`/api/memory/points/${encodeURIComponent(id)}/revise`,{method:'POST',body:json({content:content.trim(),confidence:Number(button.dataset.memoryConfidence)||0.8})});toast('نسخهٔ تازه ثبت شد؛ اگر نامزد بود همچنان منتظر تأیید می‌ماند');$('#memory-history').innerHTML='';await loadMemory();}catch(err){handleError(err);}finally{button.disabled=false;}}
 
 /* Quality, apps, models */
