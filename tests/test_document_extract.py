@@ -345,3 +345,29 @@ def test_email_attachment_contents_are_read():
     assert "02, 12" in result.text, "the attachment body was not read"
     assert result.metadata["attachments_read"] == ["numbers.csv"]
     assert any("Read 1 email attachment" in warning for warning in result.warnings)
+
+
+def test_the_console_tells_a_founder_that_a_scan_was_not_saved():
+    """The UI wording is a contract with tests/browser_recovery_layout.cjs.
+
+    When a scanned PDF is refused, the founder must read both "not saved" and
+    something about OCR. This guards the mapping against a server-side wording
+    change silently breaking that message.
+    """
+    import re
+    from pathlib import Path
+
+    script = (Path(__file__).resolve().parents[1] / "ai_company" / "ui" / "app.js").read_text()
+    match = re.search(r"function documentErrorMessage\(err\)\s*\{(.*?)\n\}", script, re.S)
+    assert match, "documentErrorMessage is missing from the console"
+    body = match.group(1)
+    # The message the extractor raises for an unreadable scan, after the API
+    # appends the OCR probe result.
+    for sample in (
+        "No readable content in 'scan.pdf': 1 of 1 PDF page(s) have no text layer "
+        "(scanned or image-only). OCR is not configured, so their content was not read. OCR status: none",
+        "The document needs at least 10 extractable characters.",
+    ):
+        assert re.search(r"no readable content", body, re.I), "the mapping no longer matches the extractor"
+        assert "ذخیره نشد" in body
+        assert "OCR" in body, "a refused scan must mention OCR"

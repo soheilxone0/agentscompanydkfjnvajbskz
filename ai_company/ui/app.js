@@ -73,7 +73,14 @@ function documentErrorMessage(err) {
   // A lost response or server failure can occur after the document/project was
   // committed. Never claim nothing was saved and encourage a duplicate send.
   if (!Number.isInteger(err?.status)||err.status>=500) return 'نتیجهٔ ارسال نامشخص است؛ ممکن است سند یا پروژه ذخیره شده باشد. پیش از ارسال دوباره فهرست پروژه‌ها و دانش را بررسی کنید.';
-  if (/no extractable text|at least 10 extractable characters/i.test(message)) return 'متن قابل‌استخراج کافی پیدا نشد و سند ذخیره نشد. اگر فایل اسکن یا تصویر است، ابتدا بیرون از برنامه OCR انجام دهید.';
+  // The extractor's wording ("No readable content in …") and the
+  // create_project guard both mean the same thing to the founder.
+  if (/no extractable text|at least 10 extractable characters|no readable content|no text layer|scanned/i.test(message)) {
+    const ocr=/OCR status:\s*(none|off)/i.test(message)||/OCR (is )?(unavailable|not configured)/i.test(message);
+    return 'متن قابل‌استخراج کافی پیدا نشد و سند ذخیره نشد. '+ (ocr
+      ? 'روی این سرور OCR فعال نیست؛ برای فایل اسکن یا تصویر، Tesseract را نصب کنید یا یک مدل بینایی در تنظیمات OCR بگذارید.'
+      : 'اگر فایل اسکن یا تصویر است، از خوانده‌شدن متن آن مطمئن شوید.');
+  }
   if (/Could not parse PDF/i.test(message)) return 'خواندن ساختار PDF ناموفق بود و سند ذخیره نشد. بازشدن فایل و رمزدار نبودن آن را بررسی کنید.';
   if (/size limit|character limit|exceeds the configured/i.test(message)) return 'اندازهٔ فایل یا متن استخراج‌شده از سقف مجاز بیشتر است؛ سند ذخیره نشد.';
   if (/UTF-8/i.test(message)) return 'فایل متنی باید UTF-8 باشد؛ سند ذخیره نشد.';
