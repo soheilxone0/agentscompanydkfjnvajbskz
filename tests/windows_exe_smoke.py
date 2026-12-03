@@ -37,6 +37,16 @@ def checkpoint(stage: str) -> None:
         print(f"::notice title=Windows smoke checkpoint::{stage}", flush=True)
 
 
+
+def report_ci(title: str, detail: str) -> None:
+    """Surface failure detail without printing secrets, paths or tokens."""
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as stream:
+            stream.write(f"### {title}\n\n```\n{detail[-6000:]}\n```\n\n")
+
 def annotate_failure(exc: Exception) -> None:
     if os.environ.get("GITHUB_ACTIONS") != "true":
         return
@@ -425,6 +435,7 @@ def run(executable: Path | None) -> None:
                         browser = subprocess.run(["node", str(ROOT / "tests" / script)],
                                                  cwd=ROOT, env=browser_env, capture_output=True, text=True, timeout=180)
                         output = (browser.stdout or "") + (browser.stderr or "")
+                        report_ci(f"{script} (exit {browser.returncode})", output)
                         if browser.returncode != 0:
                             if os.environ.get("GITHUB_ACTIONS") == "true":
                                 safe = output.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")[:2500]
@@ -536,7 +547,8 @@ def run(executable: Path | None) -> None:
                 target = "source launcher" if source_mode else "frozen executable"
                 print(f"PASS: {target}, auth, assets, persistence, agent editing, stub model/vault, PDF/DOCX, "
                       "document study, mock CEO staffing/reflection, rollback, SDK discovery and graceful shutdown.")
-            except Exception:
+            except Exception as exc:
+                report_ci(f"desktop smoke: {type(exc).__name__}", traceback.format_exc())
                 if process and process.poll() is None:
                     try:
                         stop(process)
