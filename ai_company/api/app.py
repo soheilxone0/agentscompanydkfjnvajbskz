@@ -995,10 +995,14 @@ def create_app() -> FastAPI:
         await service.resources.wait_for_capacity()
         from ..core.knowledge import KnowledgeError
         try:
+            scope = service.knowledge.validate_scope(payload.scope)
+        except KnowledgeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        try:
             doc = await asyncio.to_thread(service.knowledge.add_document,
-                title=payload.title, text=payload.text, scope=payload.scope,
-                tags=payload.tags, allowed_agents=([payload.scope.split(":", 1)[1]]
-                                                   if payload.scope.startswith("agent:") else payload.allowed_agents))
+                title=payload.title, text=payload.text, scope=scope,
+                tags=payload.tags, allowed_agents=([scope.split(":", 1)[1]]
+                                                   if scope.startswith("agent:") else payload.allowed_agents))
         except KnowledgeError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except Exception as exc:
@@ -1015,6 +1019,10 @@ def create_app() -> FastAPI:
         await service.resources.wait_for_capacity()
         import uuid
         from ..core.knowledge import KnowledgeError
+        try:
+            scope = service.knowledge.validate_scope(scope)
+        except KnowledgeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         safe_name = Path((file.filename or "upload.txt").replace("\\", "/")).name[:180] or "upload.txt"
         if "\x00" in safe_name:
             raise HTTPException(status_code=400, detail="Invalid file name")

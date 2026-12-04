@@ -622,6 +622,45 @@ class KnowledgeBase:
             raise KnowledgeError(f"No readable content in '{Path(path).name}': {reason}")
         return result
 
+    def validate_scope(self, scope: str) -> str:
+        """Reject a scope no agent could ever read.
+
+        A document stored under an unknown scope is accepted by the upload and
+        then never appears for any agent: nobody's ``knowledge_scopes`` contains
+        that value, so the file looks saved but is unreadable. The valid scopes
+        are the ones agents can actually be granted -- ``shared``, any scope
+        carried by a live agent (department or otherwise), a private
+        ``agent:<id>`` naming an existing agent, or ``project:<id>`` naming an
+        existing project.
+        """
+        value = (scope or "").strip()
+        if not value:
+            raise KnowledgeError("A knowledge scope is required")
+        if "\x00" in value or len(value) > 200:
+            raise KnowledgeError("The knowledge scope is not valid")
+        if value == "shared":
+            return value
+        if value.startswith(("agent:", "project:")):
+            prefix, _, target = value.partition(":")
+            if not target.strip():
+                raise KnowledgeError(f"'{value}' must name a specific {prefix}")
+            exists = (self.db.get_agent(target) if prefix == "agent"
+                      else self.db.get_project(target))
+            if not exists:
+                raise KnowledgeError(f"'{value}' refers to a {prefix} that does not exist")
+            return value
+        granted = set()
+        for agent in self.db.list_agents():
+            for name in (agent.get("knowledge_scopes") or []):
+                if isinstance(name, str):
+                    granted.add(name)
+        if value not in granted:
+            allowed = ", ".join(sorted(granted | {"shared"})) or "shared"
+            raise KnowledgeError(
+                f"No agent can read scope '{value}'. Use shared, an existing project or agent "
+                f"namespace, or one of the scopes agents already hold: {allowed}")
+        return value
+
     def add_file(self, path: Path, scope: str = "shared", title: Optional[str] = None,
                  tags: Optional[List[str]] = None, allowed_agents: Optional[List[str]] = None) -> KnowledgeDoc:
         path = Path(path)
