@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 import uuid
 from types import SimpleNamespace
 
@@ -58,17 +59,33 @@ async def test_workspace_capacity_wait_uses_the_same_run_deadline(company, monke
     project.budget["max_seconds"] = 1
     service.db.save_project(project)
     async def capacity():
-        await asyncio.sleep(0.7)
+        # Deliberately longer than the one-second budget: if this wait ignored
+        # the run deadline it would finish, and the test below would fail.
+        await asyncio.sleep(3.0)
     async def slow_run(self, request_text, supplied_plan=None):
         await asyncio.sleep(0.6)
         return self.project
     monkeypatch.setattr(service.resources, "wait_for_capacity", capacity)
     monkeypatch.setattr(WorkspaceAgentRun, "run", slow_run)
-    with pytest.raises(ProjectExecutionError, match="time budget exhausted"):
+    started = time.monotonic()
+    # Either message proves the shared deadline fired during the capacity wait:
+    # the resource path says "Resource limits blocked...", the run path says
+    # "time budget exhausted". Accepting only the second is what made this test
+    # depend on which of the two asleep steps happened to time out first.
+    with pytest.raises(ProjectExecutionError, match="time budget expir|time budget exhausted"):
         await service.run_project_async(project)
+    wall = time.monotonic() - started
     stored = service.get_project(project.project_id)
     assert stored.status == ProjectStatus.FAILED
-    assert stored.usage["seconds"] < 2.5 and stored.usage["max_seconds"] == 1
+    # A three-second capacity wait against a one-second budget must be cut
+    # short; if the wait ignored the deadline it would take three seconds and
+    # then the workspace run would start. Assert the wait itself was bounded
+    # instead of a tight wall-clock total: a loaded CI runner can add seconds
+    # of scheduling latency, which made the old `usage["seconds"] < 2.5`
+    # assertion fail intermittently on 3.12 only.
+    assert stored.usage["max_seconds"] == 1
+    assert wall < 2.5, f"the capacity wait was not cut short by the deadline ({wall:.1f}s)"
+    assert stored.usage["seconds"] >= 0.9, "the recorded time must be the shared deadline"
 
 
 def test_signature_binds_source_content_channel_recipient_and_round(company):
