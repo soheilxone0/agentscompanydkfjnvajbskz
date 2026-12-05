@@ -1,0 +1,50 @@
+"""Project-scoped departmental classification and manager selection.
+
+These are routing heuristics, not a claim that an LLM has understood a job
+or that a manager is qualified. The resulting assignments are recorded on the
+project and can be inspected alongside the original profile and CEO plan.
+"""
+from __future__ import annotations
+
+import re
+from typing import Any
+
+
+def department_kind(department: str, role: str = "") -> str:
+    dept = (department or "").strip().casefold()
+    role_text = (role or "").strip().casefold()
+    # Route by the declared department first; do not put a research quality
+    # controller into an unrelated department merely because its title says QA.
+    if any(s in dept for s in ("strateg", "استراتژ", "راهبرد")):
+        return "strategy"
+    if any(s in dept for s in ("research", "insight", "پژوهش", "تحقیق")):
+        return "research"
+    if any(s in dept for s in ("content", "marketing", "creative", "محتوا", "بازاریابی")):
+        return "content"
+    if dept in {"quality", "qa", "کنترل کیفیت"}:
+        return "quality"
+    if dept in {"", "general", "عمومی"}:
+        if any(s in role_text for s in ("quality assurance", "quality control", "qa reviewer", "کنترل کیفیت")):
+            return "quality"
+        if any(s in role_text for s in ("research", "researcher", "پژوهش", "تحقیق")):
+            return "research"
+        if any(s in role_text for s in ("content", "copywrit", "art director", "graphic", "محتوا", "گرافیک")):
+            return "content"
+        if any(s in role_text for s in ("strateg", "استراتژ", "راهبرد")):
+            return "strategy"
+    # Keep other departments distinct rather than collapsing them into content.
+    return "other:" + (dept or "general")
+
+
+def is_manager(role: str) -> bool:
+    # An art director is a specialist creative lead, not automatically the
+    # manager accountable for an entire content department.
+    if re.search(r"\bart\s+director\b|مدیر هنری", role or "", re.I):
+        return False
+    return bool(re.search(r"\b(manager|director|head|lead|chief)\b|مدیر|سرپرست", role or "", re.I))
+
+
+def member_kind(member: Any) -> str:
+    if isinstance(member, dict):
+        return department_kind(str(member.get("department") or ""), str(member.get("role") or ""))
+    return department_kind(member.department, member.role)

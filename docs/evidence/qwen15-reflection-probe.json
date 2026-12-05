@@ -1,0 +1,125 @@
+{
+  "description": "Two-stage, synthetic local-only reflection probe; not an end-to-end company project or proof of improvement. The input messages were hand-authored and inserted into isolated projects as agent messages.",
+  "project_id": "proj_1ba96b43ae",
+  "model": "Qwen2.5-1.5B-Instruct Q4_K_M via llama.cpp OpenAI-compatible server",
+  "model_sha256": "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e",
+  "model_provenance_note": "The hash matches a third-party mirror pointer; publisher authenticity and exact-byte licence remain independently unverified.",
+  "settings": {
+    "threads": 2,
+    "context": 4096,
+    "temperature": 0.3,
+    "max_output_tokens": 400,
+    "reflection_timeout_seconds": 60
+  },
+  "initial_practices": [],
+  "calls": [
+    {
+      "agent_id": "ceo",
+      "evidence_message_id": "msg_0284d130a6",
+      "synthetic_evidence": "I accepted the team forecast without checking its calculations or asking for missing evidence.",
+      "model_response": {
+        "changes": [
+          {
+            "action": "remove",
+            "strategy_id": "separate_evidence",
+            "evidence_message_id": "msg_0284d130a6",
+            "rationale": "The evidence provided is not a source but a critique of the team's forecast, so it does not fit the 'separate_evidence' strategy."
+          }
+        ]
+      },
+      "output_truncated": false,
+      "tokens_in": 791,
+      "tokens_out": 69,
+      "attempt_status": "invalid",
+      "validation_reason": "Removal of an inactive practice; no update applied."
+    },
+    {
+      "agent_id": "researcher",
+      "evidence_message_id": "msg_771a078dce",
+      "synthetic_evidence": "The forecast says 300 customers times 10 dollars is 3100 dollars a month. I did not show the arithmetic or cite a source.",
+      "model_response": {
+        "changes": [
+          {
+            "action": "remove",
+            "strategy_id": "separate_evidence",
+            "evidence_message_id": "msg_771a078dce",
+            "rationale": "The evidence is a critique of the calculation, not a source, so it does not fit the 'separate_evidence' strategy."
+          }
+        ]
+      },
+      "output_truncated": false,
+      "tokens_in": 711,
+      "tokens_out": 65,
+      "attempt_status": "invalid",
+      "validation_reason": "Removal of an inactive practice; no update applied."
+    }
+  ],
+  "result": "Both real-model calls returned JSON but proposed invalid removals despite an empty current list. Both were rejected; no practice was updated. This is evidence of a limitation, not a successful self-improvement test.",
+  "follow_up": {
+    "project_id": "proj_548a933bd8",
+    "prompt_change": "For an empty practice list, the prompt offered only adding a catalogue practice or making no change; the validator was unchanged.",
+    "initial_practices": [],
+    "calls": [
+      {
+        "agent_id": "ceo",
+        "evidence_message_id": "msg_9285618057",
+        "synthetic_evidence": "I accepted the team forecast without checking its calculations or asking for missing evidence.",
+        "model_response": {
+          "changes": [
+            {
+              "action": "add",
+              "strategy_id": "separate_evidence",
+              "evidence_message_id": "msg_9285618057",
+              "rationale": "The evidence suggests the calculations were not checked and missing evidence was not asked for."
+            }
+          ]
+        },
+        "output_truncated": false,
+        "tokens_in": 752,
+        "tokens_out": 55,
+        "attempt_status": "applied",
+        "evolution_id": "evo_b8419c7cdb",
+        "before_state": {
+          "learning_strategies": []
+        },
+        "after_state": {
+          "learning_strategies": [
+            "separate_evidence"
+          ]
+        },
+        "record_status_after_rollback": "rolled_back"
+      },
+      {
+        "agent_id": "researcher",
+        "evidence_message_id": "msg_35502a7b3e",
+        "synthetic_evidence": "The forecast says 300 customers times 10 dollars is 3100 dollars a month. I did not show the arithmetic or cite a source.",
+        "model_response": {
+          "changes": [
+            {
+              "action": "add",
+              "strategy_id": "separate_evidence",
+              "evidence_message_id": "msg_35502a7b3e",
+              "rationale": "The evidence shows a missing source and arithmetic, which should be corrected."
+            }
+          ]
+        },
+        "output_truncated": false,
+        "tokens_in": 673,
+        "tokens_out": 53,
+        "attempt_status": "applied",
+        "evolution_id": "evo_9ac8e11c45",
+        "before_state": {
+          "learning_strategies": []
+        },
+        "after_state": {
+          "learning_strategies": [
+            "separate_evidence"
+          ]
+        },
+        "record_status_after_rollback": "rolled_back"
+      }
+    ],
+    "result": "Both calls selected the same predefined evidence-separation practice and cited their own synthetic message. Both records were applied, appeared in the future system prompt, and were then rolled back. The researcher did not select the arithmetic-checking practice. This is a structural test, not evidence that future work improved.",
+    "limitations": "Hand-authored agent messages, two calls only, no full CEO staffing/project run, and no independent before/after evaluation."
+  }
+}

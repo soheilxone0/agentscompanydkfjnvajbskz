@@ -1,0 +1,85 @@
+services:
+  company:
+    build:
+      context: .
+      args:
+        INSTALL_OPENAGENTS_SDK: ${INSTALL_OPENAGENTS_SDK:-false}
+    image: ai-company-os:1.0.0
+    container_name: ai-company
+    ports:
+      # Default to local access; publish behind a trusted TLS proxy for remote use.
+      - "127.0.0.1:8088:8088"
+    volumes:
+      - ./data:/app/data
+      - ./agents:/app/agents
+    environment:
+      - COMPANY_DATA_DIR=/app/data
+      - COMPANY_LLM_PROVIDER=${COMPANY_LLM_PROVIDER:-mock}
+      - COMPANY_LLM_MODEL=${COMPANY_LLM_MODEL:-company-mock-1}
+      - COMPANY_LLM_BASE_URL=${COMPANY_LLM_BASE_URL:-}
+      - COMPANY_LLM_API_KEY=${COMPANY_LLM_API_KEY:-}
+      - COMPANY_LLM_MAX_TOKENS=${COMPANY_LLM_MAX_TOKENS:-8192}
+      - COMPANY_LLM_TIMEOUT=${COMPANY_LLM_TIMEOUT:-90}
+      - COMPANY_EMBEDDING_PROVIDER=${COMPANY_EMBEDDING_PROVIDER:-hashing}
+      - COMPANY_EMBEDDING_MODEL=${COMPANY_EMBEDDING_MODEL:-text-embedding-3-small}
+      - COMPANY_EMBEDDING_BASE_URL=${COMPANY_EMBEDDING_BASE_URL:-}
+      - COMPANY_EMBEDDING_API_KEY=${COMPANY_EMBEDDING_API_KEY:-}
+      - COMPANY_EMBEDDING_DIM=${COMPANY_EMBEDDING_DIM:-512}
+      - COMPANY_VAULT_KEY=${COMPANY_VAULT_KEY:-}
+      - COMPANY_MAX_UPLOAD_BYTES=${COMPANY_MAX_UPLOAD_BYTES:-20971520}
+      - COMPANY_MAX_ROUNDS=${COMPANY_MAX_ROUNDS:-6}
+      - COMPANY_MAX_TURNS=${COMPANY_MAX_TURNS:-80}
+      - COMPANY_MAX_SECONDS=${COMPANY_MAX_SECONDS:-900}
+      - COMPANY_MAX_TOKENS=${COMPANY_MAX_TOKENS:-240000}
+      - COMPANY_EVOLUTION=${COMPANY_EVOLUTION:-true}
+      - COMPANY_REQUIRE_FOUNDER_TOKEN=${COMPANY_REQUIRE_FOUNDER_TOKEN:-true}
+      - COMPANY_FOUNDER_TOKEN=${COMPANY_FOUNDER_TOKEN:-}
+      - COMPANY_CORS_ORIGINS=${COMPANY_CORS_ORIGINS:-}
+      - FORWARDED_ALLOW_IPS=${FORWARDED_ALLOW_IPS:-127.0.0.1,::1}
+      # when the OpenAgents service below is used, point the bridge at it
+      - OPENAGENTS_ENABLED=${OPENAGENTS_ENABLED:-true}
+      - OPENAGENTS_MIRROR_MESSAGES=${OPENAGENTS_MIRROR_MESSAGES:-false}
+      - OPENAGENTS_BRIDGE_TOKEN=${OPENAGENTS_BRIDGE_TOKEN:-}
+      - OPENAGENTS_AGENT_TOKEN=${OPENAGENTS_AGENT_TOKEN:-}
+      - OPENAGENTS_BASE_URL=${OPENAGENTS_BASE_URL:-http://openagents:8700}
+      # Current Workspace is a separate service; URL must be reachable from this container.
+      - OPENAGENTS_WORKSPACE_ENABLED=${OPENAGENTS_WORKSPACE_ENABLED:-false}
+      - OPENAGENTS_WORKSPACE_AGENTS_ENABLED=${OPENAGENTS_WORKSPACE_AGENTS_ENABLED:-false}
+      - OPENAGENTS_WORKSPACE_URL=${OPENAGENTS_WORKSPACE_URL:-}
+      - OPENAGENTS_WORKSPACE_ID=${OPENAGENTS_WORKSPACE_ID:-}
+      - OPENAGENTS_WORKSPACE_TOKEN=${OPENAGENTS_WORKSPACE_TOKEN:-}
+      - OPENAGENTS_WORKSPACE_OWNER_EMAIL=${OPENAGENTS_WORKSPACE_OWNER_EMAIL:-}
+      - OPENAGENTS_WORKSPACE_POLL_SECONDS=${OPENAGENTS_WORKSPACE_POLL_SECONDS:-10}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8088/api/health').status==200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # Optional: the OpenAgents workspace generated from the roster.
+  # Generate the files first:  python -m ai_company.runtime.openagents_bridge --install ./openagents_workspace --overwrite
+  openagents:
+    image: python:3.11-slim
+    container_name: ai-company-openagents
+    working_dir: /workspace
+    command: >
+      bash -lc "pip install -q 'openagents[sdk]==0.9.3.post20' 'mcp>=1.15,<2' &&
+                openagents --no-banner network start ."
+    # The SDK network itself has no authentication in the generated config.
+    # Keep it private; expose externally only behind additional network controls.
+    ports:
+      - "127.0.0.1:8700:8700"
+      - "127.0.0.1:8600:8600"
+    volumes:
+      - ./openagents_workspace:/workspace
+    environment:
+      - COMPANY_API_URL=http://company:8088
+      - PYTHONPATH=/workspace/mods
+      - COMPANY_FOUNDER_TOKEN=${COMPANY_FOUNDER_TOKEN:-}
+      - OPENAGENTS_BRIDGE_TOKEN=${OPENAGENTS_BRIDGE_TOKEN:-}
+      - OPENAGENTS_AGENT_TOKEN=${OPENAGENTS_AGENT_TOKEN:-}
+    depends_on:
+      - company
+    restart: unless-stopped
+    profiles: ["openagents"]

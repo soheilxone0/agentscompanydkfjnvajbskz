@@ -1,0 +1,694 @@
+{
+  "report": {
+    "project": {
+      "project_id": "proj_8b1a837888",
+      "name": "Real-model Workspace pilot",
+      "goal": "Design a lean online English-learning service for adult professionals. Initial assumptions: charge 50 dollars per student per month, variable teaching cost 35 dollars per student, and fixed costs 2000 dollars per month. Determine break-even, describe the offer and a validation experiment. Specialists should question and critique each other when useful, respond directly, revise a criticised draft, and ask QA to recheck before the CEO summarizes. Treat assumptions as unverified; do not publish or spend.",
+      "brief": "",
+      "constraints": [],
+      "status": "failed",
+      "created_by": "founder",
+      "ceo_id": "ceo",
+      "team": [
+        "ceo",
+        "business_strategist",
+        "copywriter",
+        "developer",
+        "legal_risk",
+        "marketing_specialist",
+        "qa_reviewer",
+        "financial_analyst"
+      ],
+      "room_id": "room_f4b96bb981",
+      "budget": {
+        "max_rounds": 3,
+        "max_turns": 20,
+        "max_seconds": 2400,
+        "max_tokens": 100000
+      },
+      "usage": {
+        "turns": 5,
+        "rounds": 1,
+        "tokens": 6825,
+        "seconds": 1319.39,
+        "max_turns": 20,
+        "max_rounds": 3,
+        "max_tokens": 100000,
+        "max_seconds": 2400,
+        "stop_reason": ""
+      },
+      "summary": "",
+      "final_report": "",
+      "stop_reason": "error: Model call failed for financial_analyst (ReadTimeout)",
+      "evolved_agents": [],
+      "metadata": {
+        "execution_mode": "workspace_agents_preview",
+        "ceo_proposed_team": [
+          "business_strategist",
+          "copywriter",
+          "developer",
+          "legal_risk",
+          "marketing_specialist"
+        ],
+        "team_selection_source": "ceo",
+        "team_supplemented_by_policy": [
+          "qa_reviewer",
+          "financial_analyst"
+        ],
+        "tasks_supplemented_by_policy": [
+          "marketing_specialist",
+          "qa_reviewer"
+        ],
+        "workspace_runtime": {
+          "channel": "company-run-proj-8b1a837888-6c41d490",
+          "run_id": "6c41d490d16f476d8904d62e4c2110b6",
+          "workers": 8,
+          "simulated_plan": false,
+          "acceptance_verified": false
+        }
+      },
+      "workflow": [
+        {
+          "task_id": "task_4d0a781ddd",
+          "title": "Define target market segment",
+          "owner": "business_strategist",
+          "description": "Identify and analyze the narrow customer segment for maximum impact.",
+          "status": "pending",
+          "order": 1
+        },
+        {
+          "task_id": "task_a024772f1a",
+          "title": "Craft compelling value proposition",
+          "owner": "copywriter",
+          "description": "Write clear, persuasive messaging with supporting evidence.",
+          "status": "pending",
+          "order": 2
+        },
+        {
+          "task_id": "task_c0f321edbb",
+          "title": "Develop initial vertical slice",
+          "owner": "developer",
+          "description": "Create a minimum viable product (MVP) with core functionalities.",
+          "status": "pending",
+          "order": 3
+        },
+        {
+          "task_id": "task_89f8c398cd",
+          "title": "Calculate break-even point",
+          "owner": "financial_analyst",
+          "description": "Determine the number of students needed to cover fixed costs.",
+          "status": "pending",
+          "order": 4
+        },
+        {
+          "task_id": "task_e6d3f8a265",
+          "title": "Assess legal and data protection",
+          "owner": "legal_risk",
+          "description": "List necessary legal substantiations and potential data risks.",
+          "status": "pending",
+          "order": 5
+        },
+        {
+          "task_id": "task_fbfb22bd2a",
+          "title": "Marketing Specialist",
+          "owner": "marketing_specialist",
+          "description": "Get the offer in front of the right buyers with two experiments that can be run this month.",
+          "status": "pending",
+          "order": 6
+        },
+        {
+          "task_id": "task_540798abb1",
+          "title": "QA / Critical Reviewer",
+          "owner": "qa_reviewer",
+          "description": "Be the last line of defence: stress-test assumptions, find contradictions, give a hard verdict.",
+          "status": "pending",
+          "order": 7
+        }
+      ],
+      "goals": [
+        {
+          "id": "criterion_1",
+          "name": "Identify a specific customer, offer and proposed monthly price",
+          "weight": 1.0,
+          "threshold": 7.0
+        },
+        {
+          "id": "criterion_2",
+          "name": "Estimate costs and calculate monthly contribution per customer",
+          "weight": 1.0,
+          "threshold": 7.0
+        },
+        {
+          "id": "criterion_3",
+          "name": "Describe a measurable validation experiment and an owner",
+          "weight": 1.0,
+          "threshold": 7.0
+        }
+      ],
+      "created_at": 1795881251,
+      "updated_at": 1795882571
+    },
+    "tasks": [
+      {
+        "task_id": "task_4d0a781ddd",
+        "project_id": "proj_8b1a837888",
+        "title": "Define target market segment",
+        "description": "Identify and analyze the narrow customer segment for maximum impact.",
+        "assignee": "business_strategist",
+        "status": "pending",
+        "priority": 2,
+        "created_by": "ceo",
+        "depends_on": [],
+        "result": "",
+        "review_notes": [],
+        "round_created": 1,
+        "updated_at": 1795881521
+      },
+      {
+        "task_id": "task_540798abb1",
+        "project_id": "proj_8b1a837888",
+        "title": "QA / Critical Reviewer",
+        "description": "Be the last line of defence: stress-test assumptions, find contradictions, give a hard verdict.",
+        "assignee": "qa_reviewer",
+        "status": "pending",
+        "priority": 2,
+        "created_by": "system:policy",
+        "depends_on": [],
+        "result": "",
+        "review_notes": [],
+        "round_created": 1,
+        "updated_at": 1795881521
+      },
+      {
+        "task_id": "task_89f8c398cd",
+        "project_id": "proj_8b1a837888",
+        "title": "Calculate break-even point",
+        "description": "Determine the number of students needed to cover fixed costs.",
+        "assignee": "financial_analyst",
+        "status": "pending",
+        "priority": 2,
+        "created_by": "ceo",
+        "depends_on": [],
+        "result": "",
+        "review_notes": [],
+        "round_created": 1,
+        "updated_at": 1795881521
+      },
+      {
+        "task_id": "task_a024772f1a",
+        "project_id": "proj_8b1a837888",
+        "title": "Craft compelling value proposition",
+        "description": "Write clear, persuasive messaging with supporting evidence.",
+        "assignee": "copywriter",
+        "status": "pending",
+        "priority": 2,
+        "created_by": "ceo",
+        "depends_on": [],
+        "result": "",
+        "review_notes": [],
+        "round_created": 1,
+        "updated_at": 1795881521
+      },
+      {
+        "task_id": "task_c0f321edbb",
+        "project_id": "proj_8b1a837888",
+        "title": "Develop initial vertical slice",
+        "description": "Create a minimum viable product (MVP) with core functionalities.",
+        "assignee": "developer",
+        "status": "pending",
+        "priority": 2,
+        "created_by": "ceo",
+        "depends_on": [],
+        "result": "",
+        "review_notes": [],
+        "round_created": 1,
+        "updated_at": 1795881521
+      },
+      {
+        "task_id": "task_e6d3f8a265",
+        "project_id": "proj_8b1a837888",
+        "title": "Assess legal and data protection",
+        "description": "List necessary legal substantiations and potential data risks.",
+        "assignee": "legal_risk",
+        "status": "pending",
+        "priority": 2,
+        "created_by": "ceo",
+        "depends_on": [],
+        "result": "",
+        "review_notes": [],
+        "round_created": 1,
+        "updated_at": 1795881521
+      },
+      {
+        "task_id": "task_fbfb22bd2a",
+        "project_id": "proj_8b1a837888",
+        "title": "Marketing Specialist",
+        "description": "Get the offer in front of the right buyers with two experiments that can be run this month.",
+        "assignee": "marketing_specialist",
+        "status": "pending",
+        "priority": 2,
+        "created_by": "system:policy",
+        "depends_on": [],
+        "result": "",
+        "review_notes": [],
+        "round_created": 1,
+        "updated_at": 1795881521
+      }
+    ],
+    "decisions": [],
+    "artifacts": [],
+    "evaluations": [],
+    "events": [
+      {
+        "event_id": "evt_a8c967968a",
+        "type": "project.failed",
+        "project_id": "proj_8b1a837888",
+        "agent_id": null,
+        "room_id": null,
+        "message": "error: Model call failed for financial_analyst (ReadTimeout)",
+        "payload": {},
+        "created_at": 1795882571
+      },
+      {
+        "event_id": "evt_15f8d30d1b",
+        "type": "agent.turn",
+        "project_id": "proj_8b1a837888",
+        "agent_id": "legal_risk",
+        "room_id": "room_f4b96bb981",
+        "message": "The CEO's claim lacks consideration of legal implications such as obtaining a **data-processing agreement** for handling customer operational data. Without this, we face potential ",
+        "payload": {
+          "message_id": "ws_58b5287a7b845cb5a8da1d20760e6ee3",
+          "intent": "critique",
+          "round": 1,
+          "tokens": 1796
+        },
+        "created_at": 1795881970
+      },
+      {
+        "event_id": "evt_8b04616a9c",
+        "type": "room.message",
+        "project_id": "proj_8b1a837888",
+        "agent_id": "legal_risk",
+        "room_id": "room_f4b96bb981",
+        "message": "The CEO's claim lacks consideration of legal implications such as obtaining a **data-processing agreement** for handling customer operational data. Without this, we face potential ",
+        "payload": {
+          "message_id": "ws_58b5287a7b845cb5a8da1d20760e6ee3"
+        },
+        "created_at": 1795881970
+      },
+      {
+        "event_id": "evt_53a86dc60a",
+        "type": "agent.handoff",
+        "project_id": "proj_8b1a837888",
+        "agent_id": "qa_reviewer",
+        "room_id": "room_f4b96bb981",
+        "message": "qa_reviewer addressed financial_analyst in Workspace",
+        "payload": {
+          "to": "financial_analyst",
+          "message_id": "ws_56c439436fa554279602ddf793019503"
+        },
+        "created_at": 1795881707
+      },
+      {
+        "event_id": "evt_8cddb69027",
+        "type": "agent.turn",
+        "project_id": "proj_8b1a837888",
+        "agent_id": "qa_reviewer",
+        "room_id": "room_f4b96bb981",
+        "message": "The break-even analysis assumes a fixed cost of $2000 and a charge of $50 per student. However, without considering variable costs of $35 per student and potential discounts or add",
+        "payload": {
+          "message_id": "ws_56c439436fa554279602ddf793019503",
+          "intent": "critique",
+          "round": 1,
+          "tokens": 1731
+        },
+        "created_at": 1795881707
+      },
+      {
+        "event_id": "evt_081a9fbd56",
+        "type": "room.message",
+        "project_id": "proj_8b1a837888",
+        "agent_id": "qa_reviewer",
+        "room_id": "room_f4b96bb981",
+        "message": "The break-even analysis assumes a fixed cost of $2000 and a charge of $50 per student. However, without considering variable costs of $35 per student and potential discounts or add",
+        "payload": {
+          "message_id": "ws_56c439436fa554279602ddf793019503"
+        },
+        "created_at": 1795881707
+      },
+      {
+        "event_id": "evt_83fea220d8",
+        "type": "room.message",
+        "project_id": "proj_8b1a837888",
+        "agent_id": "workspace_coordinator",
+        "room_id": "room_f4b96bb981",
+        "message": "CEO plan for the founder's request: To launch a lean online English-learning platform for adult professionals, charging $50/month with variable and fixed costs.\nSelection source: c",
+        "payload": {
+          "message_id": "ws_ccf17af61ed0506babad09242eeee360"
+        },
+        "created_at": 1795881521
+      },
+      {
+        "event_id": "evt_5e38fff438",
+        "type": "project.staffed",
+        "project_id": "proj_8b1a837888",
+        "agent_id": null,
+        "room_id": "room_f4b96bb981",
+        "message": "Workspace team: ceo, business_strategist, copywriter, developer, legal_risk, marketing_specialist, qa_reviewer, financial_analyst",
+        "payload": {
+          "team": [
+            "ceo",
+            "business_strategist",
+            "copywriter",
+            "developer",
+            "legal_risk",
+            "marketing_specialist",
+            "qa_reviewer",
+            "financial_analyst"
+          ],
+          "channel": "company-run-proj-8b1a837888-6c41d490"
+        },
+        "created_at": 1795881521
+      },
+      {
+        "event_id": "evt_cf4664b3d6",
+        "type": "project.plan",
+        "project_id": "proj_8b1a837888",
+        "agent_id": "ceo",
+        "room_id": null,
+        "message": "Plan ready: 7 specialists, 7 tasks",
+        "payload": {
+          "team": [
+            "business_strategist",
+            "copywriter",
+            "developer",
+            "legal_risk",
+            "marketing_specialist",
+            "qa_reviewer",
+            "financial_analyst"
+          ],
+          "decisions": [
+            "Finalize target market segment and value proposition"
+          ],
+          "ceo_proposed_team": [
+            "business_strategist",
+            "copywriter",
+            "developer",
+            "legal_risk",
+            "marketing_specialist"
+          ],
+          "team_selection_source": "ceo",
+          "team_supplemented_by_policy": [
+            "qa_reviewer",
+            "financial_analyst"
+          ],
+          "tasks_supplemented_by_policy": [
+            "marketing_specialist",
+            "qa_reviewer"
+          ]
+        },
+        "created_at": 1795881521
+      },
+      {
+        "event_id": "evt_a450537e07",
+        "type": "project.started",
+        "project_id": "proj_8b1a837888",
+        "agent_id": null,
+        "room_id": null,
+        "message": "Experimental Workspace agent run started",
+        "payload": {},
+        "created_at": 1795881252
+      },
+      {
+        "event_id": "evt_88488efed6",
+        "type": "project.created",
+        "project_id": "proj_8b1a837888",
+        "agent_id": null,
+        "room_id": null,
+        "message": "Founder request received: Design a lean online English-learning service for adult professionals. Initial assumptions: charge 50 dollars per student per month, variable teaching cost 35 d",
+        "payload": {},
+        "created_at": 1795881251
+      }
+    ],
+    "intents": {},
+    "usage": {
+      "records": [
+        {
+          "usage_id": "use_7eb52a507d",
+          "agent_id": "business_strategist",
+          "project_id": "proj_8b1a837888",
+          "provider": "openai-compatible",
+          "model": "phi-q4-local",
+          "kind": "workspace_turn",
+          "tokens_in": 0,
+          "tokens_out": 0,
+          "cost_usd": null,
+          "latency_ms": 142,
+          "estimated": true,
+          "status": "cancelled",
+          "created_at": 1795882571
+        },
+        {
+          "usage_id": "use_e21e5e109c",
+          "agent_id": "financial_analyst",
+          "project_id": "proj_8b1a837888",
+          "provider": "openai-compatible",
+          "model": "phi-q4-local",
+          "kind": "workspace_turn",
+          "tokens_in": 1739,
+          "tokens_out": 1,
+          "cost_usd": null,
+          "latency_ms": 600024,
+          "estimated": true,
+          "status": "error",
+          "created_at": 1795882570
+        },
+        {
+          "usage_id": "use_3eeb297d5a",
+          "agent_id": "legal_risk",
+          "project_id": "proj_8b1a837888",
+          "provider": "openai-compatible",
+          "model": "phi-q4-local",
+          "kind": "workspace_turn",
+          "tokens_in": 1688,
+          "tokens_out": 108,
+          "cost_usd": null,
+          "latency_ms": 263323,
+          "estimated": false,
+          "status": "completed",
+          "created_at": 1795881970
+        },
+        {
+          "usage_id": "use_e5bb390b3a",
+          "agent_id": "qa_reviewer",
+          "project_id": "proj_8b1a837888",
+          "provider": "openai-compatible",
+          "model": "phi-q4-local",
+          "kind": "workspace_turn",
+          "tokens_in": 1619,
+          "tokens_out": 112,
+          "cost_usd": null,
+          "latency_ms": 184870,
+          "estimated": false,
+          "status": "completed",
+          "created_at": 1795881707
+        },
+        {
+          "usage_id": "use_69f2431eef",
+          "agent_id": "ceo",
+          "project_id": "proj_8b1a837888",
+          "provider": "openai-compatible",
+          "model": "phi-q4-local",
+          "kind": "plan",
+          "tokens_in": 1135,
+          "tokens_out": 423,
+          "cost_usd": null,
+          "latency_ms": 269045,
+          "estimated": false,
+          "status": "completed",
+          "created_at": 1795881521
+        }
+      ],
+      "tokens_in": 6181,
+      "tokens_out": 644,
+      "cost_usd": 0.0,
+      "calls": 5,
+      "unknown_cost_calls": 5,
+      "simulated_calls": 0,
+      "unknown_provider_calls": 0,
+      "incomplete_calls": 2,
+      "records_truncated": false
+    },
+    "evolution": [],
+    "conflicts": []
+  },
+  "messages": [
+    {
+      "message_id": "ws_ccf17af61ed0506babad09242eeee360",
+      "room_id": "room_f4b96bb981",
+      "sender_id": "workspace_coordinator",
+      "sender_kind": "system",
+      "text": "CEO plan for the founder's request: To launch a lean online English-learning platform for adult professionals, charging $50/month with variable and fixed costs.\nSelection source: ceo; CEO proposed: business_strategist, copywriter, developer, legal_risk, marketing_specialist; policy-added members: qa_reviewer, financial_analyst; policy-filled tasks: marketing_specialist, qa_reviewer.\nAssignments:\n- business_strategist: Identify and analyze the narrow customer segment for maximum impact.\n- copywriter: Write clear, persuasive messaging with supporting evidence.\n- developer: Create a minimum viable product (MVP) with core functionalities.\n- legal_risk: List necessary legal substantiations and potential data risks.\n- marketing_specialist: Get the offer in front of the right buyers with two experiments that can be run this month.\n- qa_reviewer: Be the last line of defence: stress-test assumptions, find contradictions, give a hard verdict.\n- financial_analyst: Determine the number of students needed to cover fixed costs.\nDiscuss the objective, challenge assumptions, and address colleagues when useful.",
+      "intent": "chair",
+      "mentions": [
+        "business_strategist",
+        "copywriter",
+        "developer",
+        "legal_risk",
+        "marketing_specialist",
+        "qa_reviewer",
+        "financial_analyst"
+      ],
+      "reply_to": null,
+      "task_id": null,
+      "artifact_ids": [],
+      "round": 1,
+      "metadata": {
+        "provider": "openai-compatible",
+        "model": "phi-q4-local",
+        "simulated": false,
+        "derived_from_ceo_plan": true,
+        "source": "workspace_agents_preview",
+        "workspace_event_id": "4e8b617e-7af2-5a25-8ef3-f6bbff178569",
+        "workspace_channel": "company-run-proj-8b1a837888-6c41d490",
+        "workspace_phase": "kickoff",
+        "workspace_run_id": "6c41d490d16f476d8904d62e4c2110b6",
+        "workspace_reply_to": ""
+      },
+      "created_at": 1795881521
+    },
+    {
+      "message_id": "ws_56c439436fa554279602ddf793019503",
+      "room_id": "room_f4b96bb981",
+      "sender_id": "qa_reviewer",
+      "sender_kind": "agent",
+      "text": "The break-even analysis assumes a fixed cost of $2000 and a charge of $50 per student. However, without considering variable costs of $35 per student and potential discounts or additional revenue streams, the financial sustainability is unclear. Can you provide a detailed break-even analysis including these factors?",
+      "intent": "critique",
+      "mentions": [
+        "financial_analyst"
+      ],
+      "reply_to": "ws_ccf17af61ed0506babad09242eeee360",
+      "task_id": null,
+      "artifact_ids": [],
+      "round": 2,
+      "metadata": {
+        "provider": "openai-compatible",
+        "model": "phi-q4-local",
+        "simulated": false,
+        "stance": "object",
+        "citations": [
+          {
+            "doc_id": "doc_5b4ee2322eca8a34f517",
+            "title": "Company Handbook",
+            "scope": "shared",
+            "chunk_id": "doc_5b4ee2322eca8a34f517_1",
+            "score": 0.3105,
+            "snippet": "## How we work 1. The founder states an intent. The CEO converts it into a project with an objective,    a team, tasks and the decisions that must be settled. 2. Specialists open with a position, then *directly* critique each other. A critique must    quote the claim it targets and state the evidence that would settle it. 3. Decisions are recorded with stances (support / object) and a rationale. Disagreement is    ex"
+          },
+          {
+            "doc_id": "doc_8dedcfd206d88a26310d",
+            "title": "Review Checklist",
+            "scope": "qa",
+            "chunk_id": "doc_8dedcfd206d88a26310d_0",
+            "score": 0.2759,
+            "snippet": "# Quality Gate Checklist  Before approving any deliverable:  1. Every market claim is graded (A/B/C/D per the evidence rules) or explicitly labelled a hypothesis. 2. The success metric is numeric with a baseline and a date. 3. Cross-team contradictions are named: two assumptions that cannot both be true. 4. Failure modes covered: empty data, malformed data, oversized input, missing permissions. 5. Owners exist for ev"
+          },
+          {
+            "doc_id": "doc_5b4ee2322eca8a34f517",
+            "title": "Company Handbook",
+            "scope": "shared",
+            "chunk_id": "doc_5b4ee2322eca8a34f517_2",
+            "score": 0.2492,
+            "snippet": "## Hard rules - No publishing, spending, legal commitment or data deletion without founder approval. - Never invent a source. If the knowledge base has nothing, say \"hypothesis\". - One focused contribution per turn; respect the round budget. - Every agent improves itself after each project from the evidence of what actually happened.  ## Definition of done A project is done when the deliverable exists, the QA gate ha"
+          }
+        ],
+        "response_round": 1,
+        "source": "workspace_agents_preview",
+        "workspace_event_id": "30a128ed-b361-5b9f-bf23-bba4233a17a7",
+        "workspace_channel": "company-run-proj-8b1a837888-6c41d490",
+        "workspace_phase": "discussion",
+        "workspace_run_id": "6c41d490d16f476d8904d62e4c2110b6",
+        "workspace_reply_to": "4e8b617e-7af2-5a25-8ef3-f6bbff178569"
+      },
+      "created_at": 1795881707
+    },
+    {
+      "message_id": "ws_58b5287a7b845cb5a8da1d20760e6ee3",
+      "room_id": "room_f4b96bb981",
+      "sender_id": "legal_risk",
+      "sender_kind": "agent",
+      "text": "The CEO's claim lacks consideration of legal implications such as obtaining a **data-processing agreement** for handling customer operational data. Without this, we face potential violations of data protection laws, which could halt the project entirely. Evidence of a data-processing agreement would provide legal substantiation and mitigate this risk.",
+      "intent": "critique",
+      "mentions": [],
+      "reply_to": "ws_ccf17af61ed0506babad09242eeee360",
+      "task_id": null,
+      "artifact_ids": [],
+      "round": 2,
+      "metadata": {
+        "provider": "openai-compatible",
+        "model": "phi-q4-local",
+        "simulated": false,
+        "stance": "object",
+        "citations": [
+          {
+            "doc_id": "doc_5b4ee2322eca8a34f517",
+            "title": "Company Handbook",
+            "scope": "shared",
+            "chunk_id": "doc_5b4ee2322eca8a34f517_1",
+            "score": 0.3116,
+            "snippet": "## How we work 1. The founder states an intent. The CEO converts it into a project with an objective,    a team, tasks and the decisions that must be settled. 2. Specialists open with a position, then *directly* critique each other. A critique must    quote the claim it targets and state the evidence that would settle it. 3. Decisions are recorded with stances (support / object) and a rationale. Disagreement is    ex"
+          },
+          {
+            "doc_id": "doc_731d818535018d82f8fa",
+            "title": "Launch Blockers",
+            "scope": "legal",
+            "chunk_id": "doc_731d818535018d82f8fa_0",
+            "score": 0.2593,
+            "snippet": "# Legal and Compliance Blockers  Do not launch without:  1. **Data-processing agreement** when customer operational data is processed. 2. **Retention policy** stating what is stored, for how long and how it is deleted. 3. **Claim substantiation file** with the methodology behind any performance number. 4. **Licence review:** dependencies must be OSI-approved or commercially licensed; copyleft in    the core is a bloc"
+          },
+          {
+            "doc_id": "doc_5b4ee2322eca8a34f517",
+            "title": "Company Handbook",
+            "scope": "shared",
+            "chunk_id": "doc_5b4ee2322eca8a34f517_2",
+            "score": 0.2497,
+            "snippet": "## Hard rules - No publishing, spending, legal commitment or data deletion without founder approval. - Never invent a source. If the knowledge base has nothing, say \"hypothesis\". - One focused contribution per turn; respect the round budget. - Every agent improves itself after each project from the evidence of what actually happened.  ## Definition of done A project is done when the deliverable exists, the QA gate ha"
+          }
+        ],
+        "response_round": 1,
+        "source": "workspace_agents_preview",
+        "workspace_event_id": "7db9e40b-746d-5054-934a-f09ec61266fb",
+        "workspace_channel": "company-run-proj-8b1a837888-6c41d490",
+        "workspace_phase": "discussion",
+        "workspace_run_id": "6c41d490d16f476d8904d62e4c2110b6",
+        "workspace_reply_to": "4e8b617e-7af2-5a25-8ef3-f6bbff178569"
+      },
+      "created_at": 1795881970
+    }
+  ],
+  "structural_summary": {
+    "agent_speakers": [
+      "legal_risk",
+      "qa_reviewer"
+    ],
+    "ceo_selected_specialists": [
+      "business_strategist",
+      "copywriter",
+      "developer",
+      "legal_risk",
+      "marketing_specialist"
+    ],
+    "ceo_staffing_minimum_met": true,
+    "five_specialists_spoke": false,
+    "workspace_runtime_recorded": true,
+    "simulated_usage_records": 0,
+    "incomplete_usage_records": 2,
+    "simulated_messages": 0,
+    "unknown_provenance_messages": 0,
+    "simulated_plan": false,
+    "recorded_usage_consistent": false,
+    "acceptance_requires_human_review": true,
+    "necessary_recorded_checks_passed": false,
+    "observation_timed_out": false
+  }
+}
