@@ -30,6 +30,9 @@ class ApplyProposal(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     mission: str = Field(min_length=1, max_length=12000)
     roles: List[Dict[str, Any]] = Field(default_factory=list)
+    # The founder reviewed this sequence in the proposal; keep it instead of
+    # discarding it when the roles are created.
+    workflow: List[str] = Field(default_factory=list)
 
 
 class SharedModelSettings(BaseModel):
@@ -155,6 +158,7 @@ Recommend missing roles only; do not claim they have been hired. The founder mus
         profile.name, profile.mission = payload.name, payload.mission
         if any(not str(role.get("role") or role.get("name") or "").strip() for role in payload.roles):
             raise HTTPException(status_code=400, detail="Every selected role needs a title")
+        company_steps = [str(step).strip()[:300] for step in payload.workflow if str(step).strip()]
         created = []
         for role in payload.roles:
             title = str(role.get("role") or role.get("name") or "").strip()[:160]
@@ -162,11 +166,17 @@ Recommend missing roles only; do not claim they have been hired. The founder mus
                 raise HTTPException(status_code=400, detail="Every selected role needs a title")
             name = str(role.get("name") or title).strip()[:120]
             extra = str(role.get("instruction") or "").strip()[:1500]
+            # A role may name its own sequence; otherwise it inherits the
+            # company-wide one the founder just approved.
+            own = role.get("workflow")
+            steps = ([str(x).strip()[:300] for x in own if str(x).strip()]
+                     if isinstance(own, list) and own else company_steps)
             try:
                 agent = service.directory.create(agent_id=new_id("role"), name=name, role=title,
                     department=str(role.get("department") or "General")[:120],
                     mission=str(role.get("mission") or "")[:1500],
-                    instruction=COMMON_RULES + ("\n\n" + extra if extra else ""))
+                    instruction=COMMON_RULES + ("\n\n" + extra if extra else ""),
+                    workflow=steps)
             except DirectoryError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
             created.append(agent.model_dump())

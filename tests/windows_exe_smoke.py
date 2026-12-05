@@ -455,7 +455,7 @@ def run(executable: Path | None) -> None:
                                    "browser_memory_map.cjs", "ui_harness_selftest.cjs",
                                    "ui_knowledge_upload.cjs", "ui_media_console.cjs",
                                    "ui_local_model.cjs", "ui_cloud_key.cjs",
-                                   "ui_workflow_mode.cjs"):
+                                   "ui_workflow_mode.cjs", "ui_agent_workflow.cjs"):
                         checkpoint(f"starting {script}")
                         browser = subprocess.run(["node", str(ROOT / "tests" / script)],
                                                  cwd=ROOT, env=browser_env, capture_output=True, text=True, timeout=180)

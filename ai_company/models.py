@@ -134,6 +134,11 @@ class AgentProfile(BaseModel):
     persona: str = ""
     mission: str = ""
     instruction: str = ""
+    # The ordered steps this employee follows for its own work. A founder can
+    # set them when creating roles from a company proposal, or edit them on the
+    # agent. They are rendered into the system prompt, so the sequence the
+    # founder reviewed is the sequence the agent is actually asked to follow.
+    workflow: List[str] = Field(default_factory=list)
     capabilities: List[str] = Field(default_factory=list)
     tools: List[str] = Field(default_factory=list)
     knowledge_scopes: List[str] = Field(default_factory=list)
@@ -173,10 +178,26 @@ class AgentProfile(BaseModel):
                 instruction,
                 _creativity_line(self.creativity),
                 _goals_line(self.goals),
+                _workflow_line(self.workflow),
                 ("Optional working practices; the founder's rules above take precedence:\n" + practices) if practices else "",
             ]
             if part
         )
+
+
+def _workflow_line(workflow: List[str]) -> str:
+    """The employee's own ordered steps.
+
+    Named as a workflow rather than a rule so it does not read as permission to
+    skip the founder's instruction above it. An empty list adds nothing, which
+    keeps every existing profile byte-for-byte unchanged in its prompt.
+    """
+    steps = [" ".join(str(step).split())[:300] for step in (workflow or []) if str(step).strip()]
+    if not steps:
+        return ""
+    numbered = "\n".join(f"{index}. {step}" for index, step in enumerate(steps, 1))
+    return ("Your workflow for your own work, in order. The founder's rules and the "
+            "current assignment take precedence; say so if this sequence does not fit:\n" + numbered)
 
 
 def _creativity_line(creativity: float) -> str:

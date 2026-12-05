@@ -1,6 +1,14 @@
 # Agent configuration
 
-The founder can inspect and change the CEO and twelve seeded specialists, add roles, and pause or retire specialists via the console or authenticated API. The CEO cannot be retired, deleted, or moved out of the active state by any route (`retire`, `set_status`, `update` with a status patch); reassign the CEO role first. This was enforced for `update()` but not for `retire()` until the str-Enum comparison was fixed, so the console's pause action could retire the CEO; every route is now covered by a test. A profile includes name, role, mission, persona, instruction, capabilities, tool labels, knowledge scopes, reporting line, creativity, goals and model settings. The CEO planner considers active profiles; QA and finance can be added by policy. You may also specify a team explicitly.
+The founder can inspect and change the CEO and twelve seeded specialists, add roles, and pause or retire specialists via the console or authenticated API. The CEO cannot be retired, deleted, or moved out of the active state by any route (`retire`, `set_status`, `update` with a status patch); reassign the CEO role first. This was enforced for `update()` but not for `retire()` until the str-Enum comparison was fixed, so the console's pause action could retire the CEO; every route is now covered by a test. A profile includes name, role, mission, persona, instruction, its own `workflow`, capabilities, tool labels, knowledge scopes, reporting line, creativity, goals and model settings.
+
+`workflow` is an ordered list of steps for that one employee. Set it when creating a role from a company proposal (the proposal's `workflow` is kept, and a role may override it), on creation, or later with `PATCH /api/agents/{id}`. Each step is capped at 300 characters and the list at 40, so one profile cannot inflate every prompt it touches. The rendered system prompt names it *your workflow for your own work, in order* and states that the founder's rules and the current assignment take precedence, because a founder-authored sequence is not a licence to skip safety rules. An empty list adds nothing to the prompt, so existing profiles are unchanged. The list is mirrored into the agent YAML and restored by `import_yaml`. This is one workflow per employee: it does not create per-agent graphs, branching, or independent step execution, and it does not change the project-level `workflow_mode` (flat vs departmental), which is a separate setting.
+
+```bash
+curl -fsS -X PATCH http://localhost:8088/api/agents/researcher \
+  -H "X-Founder-Token: $COMPANY_FOUNDER_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"workflow":["Open the primary source first","Quote the exact sentence","Label what remains a hypothesis"]}'
+``` The CEO planner considers active profiles; QA and finance can be added by policy. You may also specify a team explicitly.
 
 ```bash
 curl -fsS -X POST http://localhost:8088/api/agents \

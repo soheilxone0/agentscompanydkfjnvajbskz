@@ -81,6 +81,7 @@ class AgentPatch(BaseModel):
     persona: Optional[str] = None
     mission: Optional[str] = None
     instruction: Optional[str] = None
+    workflow: Optional[List[str]] = None
     capabilities: Optional[List[str]] = None
     tools: Optional[List[str]] = None
     knowledge_scopes: Optional[List[str]] = None
@@ -99,6 +100,7 @@ class AgentCreate(BaseModel):
     persona: str = ""
     mission: str = ""
     instruction: str = ""
+    workflow: List[str] = Field(default_factory=list)
     capabilities: List[str] = Field(default_factory=list)
     tools: List[str] = Field(default_factory=list)
     knowledge_scopes: List[str] = Field(default_factory=lambda: ["shared"])

@@ -137,6 +137,7 @@ class AgentDirectory:
         persona: str = "",
         mission: str = "",
         instruction: str = "",
+        workflow: Optional[List[str]] = None,
         capabilities: Optional[List[str]] = None,
         tools: Optional[List[str]] = None,
         knowledge_scopes: Optional[List[str]] = None,
@@ -163,6 +164,7 @@ class AgentDirectory:
             persona=persona or f"A {role.lower()} focused on measurable outcomes.",
             mission=mission or f"Own {role.lower()} outcomes for the company.",
             instruction=(instruction or "").strip() or COMMON_RULES,
+            workflow=[str(step).strip()[:300] for step in (workflow or []) if str(step).strip()][:40],
             capabilities=capabilities or [role.lower().replace(" ", "_")],
             tools=tools or ["search_knowledge", "write_artifact", "flag_risk"],
             knowledge_scopes=knowledge_scopes or ["shared"],
@@ -181,6 +183,7 @@ class AgentDirectory:
         allowed = {
             "name", "role", "department", "emoji", "color", "persona", "mission", "instruction",
             "capabilities", "tools", "knowledge_scopes", "reports_to", "status", "model", "creativity", "goals",
+            "workflow",
         }
         unknown = set(patch) - allowed
         if unknown:
@@ -192,6 +195,10 @@ class AgentDirectory:
             elif field == "goals":
                 from ..core.evaluation import normalize_goals
                 agent.goals = normalize_goals(value)
+            elif field == "workflow":
+                if not isinstance(value, list) or any(not isinstance(x, str) for x in value):
+                    raise DirectoryError("A workflow is an ordered list of text steps")
+                agent.workflow = [str(step).strip()[:300] for step in value if str(step).strip()][:40]
             elif field == "status":
                 if agent.is_ceo and value == AgentStatus.RETIRED.value:
                     raise DirectoryError("The CEO cannot be retired")
@@ -239,6 +246,7 @@ class AgentDirectory:
             "persona": agent.persona,
             "mission": agent.mission,
             "instruction": agent.instruction,
+            "workflow": agent.workflow,
             "capabilities": agent.capabilities,
             "tools": agent.tools,
             "knowledge_scopes": agent.knowledge_scopes,
