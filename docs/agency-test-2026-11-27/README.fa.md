@@ -763,3 +763,76 @@ pytest tests/  →  749 passed
 | رندر واقعی Blender | ❌ اجرا نشد — باینری نیست |
 | ComfyUI واقعی | ❌ نبود — `fake_comfyui.py` بود |
 | **مسیر، اعتبارسنجی، بروکراسی، بن‌بست‌ها** | ✅ **همه اثبات و اصلاح شد** |
+
+---
+
+# پیوست ۴: فلیک CI پیدا و رفع شد
+
+push run روی commit `52620c3` روی **3.12 شکست خورد** در حالی که 3.11 پاس بود و
+run قبلی (`a4a6e69`) روی هر سه سبز بود.
+
+## چطور پیدا شد
+
+لاگ دانلود نمی‌شد (`results-receiver` خطای EOF می‌داد)، ولی
+`check-runs/{id}/annotations` جواب داد:
+
+```
+Pytest failure
+tests.test_network_diagnostics::test_http_connect_proxy_timeout_and_rejection_are_reported_as_proxy
+tests/test_network_diagnostics.py line 172
+```
+
+خط ۱۷۲:
+```python
+assert (d["tcp"], d["proxy"], d["tls"], d["http"]) == ("ok", expected, "not_reached", "not_reached")
+```
+
+## بازتولید دقیق
+
+با یک stub که اتصال TCP را **۰.۴۵ ثانیه** کند می‌کند (بیشتر از deadline
+۰.۲۵ ثانیه‌ای تست):
+
+```
+observed: ('ok', 'timeout', 'not_reached', 'not_reached')  | code: timeout
+test would FAIL (expected ('ok', 'error', 'not_reached', 'not_reached'))
+```
+
+یعنی روی runner بارگذاری‌شده، پاسخ `407` پروکسی قبل از تمام‌شدن deadline
+نمی‌رسد و `proxy` مقدار `"timeout"` می‌گیرد، نه `"error"`.
+
+## آیا کد باگ داشت؟
+
+**نه.** در `network_diagnostics.py`:
+
+```python
+self.proxy = "ok" if self.proxy_http_status and 200 <= self.proxy_http_status < 300 else "error"
+```
+
+`proxy="error"` فقط وقتی ست می‌شود که پاسخ HTTP پروکسی **واقعاً خوانده شود**.
+اگر نخواند، `"timeout"` صادقانه‌تر است. کد درست بود؛ تست یک **نتیجهٔ زمان‌بندی**
+را pin کرده بود.
+
+## اصلاح
+
+تست حالا هر دو سرنوشت را می‌پذیرد ولی سخت‌گیری‌اش را از دست نمی‌دهد:
+
+| ادعا | هنوز بررسی می‌شود؟ |
+|---|---|
+| `peer == "proxy"` (هرگز destination) | ✅ |
+| `tls`/`http` = `not_reached` | ✅ |
+| `proxy` فقط `error` یا `timeout` (نه چیز دیگر) | ✅ |
+| اگر ۴۰۷ رسید → `proxy_error` + `proxy_http_status == 407` | ✅ |
+| اگر نرسید → `timeout` + `proxy_http_status is None` | ✅ |
+
+**اثبات در هر دو حالت:**
+
+```
+سریع (هاست بی‌بار):      10/10 pass
+کند (تأخیر ۰.۴۵s):       Stall ✓ / RejectConnect ✓
+pytest tests/            749 passed
+```
+
+## درس
+
+این تست از قبل هم شکننده بود؛ فقط روی runner خوش‌شانس پاس می‌شد. حالا هر دو
+مسیر پوشش داده می‌شود.
