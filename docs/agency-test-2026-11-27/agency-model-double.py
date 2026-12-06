@@ -123,11 +123,25 @@ def plan(prompt):
     roster = prompt.split("Available active specialists:", 1)[-1]
     ids = re.findall(r"^- ([a-z][a-z0-9_]{2,40}):", roster, re.MULTILINE)
     team = [a for a in ids if a != "ceo"]
+    allow_new = "[[ALLOW_NEW_ROLES]]" in prompt
+    new_roles = []
+    if allow_new and "art director" in prompt.lower():
+        # The founder's document asks for art direction and no such role exists.
+        new_roles = [
+            {"key": "new_art_director", "role": "Art Director",
+             "department": "Design",
+             "mission": "Direct the visual work: palette, banner system, stand."},
+            {"key": "new_art_critic", "role": "Visual Quality Reviewer",
+             "department": "Quality",
+             "mission": "Look at the rendered banner, video and stand and refuse anything that does not match the brief."},
+        ]
+        team = team + ["new_art_director", "new_art_critic"]
     return {
+        "new_roles": new_roles,
         "project_name": "Laylat al-Qadr campaign",
         "objective": "A complete advertising campaign for the Laylat al-Qadr title: research, "
                      "strategy, copy, social posts, banner, video and exhibition stand.",
-        "team": team, "new_roles": [],
+        "team": team,
         "tasks": [{"role": a, "title": f"{a} deliverable", "description": "Unit output",
                    "priority": 1} for a in team],
         "decisions": ["Which channel first, and what is the kill criterion?"],

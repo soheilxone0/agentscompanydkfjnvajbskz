@@ -283,3 +283,192 @@ end-to-end را با خروجی قابل‌بررسی طی کردند. تأیی�
 
 > برای اینکه CIِ PR سبز شود، تاریخچهٔ `main` باید با شاخه هم‌ریشه شود؛ کاری که
 > در محدودهٔ این تست نیست.
+
+---
+
+# پیوست: پاسخ به سؤالات دور دوم
+
+## ۱. آیا ایجنتی برای بازبینی کیفیت هنری هست؟
+
+**نه، ولی سیستم دقیقاً می‌داند چنین نقشی لازم است — و می‌شود ساختش.**
+
+شواهد کد:
+- `ai_company/core/collaboration.py:939` — پرامپت CEO در حالت دپارتمانی
+  می‌گوید: «…quality control and any content manager, **art director**,
+  writers, AI-content and **graphic specialists** actually needed…». یعنی
+  محصول از مدل می‌خواهد مدیر هنری را انتخاب کند.
+- `ai_company/org/departments.py:41` — `is_manager` صریحاً می‌گوید
+  «An art director is a specialist creative lead, not automatically the
+  manager». محصول مدیر هنری را می‌شناسد.
+- `ai_company/org/departments.py:39` — در `department_kind`، «art director»
+  و «graphic» به واحد `content` مسیریابی می‌شوند.
+
+### تست واقعی: مدیر هنری ساختم و کار کرد
+
+سند بنیان‌گذار آپلود کردم که صریحاً «مدیر هنری بساز» می‌خواست
+(`POST /api/ceo/document` با `workflow_mode=departmental`):
+
+| چه چیزی | نتیجه |
+|---|---|
+| اجازهٔ ساخت نقش | `autonomous_roles_authorized: true` (از `founder_document_submission`) |
+| ایجنت ساخته‌شده | `auto_4bae5f1c5e` — **Art Director**، دپارتمان Design، status=active |
+| واقعاً کار کرد؟ | **بله** — producer واحد Design شد و آرتیفکت `art_8dce9f754d` را نوشت |
+
+آرتیفکت او (بخش «Visual direction and exhibition stand») با پالت، سیستم بنر
+و کانسپت غرفه — همان محتوایی که قبلاً به Mina نسبت داده می‌شد.
+
+### ولی یک شکاف واقعی: مدیر هنری «بازبین» نمی‌شود
+
+در همان پروژهٔ `proj_67159a7b7f`، فیلد `quality_reviewers` هر ۹ واحد فقط
+`['qa_reviewer']` بود. مدیر هنری تولید کرد ولی **هیچ بازبینی هنری** انجام نشد.
+
+علت در `runtime/departmental.py:_stages` است: فقط عضوی که
+`member_kind(...) == "quality"` باشد بازبین همهٔ واحدها می‌شود. مدیر هنری در
+دپارتمان Design مقدار `other:design` می‌گیرد، پس از این مسیر حذف می‌شود.
+
+### راه‌حلی که کار می‌کند (اثبات‌شده)
+
+یک نقش **جدا** در دپارتمان **Quality** با عنوان «Visual Quality Reviewer»
+پیشنهاد دادم. نتیجه در پروژهٔ `proj_0e6d179d04`:
+
+| چه چیزی | نتیجه |
+|---|---|
+| ایجنت | `auto_9a103c831a` — Visual Quality Reviewer، دپارتمان Quality |
+| `quality_reviewers` | در **هر ۹ واحد** حاضر: `['qa_reviewer', 'auto_9a103c831a']` |
+| بازبینی‌های واقعی | **۹ بازبینی**، همه `approve` با نقل‌قول دقیق از آرتیفکت |
+
+پس **مسیر درست** این است: نقش بازبین بصری را در دپارتمان Quality تعریف کنید،
+نه Design.
+
+### محدودیت سختی که باید بدانید
+
+بازبین فقط **متن** می‌بیند، نه پیکسل. در `runtime/departmental.py:121`:
+`reviewed = artifact.content[:MAX_REVIEW_ARTIFACT_CHARS]` — فقط رشتهٔ متن.
+هیچ فایلی، هیچ تصویری، هیچ `job_id` مدیایی به بازبین داده نمی‌شود. در
+پروژهٔ `proj_0e6d179d04` هم `metadata` هیچ کلید `media_jobs` ندارد.
+
+**یعنی حتی بازبین بصری هم نمی‌تواند بگوید «این بنر زیباست».** او فقط می‌تواند
+بگوید «این متنِ بریف خوب است». برای کیفیت هنری واقعی سه چیز لازم است:
+۱) پیوند job مدیا به آرتیفکت، ۲) دادن تصویر به یک مدل بینایی (VLM)،
+۳) معیار پذیرش مکتوب (پالت، ترکیب‌بندی، خوانایی).
+
+## ۲. خروجی‌ها را کجا ببینم؟
+
+سه راه، از ساده به کامل:
+
+**الف) در همین ریپو (برای دیدن فوری):**
+- `docs/agency-test-2026-11-27/assets/banner-1080x1080.png` — بنر
+- `docs/agency-test-2026-11-27/assets/teaser.webp` — ویدیو
+- `docs/agency-test-2026-11-27/assets/exhibition-stand.blend` — فایل صحنه
+- `docs/agency-test-2026-11-27/assets/exhibition-stand-render.png` — رندر
+
+**ب) با اجرای کنسول (پیشنهاد می‌شود — کنسول هنوز زنده است):**
+```
+PYTHONPATH=/tmp/agencyenv .venv/bin/python -m uvicorn ai_company.api.app:app --host 0.0.0.0 --port 8102
+```
+بعد در مرورگر با هدر `X-Founder-Token: agency-token-1111222233`:
+- `/api/dashboard` — همه پروژه‌ها
+- `/api/projects/<id>` — جزئیات، ۹ واحد، بازبینی‌ها
+- `/api/media/jobs/<id>/file/<name>` — دانلود فایل
+- `/api/native-apps/jobs/<id>` — جزئیات صحنه
+
+**ج) UI مرورگر:** خودِ اپ یک رابط دارد (`ui/app.js`) که با همان توکن
+`X-Founder-Token` کار می‌کند. برای دیدن ساده‌تر، `?token=` را در localStorage
+بگذارید یا از هدر استفاده کنید.
+
+## ۳. Blender فقط مثال بود
+
+**درست است و مهم.** دو مسیر مستقل وجود دارد:
+
+| مسیر | چیست | وضعیت |
+|---|---|---|
+| **media studio** | تصویر/ویدیو از طریق ComfyUI، `kind` = `image`/`video` | عمومی؛ هر تصویر و ویدیویی |
+| **native apps** | صحنهٔ سه‌بعدی از طریق Blender/Unity | فقط Blender `scene_adapter=True` |
+
+بررسی `GET /api/native-apps`:
+- `blender` → `scene_adapter: true` — «Founder-approved, limited primitive
+  scenes and renders» (فقط اشکال اولیه: cube/sphere/cylinder/cone/torus)
+- `unity` → `scene_adapter: false` — «Registration only; project editing and
+  builds are not implemented»
+
+و `MEDIA_KINDS = {"image", "video"}`. پس **مسیر واقعی و عمومی برای کار هنری،
+همان media studio است** و Blender یک آداپتر تخصصی برای صحنه‌های سه‌بعدی است.
+اگر کارخانهٔ شما نقاشی، پوستر، عکس یا ویدیو می‌خواهد، مسیر `media` است.
+اگر ماکت سه‌بعدی غرفه می‌خواهد، مسیر `native apps` است. Blender اجباری نیست.
+
+## ۴. چرا «مدیر کله» ایجنت جدید اضافه نکرد؟
+
+**چون اجازه نداشت — و این طراحی درست است.**
+
+کد در `core/collaboration.py:865`:
+```python
+autonomous = intake.get("autonomous_roles_authorized") is True
+allow_new  = autonomous and not already_staffed and not project.team
+```
+
+و این مقدار **فقط** در یک جا ست می‌شود: `api/app.py:727`، داخل
+`POST /api/ceo/document` — یعنی **وقتی بنیان‌گذار یک فایل سند آپلود کند**.
+
+در تست اول ما (`proj_652d68ecd6`) پروژه با یک **درخواست متنی** ساخته شد، نه
+سند. بررسی واقعی:
+```
+ceo_intake present: False
+autonomous_roles_authorized: None   →   allow_new = False
+ceo_proposed_team: 12 (فقط از roster موجود)
+```
+پس CEO فقط از ۱۳ ایجنت موجود انتخاب کرد. **هیچ نقشی از دست نرفت؛ او اجازه
+نداشت.**
+
+وقتی سند آپلود کردم (`proj_67159a7b7f`) همان CEO **فوراً** سه نقش ساخت:
+`auto_f9dedb6107` (Research Manager)، `auto_6c4110e912` (Content Manager)،
+`auto_4bae5f1c5e` (Art Director).
+
+**یک نکتهٔ صادقانه:** `POST /api/ceo/document` پیش‌فرض `workflow_mode="flat"`
+دارد، نه `departmental`. اگر `workflow_mode=departmental` را صریح نفرستید،
+سند در **حالت تیمی** اجرا می‌شود و آنجا با
+`round budget exhausted (6 rounds)` متوقف می‌شود. من در تست اول همین اشتباه را
+کردم و پروژه failed شد. با `-F "workflow_mode=departmental"` درست کار کرد.
+**این یک تلهٔ واقعی UI/API است** که بنیان‌گذار را گمراه می‌کند.
+
+## ۵. آیا تسک‌ها درست پخش شد و بروکراسی رعایت شد؟
+
+**تا حد زیادی بله، با سه نقص مشخص.**
+
+### چیزی که درست کار کرد
+
+| معیار | نتیجه |
+|---|---|
+| تفکیک نقش‌ها | ✅ هیچ ایجنتی هم‌زمان نویسنده و تأییدکنندهٔ خودش نبود |
+| سلسله‌مراتب | ✅ `manager_reports_to` درست ست شد (founder/ceo/strategy lead) |
+| تأیید مستقل | ✅ `excluded = quality_reviewers ∪ {author, manager}` |
+| سه لایهٔ بازبینی | ✅ کیفیت + مدیر واحد + هیئت مدیران، هر ۹ واحد |
+| رد پای مالکیت | ✅ هر آرتیفکت `WHO=name\|role\|dept UNIT=unit` دارد |
+| بازبینی واقعی | ۲۹ بازبینی در تست اول، ۳۰ و **۳۹** در تست‌های سند |
+
+### نقص ۱: اعضای واحد بیکار می‌مانند
+
+در `proj_652d68ecd6`، از ۹ واحد:
+- `software_architect` و `marketing_specialist` **عضو** واحد بودند ولی
+  **صفر** کار کردند: نه نوشتند، نه بازبینی کردند.
+- علت: `runtime/departmental.py` فقط `manager` و `producer` را نوبت می‌دهد.
+  بقیهٔ `members` فقط در اتاق عضو می‌شوند (`line 333`) و هیچ نوبتی نمی‌گیرند.
+
+### نقص ۲: در واحد تک‌نفره، تولید به CEO می‌افتد
+
+واحدهایی که متخصصشان `is_manager` است (Product با Sara، Delivery با Farid):
+متخصص **manager** شد و چون عضو دیگری نبود، `producer = ceo`. یعنی Sara و
+Farid مدیر بودند ولی **کار تولیدی را CEO انجام داد**.
+
+### نقص ۳: گیت تأیید آستانهٔ پایینی دارد
+
+هر ۲۹ بازبینی یک نقل‌قول ~۸۰ کاراکتری داشتند که فقط header آرتیفکت بود
+(`WHO=... UNIT=...`). `runtime/departmental.py:142` فقط `len(quote) >= 12` و
+`quote in reviewed` را چک می‌کند. پس گیت ثابت می‌کند «بازبین چیزی خوانده»،
+نه «محتوا را سنجیده».
+
+### پاسخ کوتاه
+
+تسک‌ها **درست پخش شد** (هر واحد producer و manager جدا داشت، دسترسی‌ها
+رعایت شد، هیچ‌کس خودش را تأیید نکرد). بروکراسی **رعایت شد** (سه لایه بازبینی
++ هیئت مدیران برای هر واحد). ولی **بهره‌وری کامل نبود**: دو متخصص بیکار
+ماندند، دو واحد تولید را به CEO سپردند، و آستانهٔ گیت پایین است.
