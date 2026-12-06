@@ -278,7 +278,7 @@ def create_app() -> FastAPI:
 
     @app.get("/api/config", tags=["system"])
     async def config() -> Dict[str, Any]:
-        from ..core.llm import resolve_model_config
+        from ..core.llm import model_backend_report, resolve_model_config
         company = service.db.get_company() or {}
         effective = resolve_model_config(settings, None, company)
         return {
@@ -289,6 +289,7 @@ def create_app() -> FastAPI:
             "shared_model_for_all": company.get("shared_model_for_all") is True,
             "direct_budget_tokens": service.resources.direct_budgets(),
             "simulated": effective.provider in {"mock", "offline", "deterministic"},
+            "backend": model_backend_report(effective),
             "embedding": settings.embedding_provider,
             "evolution": settings.evolution_enabled,
             "budgets": {

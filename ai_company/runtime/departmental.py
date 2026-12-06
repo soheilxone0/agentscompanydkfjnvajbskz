@@ -17,6 +17,62 @@ from ..core.llm import parse_json
 from ..models import AgentStatus, Artifact, Evaluation, Project, ProjectStatus, Room, Task, TaskStatus, now_ts
 from ..org.departments import is_manager, member_kind
 
+# Producers may open an artifact with a bookkeeping line such as
+# "WHO=name|role|department UNIT=unit". A reviewer that quotes only that line
+# has read a label, not the work. The check is deliberately narrow: it only
+# fires when such a line is actually present, so ordinary Markdown output is
+# unaffected.
+_LABEL_PREFIXES = ("who=", "owner=", "author=", "unit=")
+_MIN_QUOTE = 12
+_MIN_QUOTE_RATIO = 0.02
+_MAX_REQUIRED_QUOTE = 200
+# A document opening is a bookkeeping line plus headings. Approving a whole
+# deliverable by quoting that preamble is the shallow behaviour this guard
+# targets; the quote has to reach the first line of actual prose.
+_PREAMBLE_SCAN = 40
+
+
+def _preamble_end(reviewed: str) -> int:
+    """Offset where prose starts, past label lines, headings and blank lines."""
+    offset = 0
+    scanned = 0
+    for line in reviewed.splitlines(keepends=True):
+        stripped = line.strip()
+        scanned += 1
+        if scanned > _PREAMBLE_SCAN:
+            break
+        is_label = stripped.casefold().startswith(_LABEL_PREFIXES)
+        is_heading = stripped.startswith("#") or (stripped and set(stripped) <= {"-", "=", "*"})
+        if stripped and not is_label and not is_heading and len(stripped) >= 20:
+            return offset
+        offset += len(line)
+    return offset
+
+
+def _evidence_depth_error(quote: str, reviewed: str) -> str:
+    """Return why a quote is too shallow to prove the body was read, or ''.
+
+    The gate already checks that the quote occurs verbatim. This adds two
+    proportionate conditions so a reviewer cannot approve a long deliverable
+    with a few words lifted from a label:
+
+    * the quote must scale a little with the artifact (2% of it, capped), and
+    * the quote must not consist only of leading bookkeeping label lines.
+    """
+    if len(quote) < _MIN_QUOTE:
+        return ""
+    required = min(_MAX_REQUIRED_QUOTE, max(_MIN_QUOTE, int(len(reviewed) * _MIN_QUOTE_RATIO)))
+    if len(quote) < required:
+        return (f"Approval evidence is {len(quote)} characters for a {len(reviewed)}-character "
+                f"output; at least {required} are needed to show the body was read")
+    position = reviewed.find(quote)
+    if position >= 0:
+        prose_start = _preamble_end(reviewed)
+        if prose_start and position + len(quote) <= prose_start:
+            return ("Approval evidence stops inside the opening preamble (a label "
+                    "and headings) and never reaches the body of the output")
+    return ""
+
 
 class DepartmentalRun:
     def __init__(self, service, project: Project, budget: BudgetState):
@@ -143,6 +199,14 @@ class DepartmentalRun:
             reasons.append("Reviewer did not return a valid verdict")
         if model_verdict == "approve" and (len(quote) < 12 or quote not in reviewed):
             reasons.append("Approval did not include an exact quote from the reviewed output")
+        depth_error = ""
+        if model_verdict == "approve" and quote and quote in reviewed:
+            # A short quote lifted from the header proves the reviewer saw a
+            # title, not the work. Scale the required quote with the artifact
+            # and refuse quotes that only repeat the opening boilerplate.
+            depth_error = _evidence_depth_error(quote, reviewed)
+            if depth_error:
+                reasons.append(depth_error)
         if model_verdict == "approve" and not findings:
             reasons.append("Approval did not include a review finding")
         if coverage_error:

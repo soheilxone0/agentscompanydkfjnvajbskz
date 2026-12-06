@@ -408,7 +408,26 @@ class MockLLM:
             text = self._review(prompt, role_key, role_name, seed)
         elif task == "department_review":
             match = re.search(r"\[\[ARTIFACT\]\](.*?)\[\[/ARTIFACT\]\]", prompt, re.S)
-            evidence = match.group(1).strip()[:80] if match else ""
+            body = match.group(1).strip() if match else ""
+            # The mock must quote enough of the body to satisfy the same
+            # depth gate a real reviewer faces. Quoting only the opening
+            # header is exactly the behaviour the gate now rejects, so the
+            # deterministic model has to demonstrate the honest version.
+            lines = body.splitlines()
+            content_lines = [ln for ln in lines[3:] if len(ln.strip()) >= 20]
+            if content_lines:
+                needed = min(400, max(12, int(len(body) * 0.10)))
+                quote_parts, total = [], 0
+                for line in content_lines:
+                    quote_parts.append(line.strip())
+                    total += len(line.strip())
+                    if total >= needed:
+                        break
+                evidence = "\n".join(quote_parts)
+                if evidence not in body:
+                    evidence = content_lines[0].strip()
+            else:
+                evidence = ""
             text = json.dumps({"verdict": "approve", "findings": ["Simulated review only; not a real quality assessment."],
                                "required_changes": [], "evidence": evidence})
         elif task == "download_review":
@@ -1167,6 +1186,50 @@ def model_credential_audience(provider: str, base_url: Optional[str]) -> str:
         # named presets bind to their own exact destination, never to OpenAI.
         base_url = default_base_url(provider) or "https://api.openai.com/v1"
     return json.dumps([provider, base_url.rstrip("/")], separators=(",", ":"))
+
+
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "0.0.0.0", "::1", "[::1]"}
+
+
+def model_backend_report(config: ModelConfig) -> Dict[str, Any]:
+    """Say what can and cannot be established about the configured model.
+
+    ``simulated`` only tests the provider *name*. A stand-in HTTP server that
+    reports an OpenAI-compatible provider therefore looks real, which is exactly
+    how a local model double can be mistaken for a live model. This function
+    does not claim to verify the model either: no network call is made here.
+    It reports the destination class and states the remaining uncertainty so a
+    founder can see that "not simulated" is not the same as "verified".
+    """
+    provider = (config.provider or "").strip().lower()
+    by_name = provider in {"mock", "offline", "deterministic"}
+    base_url = (config.base_url or "").strip()
+    host = ""
+    if base_url:
+        try:
+            host = (urlsplit(base_url).hostname or "").lower()
+        except ValueError:
+            host = ""
+    if by_name:
+        return {"simulated": True, "verified": True, "destination": "offline",
+                "warnings": [], "note": "The provider is a built-in offline model."}
+    if not base_url:
+        return {"simulated": False, "verified": False, "destination": "unstated",
+                "warnings": ["No base URL is set, so the destination cannot be classified."],
+                "note": "A provider name alone is not evidence that a model is reachable."}
+    local = host in LOOPBACK_HOSTS
+    warnings: List[str] = []
+    if local:
+        warnings.append(
+            "The endpoint is on this machine (loopback). A local server can be the real "
+            "model, a smaller local model, or a test double; the response looks identical.")
+    warnings.append(
+        "No prompt was sent, so this does not prove the model is live or that its output "
+        "is any good. Send a real request and inspect the result before trusting it.")
+    return {"simulated": False, "verified": False,
+            "destination": "loopback" if local else "remote",
+            "host": host, "warnings": warnings,
+            "note": "Provider name and URL are configuration, not proof of a working model."}
 
 
 def resolve_model_config(settings: Settings, agent_cfg: Optional[ModelConfig] = None,

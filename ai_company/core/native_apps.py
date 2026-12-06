@@ -158,9 +158,21 @@ class NativeManager:
         return config
 
     def authorize_agent(self, app_id: str, agent_id: str, project_id: str) -> Dict[str, Any]:
-        app = self.app(app_id)
-        if not app or not app.get("enabled") or agent_id not in app.get("allowed_agents", []):
-            raise NativeError("The agent has not been granted access to this native application")
+        # Keep the four causes distinct. Collapsing them into "no access" tells
+        # a founder whose real problem is that Blender was never registered to
+        # go looking for an agent-allowlist mistake instead.
+        app = self.app(app_id) if app_id in {"blender", "unity"} else None
+        if not app:
+            raise NativeError(
+                f"{app_id.title()} has not been registered on this server yet. "
+                f"Register the executable first, then grant the agent access.")
+        if not app.get("enabled"):
+            raise NativeError(
+                f"{app_id.title()} is registered but disabled. Enable it before an agent can use it.")
+        if agent_id not in app.get("allowed_agents", []):
+            raise NativeError(
+                f"The agent has not been granted access to {app_id.title()}. "
+                f"Add it to the application's allowed agents.")
         agent = self.service.directory.try_get(agent_id)
         if not agent or agent.status != AgentStatus.ACTIVE:
             raise NativeError("The selected agent is not active")

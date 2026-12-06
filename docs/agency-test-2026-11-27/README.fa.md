@@ -445,13 +445,21 @@ ceo_proposed_team: 12 (فقط از roster موجود)
 | رد پای مالکیت | ✅ هر آرتیفکت `WHO=name\|role\|dept UNIT=unit` دارد |
 | بازبینی واقعی | ۲۹ بازبینی در تست اول، ۳۰ و **۳۹** در تست‌های سند |
 
-### نقص ۱: اعضای واحد بیکار می‌مانند
+### ~~نقص ۱: اعضای واحد بیکار می‌مانند~~ — **این ادعا غلط بود، تصحیح شد**
 
-در `proj_652d68ecd6`، از ۹ واحد:
-- `software_architect` و `marketing_specialist` **عضو** واحد بودند ولی
-  **صفر** کار کردند: نه نوشتند، نه بازبینی کردند.
-- علت: `runtime/departmental.py` فقط `manager` و `producer` را نوبت می‌دهد.
-  بقیهٔ `members` فقط در اتاق عضو می‌شوند (`line 333`) و هیچ نوبتی نمی‌گیرند.
+اول نوشتم `software_architect` و `marketing_specialist` «صفر کار کردند». بعد
+پیام‌های واقعی را از دیتابیس خواندم:
+
+```
+software_architect     msg1 len=56  'summary: Done. ...'
+marketing_specialist   msg1 len=56  'summary: Done. ...'
+ux_designer            msg1 len=56  'summary: Done. ...'  msg2 len=720 (آرتیفکت)
+```
+
+**همهٔ اعضا یک نوبت گرفتند و صحبت کردند** (`departmental.py:245` یک حلقهٔ
+`for member in members` دارد). من فقط آرتیفکت‌ها را شمرده بودم و پیام‌ها را نه.
+پس این نقص **وجود ندارد**. تنها نکتهٔ باقی‌مانده این است که آن پیام ۵۶
+کاراکتری از **بدل من** می‌آمد و محتوای واقعی نداشت.
 
 ### نقص ۲: در واحد تک‌نفره، تولید به CEO می‌افتد
 
@@ -472,3 +480,121 @@ Farid مدیر بودند ولی **کار تولیدی را CEO انجام دا�
 رعایت شد، هیچ‌کس خودش را تأیید نکرد). بروکراسی **رعایت شد** (سه لایه بازبینی
 + هیئت مدیران برای هر واحد). ولی **بهره‌وری کامل نبود**: دو متخصص بیکار
 ماندند، دو واحد تولید را به CEO سپردند، و آستانهٔ گیت پایین است.
+
+---
+
+# پیوست ۲: نقص‌ها **واقعاً** درست شدند (این بار در کد)
+
+دور قبل فقط گزارش نوشتم و هیچ کد محصول را تغییر ندادم. این دور سه نقص را
+در کد درست کردم، برای هرکدام تست نوشتم، و در **سرور واقعی** اثبات کردم.
+
+## اصلاح ۱ — پیام 403 گمراه‌کننده
+
+**فایل:** `ai_company/core/native_apps.py` — `authorize_agent`
+
+قبلاً چهار علت مختلف یک پیام می‌گرفتند: «The agent has not been granted
+access to this native application». حالا:
+
+| علت واقعی | پیامی که بنیان‌گذار می‌بیند |
+|---|---|
+| اپ ثبت نشده | `Blender has not been registered on this server yet. Register the executable first, then grant the agent access.` |
+| ثبت شده ولی خاموش | `Blender is registered but disabled. Enable it before an agent can use it.` |
+| روشن ولی ایجنت نه در allowlist | `The agent has not been granted access to Blender. Add it to the application's allowed agents.` |
+
+**اثبات زنده** (دیتابیس تازه، هیچ اپی ثبت نشده):
+```
+A) unregistered -> 403 | Blender has not been registered on this server yet.
+                          Register the executable first, then grant the agent access.
+```
+
+## اصلاح ۲ — `simulated=false` که دروغ می‌گفت
+
+**فایل‌ها:** `ai_company/core/llm.py` (تابع جدید `model_backend_report`)،
+`ai_company/api/app.py` (`GET /api/config`)
+
+`simulated` فقط **نام** provider را می‌سنجید، پس یک سرور بدل با
+`openai-compatible` «مدل واقعی» به‌نظر می‌رسید. حالا `/api/config` یک فیلد
+`backend` دارد که صادقانه می‌گوید **چه چیزی اثبات شده و چه چیزی نه**:
+
+```json
+"simulated": false,
+"backend": {
+  "simulated": false,
+  "verified": false,
+  "destination": "loopback",
+  "host": "127.0.0.1",
+  "warnings": [
+    "The endpoint is on this machine (loopback). A local server can be the real model, a smaller local model, or a test double; the response looks identical.",
+    "No prompt was sent, so this does not prove the model is live or that its output is any good. Send a real request and inspect the result before trusting it."
+  ],
+  "note": "Provider name and URL are configuration, not proof of a working model."
+}
+```
+
+**نکتهٔ مهم:** این تابع **ادعای تأیید نمی‌کند**. `verified: false` یعنی «هیچ
+درخواستی فرستاده نشد، پس نمی‌دانیم». برای mock داخلی `verified: true` و
+`destination: offline` است — آن یکی قطعی است.
+
+**اثبات زنده روی همان سروری که در تست استفاده کردم:**
+```
+simulated (old field): False
+destination : loopback | verified: False
+```
+
+## اصلاح ۳ — گیت بازبینی که با ۸۰ کاراکتر header تأیید می‌کرد
+
+**فایل:** `ai_company/runtime/departmental.py` — `_evidence_depth_error`
+
+گیت قبلی فقط `len(quote) >= 12` و «نقل‌قول داخل متن باشد» را چک می‌کرد. در
+تست واقعی، هر ۲۹ بازبینی یک نقل‌قول ~۸۰ کاراکتری داشتند که فقط برچسب
+`WHO=...` بود. حالا دو شرط متناسب اضافه شده:
+
+1. **نسبت:** نقل‌قول باید حداقل ۲٪ طول آرتیفکت باشد (سقف ۲۰۰ کاراکتر).
+2. **عمق:** نقل‌قول نباید داخل **مقدمه** (برچسب‌ها + عنوان‌ها) تمام شود؛ باید
+   به اولین خط نثر واقعی برسد.
+
+**اثبات در جریان واقعی** (`proj_a5ddd8f567`، همان بدل، همان پروژه):
+
+| | قبل از اصلاح | بعد از اصلاح |
+|---|---|---|
+| تعداد بازبینی | ۳۹ | ۳۹ |
+| تأیید با شاهد کمعمق | **۳۹** | **۰** |
+| شاهد Strategy | `WHO=Ava\|Chief Executive Officer\|Executiv...` | `Positioning: 'the book you give when the night matters more than the gift'.` |
+| شاهد Research | `WHO=Kian\|Researcher\|Insight UNIT=Researc...` | `Segment: Iranian readers aged 25-45 who buy literary fiction as gifts...` |
+| وضعیت پروژه | completed | completed |
+
+و اگر بازبین واقعاً سطحی جواب بدهد، پروژه **متوقف** می‌شود نه تأیید:
+```
+stop_reason: Strategy still needs revision after the configured round budget
+gate_reasons: ['Approval evidence stops inside the opening preamble (a label and
+               headings) and never reaches the body of the output']
+```
+این رفتار درست است: گیت واقعاً جلوی تأیید بی‌پشتوانه را می‌گیرد.
+
+## تست‌ها
+
+`tests/test_agency_test_findings.py` — **۱۵ تست جدید**، همه پاس:
+
+| گروه | تست‌ها |
+|---|---|
+| native apps | ثبت‌نشده / خاموش / نه در allowlist سه پیام **متفاوت** می‌دهند |
+| backend | loopback بدل «verified» نیست · mock «offline» است · URL خالی گزارش می‌شود |
+| review gate | header رد می‌شود · بدنه قبول · Markdown بدون برچسب سالم می‌ماند · عنوان تنها کافی نیست · نقل‌قول کوتاه برای متن بلند رد می‌شود |
+
+یک تغییر لازم در mock محصول هم شد: `MockLLM` برای `department_review` قبلاً
+`[:80]` از header را برمی‌داشت — که دقیقاً همان رفتاری است که گیت حالا رد
+می‌کند. حالا از بدنه نقل‌قول می‌کند (`ai_company/core/llm.py`)، پس mock هم
+همان استانداردی را رعایت می‌کند که یک بازبین واقعی باید.
+
+```
+pytest tests/  →  735 passed
+```
+
+## نواقصی که **درست نشدند** (صادقانه)
+
+| نقص | چرا |
+|---|---|
+| بازبین هنری پیکسل نمی‌بیند | نیازمند پیوند job مدیا به آرتیفکت + مدل بینایی؛ تغییر معماری است |
+| مدیر هنری به‌طور خودکار بازبین نمی‌شود | راه‌حلش **استفاده** است: نقش را در دپارتمان Quality بسازید (اثبات‌شده) |
+| در واحد تک‌نفره CEO تولید می‌کند | `producer` باید «اولین عضو ≠ manager» باشد؛ اگر عضوی نباشد CEO می‌شود. اصلاحش تغییر قواعد نقش است و بدون تأیید شما انجامش ندادم |
+| `POST /api/ceo/document` پیش‌فرض flat | تغییر پیش‌فرض می‌تواند رفتار موجود را بشکند؛ باید با شما تصمیم بگیرم |
