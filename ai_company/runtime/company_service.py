@@ -168,6 +168,44 @@ class CompanyService:
             task.cancel()
         return project
 
+    # A project that stopped for founder attention must be closable by that
+    # founder. Without this, REVIEW and AWAITING_APPROVAL were dead ends: the
+    # run had finished, /resume only accepts a paused live run, and no endpoint
+    # could record the founder's decision, so the work sat there forever.
+    _FOUNDER_CLOSEABLE = {ProjectStatus.REVIEW, ProjectStatus.AWAITING_APPROVAL}
+
+    def record_founder_decision(self, project_id: str, *, approve: bool, note: str = "") -> Project:
+        """Close a project that stopped waiting for the founder.
+
+        Approving records COMPLETED; rejecting records FAILED. Both keep the
+        report, the artifacts and the stop reason intact, and the decision is
+        written into the project so the record shows who closed it and why.
+        """
+        try:
+            project = self.get_project(project_id)
+        except KeyError:
+            raise
+        if project.status not in self._FOUNDER_CLOSEABLE:
+            raise ValueError(
+                f"Project is {project.status.value}; only a project waiting for the founder "
+                f"({', '.join(sorted(s.value for s in self._FOUNDER_CLOSEABLE))}) can be closed this way")
+        if self.is_running(project_id):
+            raise ValueError("The project is still running; pause or cancel it first")
+        clean_note = (note or "").strip()[:500]
+        project.status = ProjectStatus.COMPLETED if approve else ProjectStatus.FAILED
+        project.metadata["founder_decision"] = {
+            "approve": bool(approve), "note": clean_note, "at": now_ts(),
+            "was": project.stop_reason or "",
+        }
+        project.updated_at = now_ts()
+        project.stop_reason = (
+            f"Founder accepted the delivered work. {clean_note}".strip() if approve
+            else f"Founder rejected the delivered work. {clean_note}".strip()
+        )[:300]
+        if not self.db.save_project(project):
+            raise ValueError("The project changed while the decision was being recorded")
+        return project
+
     # ==================================================================== runs
     def budget_for(self, project: Project) -> BudgetState:
         budget = project.budget or {}

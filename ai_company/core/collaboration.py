@@ -1796,14 +1796,28 @@ keep each task description under 20 words. Return valid JSON without comments.""
         project.summary = summary
         project.stop_reason = stop_reason
         approved = any(t.status == TaskStatus.APPROVED for t in tasks)
-        if not approved or summary_output_truncated is True:
-            # Founder sign-off cannot disguise a failed QA review or a known
-            # incomplete CEO summary.
+        # Work that exists and the founder was handed a report is "needs review",
+        # not "failed". Failing the whole project because no task reached an
+        # approved status hides a finished deliverable behind an error state and
+        # discards the run as useless. A truncated summary is the one case that
+        # really is incomplete, so that still fails.
+        delivered = bool((artifact_row or {}).get("content", "").strip())
+        # A quality gate that actively rejected the work is a failure, and a
+        # founder sign-off cannot launder it. Only work that was not rejected
+        # may wait for the founder.
+        report_evaluations = self.db.list_evaluations(project_id=project.project_id)
+        rejected = bool(report_evaluations) and all(
+            e.get("verdict") == "request_changes" for e in report_evaluations)
+        if summary_output_truncated is True or rejected:
             project.status = ProjectStatus.FAILED
         elif any(d.status == DecisionStatus.AWAITING_FOUNDER for d in decisions):
             project.status = ProjectStatus.AWAITING_APPROVAL
-        else:
+        elif approved:
             project.status = ProjectStatus.COMPLETED
+        elif delivered:
+            project.status = ProjectStatus.REVIEW
+        else:
+            project.status = ProjectStatus.FAILED
         project.final_report = self._build_report(project, plan, tasks, decisions, artifact_row or {}, budget, stop_reason)
         project.usage = budget.snapshot()
         project.updated_at = now_ts()

@@ -511,9 +511,24 @@ class MediaStudio:
             stored = f"{job['job_id']}{final_suffix}"
             final = directory / stored
             temporary.replace(final)
+            # A signature check proves the container is a PNG; it says nothing
+            # about whether the PNG contains a picture. Measure the pixels and
+            # record the result on the job so a reviewer can see it instead of
+            # trusting a filename.
+            inspection = None
+            if spec.kind == "image" and final_suffix in {".png", ".jpg", ".webp"}:
+                from .visual_quality import inspect_image
+                try:
+                    inspection = inspect_image(final.read_bytes(),
+                                               expected_size=(spec.width, spec.height))
+                except Exception as exc:  # noqa: BLE001 - inspection must not fail a job
+                    inspection = {"measured": False,
+                                  "reason": f"inspection failed ({type(exc).__name__})",
+                                  "usable": None, "looks_correct": None}
             self.update_job(job, "completed", files=[stored], error="",
                             elapsed_seconds=round(time.monotonic() - started, 1),
-                            size_bytes=final.stat().st_size, comfy_prompt_id=prompt_id)
+                            size_bytes=final.stat().st_size, comfy_prompt_id=prompt_id,
+                            **({"visual_check": inspection} if inspection else {}))
         except MediaCancelled:
             self.update_job(job, "cancelled", error="Stopped by the founder.",
                             stage="cancelled",

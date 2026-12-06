@@ -127,6 +127,13 @@ class ApprovalDecision(BaseModel):
     note: str = ""
 
 
+class FounderDecision(BaseModel):
+    """The founder's verdict on a project that stopped for their attention."""
+
+    approve: bool
+    note: str = Field(default="", max_length=500)
+
+
 class KnowledgeText(BaseModel):
     title: str
     text: str
@@ -882,6 +889,28 @@ def create_app() -> FastAPI:
             await get_bus().publish("project.cancelled", project_id=project_id, message="Project cancelled by founder")
         except Exception as exc:
             logger.warning("Could not publish project cancellation (%s)", type(exc).__name__)
+        return {"project": project.model_dump()}
+
+    @app.post("/api/projects/{project_id}/founder-decision", tags=["projects"])
+    async def founder_decision(project_id: str, payload: FounderDecision,
+                               x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+        """Close a project that stopped and is waiting for the founder.
+
+        A run that ends in REVIEW or AWAITING_APPROVAL used to be a dead end:
+        nothing could close it. The founder's decision is now recorded on the
+        project so the work is either accepted or rejected explicitly.
+        """
+        service.auth.require_founder_or_session(x_founder_token)
+        try:
+            project = service.record_founder_decision(project_id, approve=payload.approve,
+                                                      note=payload.note)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        await get_bus().publish("project.founder_decision", project_id=project_id,
+                                message=f"Founder {'accepted' if payload.approve else 'rejected'} "
+                                        f"the delivered work")
         return {"project": project.model_dump()}
 
     @app.get("/api/projects/{project_id}/rooms", tags=["projects", "workspace"])

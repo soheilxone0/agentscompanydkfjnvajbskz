@@ -139,7 +139,17 @@ class DepartmentalRun:
             # neither role is invented or described as independently human.
             producer = next((a for a in members if a != manager), None)
             if not producer and manager != ceo_id:
-                producer = ceo_id
+                # A one-specialist unit: the CEO must not draft the work, because
+                # that leaves the specialist with nothing to contribute and puts
+                # the CEO's own words under the specialist's signature. Move the
+                # chair to the CEO and let the specialist be the producer. The
+                # CEO still cannot approve its own writing; the specialist
+                # reviews it as manager, and QA reviews it independently.
+                producer = manager
+                manager = ceo_id
+                assignment = "ceo_chair_specialist_producer"
+                if producer not in members:
+                    members.append(producer)
             if not producer:
                 # CEO can chair but cannot approve their own output.
                 raise GuardrailError(f"Department {kind} needs a specialist distinct from its manager")

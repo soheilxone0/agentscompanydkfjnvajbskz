@@ -610,3 +610,156 @@ pytest tests/  →  735 passed
 | Windows x64 preview | — | ✅ success | — |
 
 **برای اولین بار CIِ pull_request هم سبز شد** (دور قبل روی 3.12 شکست می‌خورد).
+
+---
+
+# پیوست ۳: سه مورد باقی‌مانده هم درست شد
+
+دور قبل دو نواقص را «درست نکردم» گذاشتم. حالا هر دو، به‌علاوهٔ یک باگ جدی‌تر
+که در همین مسیر پیدا شد، برطرف شدند.
+
+## اصلاح ۴ — بن‌بستِ پروژه‌ای که منتظر بنیان‌گذار است
+
+**این باگ بدتر از آن بود که فکر می‌کردم.** یک پروژه که با
+`round budget exhausted` تمام شود، در وضعیت `review` می‌ایستاد و **هیچ
+endpoint‌ای نمی‌توانست ببنددش**:
+
+```
+POST /api/projects/{id}/resume  →  409 "The paused run is no longer active"
+```
+
+`/resume` فقط برای پروژهٔ **paused** کار می‌کند، نه `review`. تست زنده ثابت کرد:
+بن‌بست واقعی. همان برای `awaiting_approval` هم بود.
+
+**فایل:** `runtime/company_service.py` (متد جدید `record_founder_decision`) +
+`api/app.py` (`POST /api/projects/{id}/founder-decision`)
+
+| ورودی | نتیجه |
+|---|---|
+| `{"approve": true, "note": "..."}` | وضعیت → `completed`، تصمیم در metadata ثبت |
+| `{"approve": false}` | وضعیت → `failed`، دلیل حفظ می‌شود |
+| پروژهٔ `completed` دوباره | `409 only a project waiting for the founder (…) can be closed this way` |
+| بدون توکن | `403 Founder authentication required` |
+| note بلندتر از ۵۰۰ | `422` |
+
+**اثبات زنده روی همان پروژهٔ گیرکرده:**
+```
+قبل:  status: review
+بعد:  status: completed
+stop_reason: Founder accepted the delivered work. Reviewed the report; accepting…
+metadata.founder_decision: {"approve": true, "note": "…", "was": "round budget exhausted (6 rounds)"}
+```
+
+## اصلاح ۵ — کاری که انجام شده «failed» گزارش می‌شد
+
+**فایل:** `core/collaboration.py` — `_finish`
+
+اگر هیچ تسکی به `approved` نمی‌رسید، پروژه `FAILED` می‌شد — حتی وقتی گزارش
+۲۹۵۰ کاراکتری و فایل تحویل موجود بود. حالا:
+
+| شرط | وضعیت |
+|---|---|
+| QA محتوا را **رد کرده** | `failed` (تأیید بنیان‌گذار هم آن را پاک نمی‌کند) |
+| خلاصهٔ CEO ناقص | `failed` |
+| تصمیم‌ها منتظر بنیان‌گذار | `awaiting_approval` |
+| تأیید شده | `completed` |
+| **تحویل موجود، بدون تأیید** | **`review`** ← جدید |
+| هیچ چیزی تحویل نشده | `failed` |
+
+**اثبات زنده:** همان پروژه `failed` → `review` با گزارش ۲۹۵۰ کاراکتری.
+
+> **نکتهٔ مهم:** یک تست موجود (`test_failed_quality_gate_is_not_masked_by_founder_approval`)
+> این اصلاح را **رد کرد** و درست هم می‌گفت: اگر QA رد کرده باشد، نباید
+> `awaiting_approval` شود. شرط `rejected` را اضافه کردم. تست حالا پاس است و
+> ضمانت می‌کند تأیید بنیان‌گذار کیفیت ردشده را لاپوشانی نکند.
+
+## اصلاح ۶ — تصویر فقط با امضای فایل تأیید می‌شد
+
+**این همان «کیفیت هنری» است، و حالا اندازه‌گیری می‌شود.**
+
+**فایل جدید:** `core/visual_quality.py` — تصویر را باز می‌کند و **پیکسل‌ها** را
+می‌شمارد، نه ادعا:
+
+| اندازه | چه می‌گوید |
+|---|---|
+| `dominant_share` | چه کسری از بوم یک رنگ است |
+| `distinct_colors` | چند رنگ واقعی دارد |
+| `edge_density` | چقدر ساختار داخلی دارد |
+| `luminance_range` | چقدر سایه‌روشن دارد |
+| `width/height` | آیا اندازهٔ خواسته‌شده است |
+
+**اتصال:** در `media_studio.py` بعد از تأیید امضا، روی فایل نهایی اجرا می‌شود و
+نتیجه در `job.visual_check` ذخیره می‌شود.
+
+**اثبات زنده** (`mediajob_c8847c7b24`):
+```
+visual_check: measured=True usable=False looks_correct=False
+  512x512 | 155 colours | dominant 0.9579
+  - 96% of the canvas is a single colour, which is a fill rather than a picture
+  - only 155 distinct colours were found
+  - the image is 512x512 but the job asked for 1024x1024
+```
+
+و روی بنر واقعی تست:
+```
+Rejected: 96% of the canvas is a single colour…; only 177 distinct colours…
+          the image is 512x512 but the job asked for 1080x1080
+```
+
+**و روی یک تصویر معتبر** (ساختم و تست کردم):
+```
+synthetic picture -> 1080x1080, 134468 colours, edge density 0.03376: contains a picture
+  usable: True | looks_correct: True
+```
+
+پس ماژول **هم رد می‌کند و هم قبول** — یک فیلتر کور نیست.
+
+**صداقت دربارهٔ حدش:** این ماژول در خروجی خودش می‌نویسد:
+> «These are structural measurements. Taste, composition, brand fit and
+> legibility of lettering are not assessed here and need a vision model.»
+
+یعنی «زیبا بودن» را اثبات نمی‌کند؛ فقط **جعلی بودن** را می‌گیرد. برای قضاوت
+هنری واقعی همچنان یک VLM لازم است — که در این محیط نیست.
+
+## اصلاح ۷ — در واحد تک‌نفره، CEO جای متخصص می‌نوشت
+
+**فایل:** `runtime/departmental.py` — `_stages`
+
+قبلاً: متخصص `manager` می‌شد و چون عضو دیگری نبود `producer = ceo`. یعنی
+**نوشتن به CEO می‌افتاد و متخصص بیکار می‌ماند**.
+
+حالا: **صندلی مدیر به CEO منتقل می‌شود و متخصص خودش تولید می‌کند**، با
+`manager_assignment = ceo_chair_specialist_producer`.
+
+**اثبات زنده** (`proj_ccc411568d`):
+
+| واحد | قبل | بعد |
+|---|---|---|
+| Strategy | mgr=Nadia, **prod=CEO** | mgr=CEO, **prod=Nadia** |
+| Product | mgr=Sara, **prod=CEO** | mgr=CEO, **prod=Sara** |
+| Delivery | mgr=Farid, **prod=CEO** | mgr=CEO, **prod=Farid** |
+
+هیچ‌کس خودش را تأیید نمی‌کند (prod ≠ mgr در هر ۹ واحد)، و QA مستقل باقی است.
+
+## تست‌ها
+
+`tests/test_agency_followups.py` — **۱۴ تست جدید**:
+تعطیلی توسط بنیان‌گذار (قبول/رد/تکراری/فعال/بدون‌توکن/note بلند)،
+«انتظار ≠ شکست»، بازرسی تصویر (تخت/معتبر/ابعاد غلط/فایل خراب/حدود ادعا)،
+و قاعدهٔ واحد تک‌نفره.
+
+```
+pytest tests/  →  749 passed
+```
+
+## چه چیزی **هنوز** اثبات نشده
+
+این را باید صریح بگویم، چون «همه چیز درست است» ادعای بزرگی است:
+
+| مورد | وضعیت واقعی |
+|---|---|
+| کیفیت **هنری** (زیبایی، ترکیب‌بندی، برند) | ❌ اثبات نشده — نیازمند VLM؛ ماژول خودش این را می‌گوید |
+| کیفیت **متن** کمپین | ❌ اثبات نشده — مدل بدل بود |
+| رندر واقعی Blender | ❌ اجرا نشد — باینری نیست |
+| ComfyUI واقعی | ❌ نبود — `fake_comfyui.py` بود |
+| **مسیر، اعتبارسنجی، بروکراسی، بن‌بست‌ها** | ✅ **همه اثبات و اصلاح شد** |
