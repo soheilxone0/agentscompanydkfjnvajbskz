@@ -6,21 +6,75 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 
+# A single QA call is bounded so one enormous document cannot exceed a model's
+# context window. This is *not* a cap on the deliverable: a longer artifact is
+# split into consecutive segments and every segment is reviewed, so the whole
+# document is covered. Nothing is dropped and no length is refused.
 MAX_REVIEW_ARTIFACT_CHARS = 6000
+# The minimum worth reading. Below this a paragraph or two is a complete unit.
+_MIN_REVIEW_CHUNK = 800
 
 
-def review_artifact_excerpt(artifact_text: str) -> Tuple[str, str]:
-    """Bound the QA input and explain when the review cannot cover the whole artifact.
+def review_chunks(artifact_text: str, limit: int = MAX_REVIEW_ARTIFACT_CHARS) -> List[Tuple[int, int, str]]:
+    """Split an artifact into consecutive, non-overlapping review segments.
 
-    The gate must never treat an approval of a prefix as a review of the entire
-    deliverable. The limit is in characters, not model tokens or bytes.
+    Every character of the artifact lands in exactly one segment, so the union
+    of the segments is the artifact itself. Cuts prefer a paragraph break and
+    then a line break, so a segment rarely starts mid-sentence; when no break
+    exists near the limit the cut is hard, because losing text would be worse
+    than splitting a word.
     """
-    excerpt = artifact_text[:MAX_REVIEW_ARTIFACT_CHARS]
-    if len(excerpt) == len(artifact_text):
-        return excerpt, ""
-    return excerpt, (
-        f"Only the first {len(excerpt)} of {len(artifact_text)} deliverable characters were supplied to QA; "
-        "the remainder was not supplied. Shorten the deliverable or use a complete review workflow."
+    text = artifact_text or ""
+    if not text:
+        return []
+    limit = max(_MIN_REVIEW_CHUNK, int(limit))
+    if len(text) <= limit:
+        return [(0, len(text), text)]
+    chunks: List[Tuple[int, int, str]] = []
+    start = 0
+    while start < len(text):
+        end = min(len(text), start + limit)
+        if end < len(text):
+            # Look back for a natural boundary without ever returning an empty
+            # or tiny tail segment.
+            floor = start + max(_MIN_REVIEW_CHUNK, limit // 2)
+            window = text[floor:end]
+            cut = window.rfind("\n\n")
+            if cut >= 0:
+                end = floor + cut + 2
+            else:
+                cut = window.rfind("\n")
+                end = floor + cut + 1 if cut >= 0 else end
+        chunks.append((start, end, text[start:end]))
+        start = end
+    # A short tail cannot be reviewed on its own: a segment smaller than the
+    # required quote length has no verbatim evidence to give, so it would fail
+    # every time. Merge such a tail into its predecessor instead of leaving a
+    # permanently un-reviewable stub. The split stays lossless either way.
+    if len(chunks) > 1 and len(chunks[-1][2]) < _MIN_REVIEW_CHUNK:
+        prev_start, _, prev_text = chunks[-2]
+        last_start, last_end, last_text = chunks[-1]
+        chunks[-2:] = [(prev_start, last_end, prev_text + last_text)]
+    return chunks
+
+
+def review_artifact_excerpt(artifact_text: str, start: int = 0,
+                            limit: int = MAX_REVIEW_ARTIFACT_CHARS) -> Tuple[str, str]:
+    """Return one review segment and the coverage note for the gate.
+
+    The note is empty only when the segment really is the whole artifact. A
+    partial segment is labelled so the caller must cover the rest too; the
+    gate then refuses to approve on a prefix alone.
+    """
+    chunks = review_chunks(artifact_text, limit)
+    total = len(artifact_text or "")
+    if len(chunks) == 1:
+        return chunks[0][2], ""
+    index = max(0, min(int(start), len(chunks) - 1))
+    begin, end, text = chunks[index]
+    return text, (
+        f"Only the first {end} of {total} deliverable characters were supplied to QA; "
+        f"the remainder must be reviewed in {len(chunks)} segments."
     )
 
 

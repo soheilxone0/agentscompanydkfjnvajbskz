@@ -26,8 +26,9 @@ from typing import Any, Dict, List, Optional, TYPE_CHECKING
 from urllib.parse import quote
 
 from ..core.collaboration import BudgetState, GuardrailError
-from ..core.evaluation import (grade_goals, model_review_verdict, normalize_goals,
-                               review_artifact_excerpt, review_gate_reasons, review_verdict)
+from ..core.evaluation import (MAX_REVIEW_ARTIFACT_CHARS, grade_goals, model_review_verdict,
+                               normalize_goals, review_artifact_excerpt, review_gate_reasons,
+                               review_verdict)
 from ..core.integrations import Integrations
 from ..core.llm import (build_llm, call_llm, extract_body, model_output_truncated, parse_json,
                         safe_model_error)
@@ -699,7 +700,14 @@ class WorkspaceAgentRun:
                       if revision_text_changed is True else "")
         truncated = ("\nThe deliverable reached a provider or Workspace message output limit; "
                      "it may be incomplete." if artifact_output_truncated is True else "")
-        reviewed_text, input_limit_reason = review_artifact_excerpt(artifact.content)
+        # The Workspace transport bounds one message at WORKSPACE_MESSAGE_LIMIT,
+        # so that — not the smaller local review window — is the real ceiling
+        # here. Use the extra room and label any omission explicitly instead of
+        # silently handing QA a 6,000-character prefix of a longer document.
+        review_window = max(MAX_REVIEW_ARTIFACT_CHARS,
+                            WORKSPACE_MESSAGE_LIMIT - 4096)
+        reviewed_text, input_limit_reason = review_artifact_excerpt(
+            artifact.content, limit=review_window)
         coverage = f"\nSystem notice: {input_limit_reason}" if input_limit_reason else ""
         reply = await self._request_response("qa_reviewer", "review",
             f"Review deliverable v{artifact.version} by {self._owner_id}:{comparison}{truncated}{coverage}\n"

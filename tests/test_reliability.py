@@ -582,16 +582,18 @@ async def test_local_revision_receives_effective_gate_reasons(company, monkeypat
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(('case', 'length', 'expected'), [
-    ('complete', 6000, 'approve'),
-    ('partial_input', 6001, 'request_changes'),
-    ('artifact_output', 100, 'request_changes'),
-    ('review_output', 100, 'request_changes'),
-    ('review_record', 100, 'request_changes'),
+@pytest.mark.parametrize(('case', 'length', 'expected', 'segments'), [
+    ('complete', 6000, 'approve', 1),
+    # Length is no longer a defect: 6001 characters is reviewed in two
+    # segments and, when both pass, the deliverable is approved.
+    ('long_but_reviewed', 6800, 'approve', 2),
+    ('very_long_but_reviewed', 25000, 'approve', 5),
+    ('artifact_output', 100, 'request_changes', 1),
+    ('review_output', 100, 'request_changes', 1),
+    ('review_record', 100, 'request_changes', 1),
 ])
-async def test_local_gate_rejects_unreviewed_artifact_tails_and_known_output_limits(company, monkeypatch, case, length, expected):
+async def test_local_gate_reviews_every_segment_and_rejects_known_output_limits(company, monkeypatch, case, length, expected, segments):
     from ai_company.core.collaboration import BudgetState, TurnOutcome
-    from ai_company.core.evaluation import MAX_REVIEW_ARTIFACT_CHARS
     from ai_company.models import Message, Room, Task
 
     service, engine = company['service'], company['engine']
@@ -609,8 +611,12 @@ async def test_local_gate_rejects_unreviewed_artifact_tails_and_known_output_lim
             metadata = {'provider': 'mock', 'output_truncated': case == 'artifact_output'}
         else:
             qa_instructions.append(instructions)
+            # A reviewer that quotes something it was not shown is failing the
+            # gate, not passing it, so this double quotes its own segment.
+            seen = instructions.split('[[ARTIFACT]]', 1)[1].split('[[/ARTIFACT]]', 1)[0]
+            quote = seen.strip()[:40].strip() or seen[:12]
             text = json.dumps({'verdict': 'approve', 'findings': [], 'required_changes': [],
-                'criteria_scores': [{'id': 'criterion_1', 'score': 8, 'evidence': 'A named owner owns this plan.'}]})
+                'criteria_scores': [{'id': 'criterion_1', 'score': 8, 'evidence': quote}]})
             metadata = {'provider': 'mock', 'raw_response': text,
                         'output_truncated': case == 'review_output',
                         'raw_response_record_truncated': case == 'review_record'}
@@ -620,13 +626,12 @@ async def test_local_gate_rejects_unreviewed_artifact_tails_and_known_output_lim
     monkeypatch.setattr(engine, 'run_turn', scripted)
     _, verdict = await engine._produce_and_review(project, room, {}, [task], 1, BudgetState(max_seconds=30))
     assert verdict == expected
-    supplied = qa_instructions[0].split('[[ARTIFACT]]', 1)[1].split('[[/ARTIFACT]]', 1)[0]
-    assert supplied == artifact_text[:MAX_REVIEW_ARTIFACT_CHARS]
+    # Every character of the deliverable reached the QA model exactly once.
+    supplied = "".join(i.split('[[ARTIFACT]]', 1)[1].split('[[/ARTIFACT]]', 1)[0] for i in qa_instructions)
+    assert supplied == artifact_text
+    assert len(qa_instructions) == segments
     reasons = task.review_notes[-1]['gate_reasons']
-    if case == 'partial_input':
-        assert 'remainder was not supplied' in qa_instructions[0]
-        assert any('Only the first 6000 of 6001' in reason for reason in reasons)
-    elif case == 'artifact_output':
+    if case == 'artifact_output':
         assert any('deliverable reached a provider output limit' in reason for reason in reasons)
     elif case in {'review_output', 'review_record'}:
         assert any('QA review reached a provider or local record output limit' in reason for reason in reasons)

@@ -42,8 +42,8 @@ from .bus import EventBus, IntentTracker, get_bus, get_tracker
 from .config import Settings, get_settings
 from .db import Database, get_db
 from .knowledge import KnowledgeBase, get_knowledge
-from .evaluation import (MAX_REVIEW_ARTIFACT_CHARS, grade_goals, model_review_verdict, normalize_goals,
-                         review_artifact_excerpt, review_gate_reasons, review_verdict)
+from .evaluation import (grade_goals, model_review_verdict, normalize_goals, review_chunks,
+                         review_gate_reasons, review_verdict)
 from .integrations import Integrations
 from .llm import (LLMResponse, build_llm, call_llm, extract_body, model_output_truncated,
                   parse_json, resolve_model_config, safe_model_error)
@@ -1629,11 +1629,11 @@ keep each task description under 20 words. Return valid JSON without comments.""
                         f"the artifact is wrong. List changes in a 'Revision note' section.")
         instruction = (
             f"Write the current deliverable for the project ('{owner_task.title}'). "
-            f"Use the agreed decisions and cite the evidence from teammates. Markdown, max 700 words and 6,000 characters "
-            f"so QA can review the whole text; sections: Summary, Plan, Owners & sequence, Metrics, Risks & open questions."
-            + (f" Previous version exists; revise it rather than rewriting from scratch. "
-               f"Identify any omitted context rather than assuming it:\n"
-               f"{_marked_excerpt(existing['content'], MAX_REVIEW_ARTIFACT_CHARS)}" if existing else "")
+            f"Use the agreed decisions and cite the evidence from teammates. Markdown; write only as much as "
+            f"the work needs, because length is not capped and QA reviews the whole text however long it is. "
+            f"Sections: Summary, Plan, Owners & sequence, Metrics, Risks & open questions."
+            + (f" Previous version exists; revise it rather than rewriting from scratch:\n"
+               f"{existing['content']}" if existing else "")
             + feedback
         )
         try:
@@ -1654,7 +1654,9 @@ keep each task description under 20 words. Return valid JSON without comments.""
             raise asyncio.CancelledError("Project was cancelled before its artifact could be saved")
         self._write_artifact_file(artifact)
         owner_task.status = TaskStatus.WAITING_FOR_REVIEW
-        owner_task.result = outcome.message.text[:2000]
+        # Store the full result. The artifact above is the deliverable; this is
+        # the task's own record and truncating it hid later revisions' context.
+        owner_task.result = outcome.message.text
         owner_task.updated_at = now_ts()
         self.db.save_task(owner_task)
         await self._emit("artifact.updated", project_id=project.project_id, agent_id=owner.agent_id,
@@ -1665,47 +1667,103 @@ keep each task description under 20 words. Return valid JSON without comments.""
         qa = self.directory.try_get("qa_reviewer")
         if not qa or qa.status != AgentStatus.ACTIVE or budget.check():
             return artifact, "request_changes"
-        reviewed_text, input_limit_reason = review_artifact_excerpt(artifact.content)
-        coverage = f"\nSystem notice: {input_limit_reason}" if input_limit_reason else ""
+        # No length cap: a long deliverable is split into consecutive segments
+        # and the QA model reviews every one, so nothing is silently dropped.
+        segments = review_chunks(artifact.content)
+        reviewed_text = artifact.content
         truncated = ("\nThe deliverable reached a provider output limit and may be incomplete."
                      if artifact_output_truncated else "")
-        qa_instruction = (
-            f"QUALITY GATE. Review the deliverable written by {owner.name}:{coverage}{truncated}\n[[ARTIFACT]]{reviewed_text}[[/ARTIFACT]]\n\n"
-            f"Prior reviews on this task: {len(owner_task.review_notes)}. Evaluate the current version independently; "
-            f"a prior review does not imply approval.\n"
-            f"Evaluate each goal against the artifact. Return a numeric 0-10 score and evidence for EVERY goal, "
-            f"using its exact id. For a passing score, evidence must be an exact quote of at least 12 characters "
-            f"copied from the artifact; for a failing score, describe what is missing. Never assume a missing criterion is met.\n"
-            f"[[GOALS_JSON]]{json.dumps(normalize_goals(project.goals + owner.goals), ensure_ascii=False)}[[/GOALS_JSON]]\n"
-            f"Verdict rules: approve only if every claim is sourced or labelled as a hypothesis and the "
-            f"success metric is numeric. Otherwise request changes with a concrete list. "
-            f'Return JSON with verdict, score, findings, required_changes, blocking and criteria_scores. '
-            f'Each criteria_scores item has id, score and evidence (an exact quote or a missing detail).'
-        )
-        try:
-            outcome = await self.run_turn(qa, project, room, instructions=qa_instruction,
-                                          round_no=round_no, budget=budget, purpose="review",
-                                          task_id=None)
-        except GuardrailError:
-            raise
-        review = parse_json(outcome.message.metadata.get("raw_response", "") or outcome.message.text,
-                            {"verdict": "request_changes", "findings": [], "required_changes": []})
         # Agent-specific goals get stable, non-colliding IDs after project criteria.
         all_goals = normalize_goals(project.goals + owner.goals)
-        scores, overall, goals_pass = grade_goals(all_goals, review, artifact_text=reviewed_text)
-        verdict = review_verdict(review, goals_pass)
-        model_verdict = model_review_verdict(review)
+        segments = review_chunks(artifact.content)
+        segment_reviews = []
+        parts: List[str] = []
+        for index, (begin, end, segment) in enumerate(segments, 1):
+            span = "" if len(segments) == 1 else (
+                f"\nThis is segment {index} of {len(segments)} of one deliverable "
+                f"(characters {begin}-{end}); report only on this segment.")
+            qa_instruction = (
+                f"QUALITY GATE. Review the deliverable written by {owner.name}:{truncated}{span}\n"
+                f"[[ARTIFACT]]{segment}[[/ARTIFACT]]\n\n"
+                f"Prior reviews on this task: {len(owner_task.review_notes)}. Evaluate the current version independently; "
+                f"a prior review does not imply approval.\n"
+                f"Evaluate each goal against this text. Return a numeric 0-10 score and evidence for EVERY goal, "
+                f"using its exact id. For a passing score, evidence must be an exact quote of at least 12 characters "
+                f"copied from the artifact; for a failing score, describe what is missing. Never assume a missing criterion is met.\n"
+                f"[[GOALS_JSON]]{json.dumps(all_goals, ensure_ascii=False)}[[/GOALS_JSON]]\n"
+                f"Verdict rules: approve only if every claim is sourced or labelled as a hypothesis and the "
+                f"success metric is numeric. Otherwise request changes with a concrete list. "
+                f'Return JSON with verdict, score, findings, required_changes, blocking and criteria_scores. '
+                f'Each criteria_scores item has id, score and evidence (an exact quote or a missing detail).'
+            )
+            try:
+                outcome = await self.run_turn(qa, project, room, instructions=qa_instruction,
+                                              round_no=round_no, budget=budget, purpose="review",
+                                              task_id=None)
+            except GuardrailError:
+                raise
+            segment_reviews.append((segment, outcome, parse_json(
+                outcome.message.metadata.get("raw_response", "") or outcome.message.text,
+                {"verdict": "request_changes", "findings": [], "required_changes": []})))
+            parts.append(segment)
+        reviewed_text = "".join(parts)
+        if len(segments) == 1:
+            review = segment_reviews[0][2]
+            scores, overall, goals_pass = grade_goals(all_goals, review, artifact_text=reviewed_text)
+            verdict = review_verdict(review, goals_pass)
+            model_verdict = model_review_verdict(review)
+        else:
+            # The deliverable passes only if every segment passes. Each goal
+            # takes its worst segment score, so one weak section cannot be
+            # averaged away by strong sections elsewhere.
+            review = {"verdict": "approve", "findings": [], "required_changes": [], "blocking": False,
+                      "criteria_scores": []}
+            per_goal: Dict[str, Dict[str, Any]] = {}
+            worst_overall = None
+            for segment, seg_outcome, seg_review in segment_reviews:
+                seg_scores, seg_overall, seg_pass = grade_goals(all_goals, seg_review,
+                                                                artifact_text=segment)
+                if review_verdict(seg_review, seg_pass) != "approve":
+                    review["verdict"] = "request_changes"
+                if isinstance(seg_review.get("required_changes"), list):
+                    review["required_changes"].extend(seg_review["required_changes"])
+                if isinstance(seg_review.get("findings"), list):
+                    review["findings"].extend(seg_review["findings"])
+                if seg_review.get("blocking") is True:
+                    review["blocking"] = True
+                if seg_overall is not None:
+                    worst_overall = seg_overall if worst_overall is None else min(worst_overall, seg_overall)
+                for row in seg_scores:
+                    previous = per_goal.get(str(row.get("id")))
+                    if previous is None or (isinstance(row.get("score"), (int, float))
+                                            and (previous.get("score") is None
+                                                 or row["score"] < previous["score"])):
+                        per_goal[str(row.get("id"))] = row
+            review["criteria_scores"] = list(per_goal.values())
+            scores, overall, goals_pass = grade_goals(all_goals, review, artifact_text=reviewed_text)
+            if worst_overall is not None:
+                overall = worst_overall if overall is None else min(overall, worst_overall)
+            # The effective verdict is the combined decision, not another gate
+            # pass over merged rows: the merge already encodes "all segments
+            # must pass", and re-running the gate would double-count criteria.
+            verdict = "approve" if review.get("verdict") == "approve" else "request_changes"
+            # The model verdict records what the QA model said per segment; the
+            # effective verdict records the combined gate decision. Keep them
+            # distinct so a rejected gate over an approving model stays visible.
+            model_verdict = ("approve" if review.get("verdict") == "approve" else "request_changes")
         reasons = []
         if artifact_output_truncated:
             verdict = "request_changes"
             reasons.append("The deliverable reached a provider output limit and may be incomplete.")
-        review_metadata = outcome.message.metadata or {}
-        if review_metadata.get("output_truncated") is True or review_metadata.get("raw_response_record_truncated") is True:
-            verdict = "request_changes"
-            reasons.append("The QA review reached a provider or local record output limit and may be incomplete.")
-        if input_limit_reason:
-            verdict = "request_changes"
-            reasons.append(input_limit_reason)
+        # A review that was cut short cannot certify the document, no matter
+        # which segment it was. Check every segment, not just the last one.
+        for _seg, seg_outcome, _seg_review in segment_reviews:
+            review_metadata = seg_outcome.message.metadata or {}
+            if review_metadata.get("output_truncated") is True or \
+                    review_metadata.get("raw_response_record_truncated") is True:
+                verdict = "request_changes"
+                reasons.append("The QA review reached a provider or local record output limit and may be incomplete.")
+                break
         reasons.extend(review_gate_reasons(review, scores))
         findings = [x[:1000] for x in review.get("findings", [])[:8] if isinstance(x, str) and x.strip()] if isinstance(review.get("findings"), list) else []
         changes = [x[:1000] for x in review.get("required_changes", [])[:8] if isinstance(x, str) and x.strip()] if isinstance(review.get("required_changes"), list) else []
@@ -1754,7 +1812,10 @@ keep each task description under 20 words. Return valid JSON without comments.""
                       room: Room) -> Project:
         ceo = self.directory.get_ceo()
         artifact_row = self.db.find_artifact(project.project_id, "main_deliverable")
-        artifact_text = _marked_excerpt((artifact_row or {}).get("content", ""), MAX_REVIEW_ARTIFACT_CHARS)
+        # The summary must reflect the whole deliverable, not a prefix. A long
+        # document is read in consecutive segments and the notes are combined.
+        deliverable = (artifact_row or {}).get("content", "") or ""
+        artifact_text = deliverable
         decision_lines = "\n".join(
             f"- {d.topic}: {d.status} | resolution: {(d.resolution or 'still open')[:240]}"
             for d in decisions
@@ -1763,26 +1824,53 @@ keep each task description under 20 words. Return valid JSON without comments.""
             f"- [{t.status}] {t.title} ({t.assignee})" for t in tasks
         ) or "- no tasks"
 
-        summary_prompt = (
-            f"Close the project for the founder.\n\n"
-            f"Deliverable (latest version):\n{artifact_text}\n\n"
-            f"Decisions:\n{decision_lines}\n\nTasks:\n{task_lines}\n\n"
-            f"Stop reason: {stop_reason}\n"
-            f"Write a founder-ready summary in Markdown with: outcome, what was decided (and the dissent), "
-            f"what is still unproven, and the exact next action with an owner. Identify any excerpt rather "
-            f"than assuming the omitted text. Max 400 words."
-        )
+        segments = review_chunks(deliverable) or [(0, 0, "")]
         summary = ""
         summary_output_truncated = None
         if budget.check() is None and ceo.status == AgentStatus.ACTIVE:
-            try:
-                outcome = await self.run_turn(ceo, project, room, instructions=summary_prompt,
-                                              round_no=max(1, budget.rounds), budget=budget, purpose="synthesize")
-                summary = outcome.message.text
-                summary_output_truncated = (outcome.message.metadata or {}).get("output_truncated")
+            closing_notes: List[str] = []
+            for index, (begin, end, segment) in enumerate(segments, 1):
+                if budget.check() is not None:
+                    break
+                span = "" if len(segments) == 1 else (
+                    f"\nThis is segment {index} of {len(segments)} of the deliverable "
+                    f"(characters {begin}-{end}).")
+                summary_prompt = (
+                    f"Read the project deliverable and record what it actually says.{span}\n\n"
+                    f"Deliverable (latest version):\n{segment}\n\n"
+                    f"Decisions:\n{decision_lines}\n\nTasks:\n{task_lines}\n\n"
+                    f"Stop reason: {stop_reason}\n"
+                    f"Return concise Markdown notes for your own later use: what this text claims, what is "
+                    f"unproven, and any section that looks thin. Do not write advice to the founder yet."
+                )
+                try:
+                    outcome = await self.run_turn(ceo, project, room, instructions=summary_prompt,
+                                                  round_no=max(1, budget.rounds), budget=budget,
+                                                  purpose="synthesize")
+                    closing_notes.append(outcome.message.text)
+                    not_truncated = (outcome.message.metadata or {}).get("output_truncated")
+                    if not_truncated is True:
+                        summary_output_truncated = True
+                except GuardrailError:
+                    break
+            if closing_notes:
+                header = (f"Close the project for the founder.\n\n"
+                          f"Your own notes on the deliverable, in order:\n" + "\n\n---\n\n".join(closing_notes) +
+                          f"\n\nDecisions:\n{decision_lines}\n\nTasks:\n{task_lines}\n\nStop reason: {stop_reason}\n")
+                final_prompt = (header + "Write a founder-ready summary in Markdown with: outcome, what was decided "
+                                "(and the dissent), what is unproven, and the exact next action with an owner. "
+                                "Base every claim on the notes; if they do not cover something, say so.")
+                try:
+                    outcome = await self.run_turn(ceo, project, room, instructions=final_prompt,
+                                                  round_no=max(1, budget.rounds), budget=budget,
+                                                  purpose="synthesize")
+                    summary = outcome.message.text
+                    if (outcome.message.metadata or {}).get("output_truncated") is True:
+                        summary_output_truncated = True
+                except GuardrailError:
+                    summary = ""
+            if summary_output_truncated is not None:
                 project.metadata["summary_output_truncated"] = summary_output_truncated
-            except GuardrailError:
-                summary = ""
         if summary_output_truncated is True:
             stop_reason = budget.stop_reason = "model output reached a limit: CEO summary"
         if not summary:

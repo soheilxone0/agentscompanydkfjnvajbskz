@@ -418,14 +418,17 @@ async def test_workers_exchange_targeted_events_record_and_rereview(company, mon
     assert len(qa_prompts) == 2
     # The QA prompt must contain the entire *declared* review excerpt and its
     # closing delimiter, not a second silently sliced 5,000-character trigger.
-    from ai_company.core.evaluation import MAX_REVIEW_ARTIFACT_CHARS
+    from ai_company.core.evaluation import review_chunks
     artifacts_by_version = {a["version"]: a["content"] for a in service.db.list_artifacts(project.project_id)}
     for version, prompt in enumerate(qa_prompts, start=1):
         trigger = prompt.split("MESSAGE FROM workspace_coordinator TO ADDRESS:\n", 1)[1]
         reviewed = trigger.split("[[ARTIFACT]]", 1)[1].split("[[/ARTIFACT]]", 1)[0]
-        assert reviewed == artifacts_by_version[version][:MAX_REVIEW_ARTIFACT_CHARS]
-        if len(artifacts_by_version[version]) > MAX_REVIEW_ARTIFACT_CHARS:
-            assert "remainder was not supplied" in trigger
+        content = artifacts_by_version[version]
+        # The Workspace review window is the transport limit, not the smaller
+        # local one, so a document that fits the channel is reviewed in one go.
+        assert content.startswith(reviewed)
+        if len(review_chunks(content)) > 1:
+            assert "remainder must be reviewed" in trigger
     actual_changed = revision_changed or truncation_stage in {"local_artifact", "review_input"}  # the padding itself differs
     assert ("differs in text" if actual_changed else "exactly identical") in qa_prompts[1]
     if truncation_stage in {"artifact", "local_artifact"}:
