@@ -262,7 +262,10 @@ class ReadinessEngine:
             latest = state.get("latest") or {}
             if not force and self._requires_explicit_retry(latest):
                 reason = latest.get("reason") or "no further details"
-                raise ReadinessError(f"Agent {agent_id} readiness is {latest['status']}: {reason}; inspect and explicitly retry")
+                raise ReadinessError(
+                    f"Agent {agent_id} readiness is {latest['status']}: {reason}; inspect and "
+                    f"explicitly retry with POST /api/agents/{agent_id}/readiness/retry "
+                    "(optionally {\"split_questions\": true} for smaller model calls)")
             if guard:
                 guard()
             if budget.check():

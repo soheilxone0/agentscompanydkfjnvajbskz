@@ -29,7 +29,8 @@ from ..core.collaboration import BudgetState, GuardrailError
 from ..core.evaluation import (grade_goals, model_review_verdict, normalize_goals,
                                review_artifact_excerpt, review_gate_reasons, review_verdict)
 from ..core.integrations import Integrations
-from ..core.llm import build_llm, call_llm, model_output_truncated, parse_json, safe_model_error
+from ..core.llm import (build_llm, call_llm, extract_body, model_output_truncated, parse_json,
+                        safe_model_error)
 from ..core.prompt_limits import WORKSPACE_MESSAGE_LIMIT
 from ..models import AgentStatus, Artifact, Evaluation, Message, Project, ProjectStatus, Room, Task, TaskStatus, now_ts
 from .workspace_bridge import WorkspaceBridge, WorkspaceBridgeError
@@ -673,7 +674,7 @@ class WorkspaceAgentRun:
             raise WorkspaceAgentsError("Workspace run was cancelled before saving its artifact")
         artifact = Artifact(project_id=self.project.project_id, key="main_deliverable",
                             title=f"{self.project.name} · deliverable v{version}",
-                            content=response["message"].text, author=self._owner_id, version=version,
+                            content=extract_body(response["message"].text), author=self._owner_id, version=version,
                             citations=response["message"].metadata.get("citations", []))
         if not self.db.save_claimed_artifact(artifact, self.run_id):
             raise WorkspaceAgentsError("Workspace run was cancelled before saving its artifact")

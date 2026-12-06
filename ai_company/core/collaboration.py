@@ -45,8 +45,8 @@ from .knowledge import KnowledgeBase, get_knowledge
 from .evaluation import (MAX_REVIEW_ARTIFACT_CHARS, grade_goals, model_review_verdict, normalize_goals,
                          review_artifact_excerpt, review_gate_reasons, review_verdict)
 from .integrations import Integrations
-from .llm import (LLMResponse, build_llm, call_llm, model_output_truncated, parse_json,
-                  resolve_model_config, safe_model_error)
+from .llm import (LLMResponse, build_llm, call_llm, extract_body, model_output_truncated,
+                  parse_json, resolve_model_config, safe_model_error)
 
 logger = logging.getLogger(__name__)
 
@@ -1646,7 +1646,7 @@ keep each task description under 20 words. Return valid JSON without comments.""
         artifact = Artifact(
             project_id=project.project_id, key="main_deliverable",
             title=f"{project.name} · deliverable v{(existing or {}).get('version', 0) + 1}",
-            content=outcome.message.text, author=owner.agent_id,
+            content=extract_body(outcome.message.text), author=owner.agent_id,
             version=(existing or {}).get("version", 0) + 1,
             citations=(outcome.message.metadata or {}).get("citations", []),
         )

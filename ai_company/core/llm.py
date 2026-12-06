@@ -161,6 +161,69 @@ def parse_json(text: str, default: Optional[Dict[str, Any]] = None) -> Dict[str,
     return dict(default or {})
 
 
+# A deliverable is prose. Real models still wrap prose in a fence and add
+# chatty lines around it ("Here is the report", "Let me know if you want
+# changes"), and a founder reading the artifact should not see that wrapper.
+# These patterns are deliberately conservative: each one must match a whole
+# line, and the body is only unwrapped when doing so leaves real content.
+_FENCE_OPEN = re.compile(r"^\s*```[A-Za-z0-9_+-]*\s*$")
+_CHAT_LEAD = re.compile(
+    r"^\s*(?:sure|certainly|of course|great|absolutely)?[,.!—–-]*\s*"
+    r"(?:here(?:'s| is)|below is|i've written|i have written|this is)\b.*$", re.I)
+_CHAT_TAIL = re.compile(
+    r"^\s*(?:let me know|i hope this|hope this helps|would you like|feel free|"
+    r"if you(?:'d| would) like|anything else|happy to (?:revise|adjust|update)|"
+    r"shall i)\b.*$", re.I)
+_MIN_UNWRAPPED = 40
+_MIN_CHAT_LINE = 200
+
+
+def extract_body(text: str) -> str:
+    """Return the deliverable itself, without chat wrapper or code fences.
+
+    Safe on ordinary Markdown: when the text carries no fence and no chatty
+    opening/closing line, the original is returned unchanged (only outer
+    blank lines trimmed). A leading fence is unwrapped only when it closes,
+    so truncated output is never silently cut.
+    """
+    if not text:
+        return ""
+    original = text.strip()
+    if not original:
+        return ""
+    lines = original.splitlines()
+
+    def _drop_lead():
+        while lines and (not lines[0].strip() or
+                         (len(lines[0]) <= _MIN_CHAT_LINE and _CHAT_LEAD.match(lines[0]))):
+            lines.pop(0)
+
+    def _drop_tail():
+        while lines and (not lines[-1].strip() or
+                         (len(lines[-1]) <= _MIN_CHAT_LINE and _CHAT_TAIL.match(lines[-1]))):
+            lines.pop()
+
+    # A chatty opener often sits *before* the fence, so remove it first or the
+    # fence never becomes the first line and the wrapper survives.
+    _drop_lead()
+    if len(lines) >= 3 and _FENCE_OPEN.match(lines[0]):
+        closing = next((i for i in range(len(lines) - 1, 0, -1)
+                        if lines[i].strip().startswith("```")), None)
+        if closing is not None and closing >= len(lines) - 3:
+            inner = "\n".join(lines[1:closing]).strip()
+            if len(inner) >= _MIN_UNWRAPPED:
+                lines = inner.splitlines()
+    # Drop any chatty lines left inside/behind the wrapper. A long line is
+    # content, not chatter, so the length bound keeps real prose from being
+    # deleted just because it begins with a conversational phrase.
+    _drop_lead()
+    _drop_tail()
+    body = "\n".join(lines).strip()
+    # Never return nothing: a model reply that is *only* chatter is still the
+    # only output we have, and the QA gate should judge it rather than see "".
+    return body if body else original
+
+
 # --------------------------------------------------------------------------- mock
 _ROLE_VOICE: Dict[str, Dict[str, List[str]]] = {
     "ceo": {

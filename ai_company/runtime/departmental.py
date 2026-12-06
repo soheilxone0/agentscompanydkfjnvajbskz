@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional
 
 from ..core.collaboration import BudgetState, GuardrailError
 from ..core.evaluation import MAX_REVIEW_ARTIFACT_CHARS, normalize_goals
-from ..core.llm import parse_json
+from ..core.llm import extract_body, parse_json
 from ..models import AgentStatus, Artifact, Evaluation, Project, ProjectStatus, Room, Task, TaskStatus, now_ts
 from ..org.departments import is_manager, member_kind
 
@@ -289,7 +289,8 @@ class DepartmentalRun:
                 f"Write at most {MAX_REVIEW_ARTIFACT_CHARS} characters so the entire output can be reviewed.\n"
                 f"Approved input from previous unit:\n{previous_text}{revision}", purpose="deliverable", reply_to=last)
             artifact = Artifact(project_id=self.project.project_id, key=f"department_{stage['key']}",
-                title=f"{stage['name']} · v{attempt}", author=stage["producer"], content=draft.message.text,
+                title=f"{stage['name']} · v{attempt}", author=stage["producer"],
+                content=extract_body(draft.message.text),
                 version=attempt, citations=draft.message.metadata.get("citations", []))
             if not self.db.save_artifact_if_project_active(artifact):
                 raise asyncio.CancelledError("Project cancelled before departmental output could be saved")
