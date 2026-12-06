@@ -1004,3 +1004,57 @@ pytest tests/  →  757 passed  (749 + 8 جدید)
   مسیر مدیا جداگانه تست شده (`visual_check`) ولی نه با این مدل بدل.
 * اگر اولین آزمون آمادگی شکست بخورد، **باید** دستی retry کنید
   (`POST /api/agents/{id}/readiness/retry`). این عمدی است، نه باگ.
+
+## باگ ۳ — حالت flat: گیت کیفیت همیشه reject می‌کرد (بررسی شد، محصول درست بود)
+
+در اجرای flat با مدل بدل، پروژه با «round budget exhausted (6 rounds)» شکست خورد
+و **۵ نسخهٔ پیاپی** رد شدند. علت در evaluation ثبت شده بود:
+
+```json
+{"validation_error": "invalid_score",
+ "gate_reasons": ["The QA model did not return an approve verdict.",
+   "criterion_1 (...): the QA score is missing or not a number from 0 to 10."]}
+```
+
+**این باگ محصول نبود.** گیت فیلد `criteria_scores` می‌خواهد (با `id`, `score`,
+`evidence` که باید **نقل قول واقعی** از آرتیفکت باشد)؛ بدل من `scores` می‌فرستاد.
+گیت **fail-closed** عمل کرد — دقیقاً همان چیزی که باید.
+
+پس از اصلاح بدل (خواندن `[[GOALS_JSON]]` و نقل‌قول خط واقعی آرتیفکت):
+
+```
+flat-real-2 → completed | verdict=approve | overall=9.0 | gate_reasons=[]
+              1 artifact، 0 نشتی
+```
+
+**درس:** گیت کیفیت در برابر مدل بدرفتار مقاوم است و اجازه نمی‌دهد امتیاز غایب
+به‌عنوان «قبول» تفسیر شود. این همان تضمینی است که یک بنیانگذار می‌خواهد.
+
+## ماتریس پوشش نهایی (اجرای زنده روی کد واقعی)
+
+| حالت | پروژه | آرتیفکت | آلودگی چت | گیت QA |
+|---|---|---|---|---|
+| departmental، پس از رفع | completed ۹/۹ | ۱۴ | ۰ | ۵ بار request_changes → approve |
+| departmental، prose خالص | completed ۹/۹ | ۲۱ | ۰ | ۳ بار دو-مرحله‌ای |
+| flat، بدل ناسازگار | failed (صحیح) | ۵ | ۰ | fail-closed |
+| flat، بدل سازگار | completed | ۱ | ۰ | approve 9.0 |
+
+## CI (commit `aa7ae86`)
+
+| workflow | نتیجه |
+|---|---|
+| test 3.10 / 3.11 / 3.12 (push) | ✅ |
+| test 3.10 / 3.11 / 3.12 (PR) | ✅ |
+| build-and-test | ✅ |
+| publish-preview | skipped (انتظار) |
+
+`pytest tests/` → **757 passed**
+
+## محدودیت صادقانهٔ این تست
+
+مدل استفاده‌شده **بدل** است، نه یک سرویس میزبانی‌شده. در این محیط نه کلید API
+وجود دارد و نه Ollama زندهٔ محلی، پس نتوانستم با GPT/Claude/Gemini واقعی اجرا کنم.
+بدل عمداً همان بدرفتاری‌های شناخته‌شده را تولید می‌کند (fence، prose، کامای آخر،
+طول، تأخیر، پاسخ غیر-JSON) و مسیرهای کد **همان مسیرهای واقعی** هستند
+(`build_llm` → `OpenAICompatibleLLM` → HTTP → `parse_json`/`extract_body`).
+اما تفاوت‌های کیفی یک مدل واقعی (نثر، استدلال، رعایت دقیق اسکیما) را نمی‌سنجد.
