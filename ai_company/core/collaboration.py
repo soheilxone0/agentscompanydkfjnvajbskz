@@ -1669,7 +1669,7 @@ keep each task description under 20 words. Return valid JSON without comments.""
             return artifact, "request_changes"
         # No length cap: a long deliverable is split into consecutive segments
         # and the QA model reviews every one, so nothing is silently dropped.
-        segments = review_chunks(artifact.content)
+        segments = review_chunks(artifact.content, limit=self._review_window(qa.agent_id))
         reviewed_text = artifact.content
         truncated = ("\nThe deliverable reached a provider output limit and may be incomplete."
                      if artifact_output_truncated else "")
@@ -1798,6 +1798,19 @@ keep each task description under 20 words. Return valid JSON without comments.""
                                   "findings": findings, "required_changes": changes,
                                   "evaluation_id": evaluation.evaluation_id, "overall": overall})
         return artifact, verdict
+
+    def _review_window(self, reviewer_id: str) -> int:
+        """Segment size for the reviewer's own model, not a global constant."""
+        from .evaluation import MAX_REVIEW_ARTIFACT_CHARS, review_window_for
+        from .llm import resolve_model_config
+        try:
+            agent = self.directory.get(reviewer_id)
+            cfg = resolve_model_config(self.settings, agent.model, self.db.get_company())
+            return review_window_for(cfg.context_window)
+        except Exception:
+            # A missing per-agent config must not change review semantics; the
+            # conservative default still reviews the whole document.
+            return MAX_REVIEW_ARTIFACT_CHARS
 
     def _write_artifact_file(self, artifact: Artifact) -> None:
         try:

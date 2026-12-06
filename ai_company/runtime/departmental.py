@@ -175,6 +175,21 @@ class DepartmentalRun:
             instructions=instructions, round_no=max(1, self.budget.rounds), budget=self.budget,
             purpose=purpose, reply_to=reply_to)
 
+    def _review_window(self, reviewer_id: str) -> int:
+        """Segment size for this reviewer's own model, not a global constant."""
+        from ..core.evaluation import review_window_for
+        from ..core.llm import resolve_model_config
+        try:
+            agent = self._agent(reviewer_id)
+            settings = getattr(self.service, "settings", None) or getattr(self.engine, "settings", None)
+            cfg = resolve_model_config(settings, agent.model, self.db.get_company())
+            return review_window_for(cfg.context_window)
+        except Exception:
+            # A missing per-agent config must not change review semantics; the
+            # conservative default still reviews the whole document.
+            from ..core.evaluation import MAX_REVIEW_ARTIFACT_CHARS
+            return MAX_REVIEW_ARTIFACT_CHARS
+
     async def _review(self, reviewer_id: str, room: Room, stage: Dict[str, Any], artifact: Artifact,
                       *, lane: str, output_truncated: bool) -> Dict[str, Any]:
         # There is no length cap: a long deliverable is split into consecutive
@@ -182,7 +197,7 @@ class DepartmentalRun:
         # document is read and nothing is silently dropped.
         if reviewer_id == artifact.author:
             raise GuardrailError("An author cannot independently approve their own departmental output")
-        segments = review_chunks(artifact.content)
+        segments = review_chunks(artifact.content, limit=self._review_window(reviewer_id))
         coverage_error = ""
         review_note = ""
         reviewed_parts: List[str] = []

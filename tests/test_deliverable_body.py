@@ -81,3 +81,31 @@ def test_a_reply_that_is_only_chatter_is_still_returned():
 def test_empty_input_is_empty():
     assert extract_body("") == ""
     assert extract_body("   \n\n ") == ""
+
+
+# ---------------------------------------------------- review window follows the model
+
+def test_review_window_grows_with_the_model_context_window():
+    """The segment cap comes from the configured model, not a fixed number."""
+    from ai_company.core.evaluation import MAX_REVIEW_ARTIFACT_CHARS, review_window_for
+
+    # No configured window, or one too small to trust: keep the default.
+    assert review_window_for(None) == MAX_REVIEW_ARTIFACT_CHARS
+    assert review_window_for(512) == MAX_REVIEW_ARTIFACT_CHARS
+    assert review_window_for(4096) == MAX_REVIEW_ARTIFACT_CHARS
+    # A larger model reads a larger slice per call.
+    assert review_window_for(32768) > review_window_for(8192) > MAX_REVIEW_ARTIFACT_CHARS
+    # Absurdly large windows are still bounded per call.
+    assert review_window_for(2_000_000) == 200_000
+
+
+def test_a_large_model_reads_a_46k_deliverable_in_fewer_calls():
+    """Same document, same coverage; only the number of review calls changes."""
+    from ai_company.core.evaluation import review_chunks
+
+    text = ("Paragraph about the campaign.\n\n" * 1600)[:46_000]
+    small = review_chunks(text, limit=6000)
+    large = review_chunks(text, limit=46_000)
+    assert len(small) > len(large)
+    for chunks in (small, large):
+        assert "".join(c[2] for c in chunks) == text

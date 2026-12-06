@@ -15,7 +15,28 @@ MAX_REVIEW_ARTIFACT_CHARS = 6000
 _MIN_REVIEW_CHUNK = 800
 
 
-def review_chunks(artifact_text: str, limit: int = MAX_REVIEW_ARTIFACT_CHARS) -> List[Tuple[int, int, str]]:
+def review_window_for(context_window: Optional[int]) -> int:
+    """How much of one deliverable a single review call may carry.
+
+    The review window follows the model the founder configured. A model with a
+    large context window gets a proportionally larger segment, so a capable
+    model reads more of the document in fewer calls; a small local model keeps
+    the conservative default instead of being sent a prompt it cannot hold.
+    The whole document is reviewed either way -- this only decides how many
+    calls that takes.
+    """
+    if not context_window or context_window < 2048:
+        return MAX_REVIEW_ARTIFACT_CHARS
+    # A conservative share of the window: the artifact, the rubric, the system
+    # prompt and the answer all have to fit, and characters are not tokens.
+    # ~4 characters per token, half the window reserved for the artifact, then
+    # a further halving for safety, never below the default and never above
+    # what even a very large model should receive in one review.
+    share = int(context_window * 4 * 0.25)
+    return max(MAX_REVIEW_ARTIFACT_CHARS, min(share, 200_000))
+
+
+def review_chunks(artifact_text: str, limit: Optional[int] = None) -> List[Tuple[int, int, str]]:
     """Split an artifact into consecutive, non-overlapping review segments.
 
     Every character of the artifact lands in exactly one segment, so the union
@@ -27,7 +48,7 @@ def review_chunks(artifact_text: str, limit: int = MAX_REVIEW_ARTIFACT_CHARS) ->
     text = artifact_text or ""
     if not text:
         return []
-    limit = max(_MIN_REVIEW_CHUNK, int(limit))
+    limit = max(_MIN_REVIEW_CHUNK, int(limit if limit is not None else MAX_REVIEW_ARTIFACT_CHARS))
     if len(text) <= limit:
         return [(0, len(text), text)]
     chunks: List[Tuple[int, int, str]] = []
@@ -59,7 +80,7 @@ def review_chunks(artifact_text: str, limit: int = MAX_REVIEW_ARTIFACT_CHARS) ->
 
 
 def review_artifact_excerpt(artifact_text: str, start: int = 0,
-                            limit: int = MAX_REVIEW_ARTIFACT_CHARS) -> Tuple[str, str]:
+                            limit: Optional[int] = None) -> Tuple[str, str]:
     """Return one review segment and the coverage note for the gate.
 
     The note is empty only when the segment really is the whole artifact. A
