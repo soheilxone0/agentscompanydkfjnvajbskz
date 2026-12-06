@@ -836,3 +836,14 @@ pytest tests/            749 passed
 
 این تست از قبل هم شکننده بود؛ فقط روی runner خوش‌شانس پاس می‌شد. حالا هر دو
 مسیر پوشش داده می‌شود.
+
+## وضعیت CI نهایی (commit `aea213c`)
+
+| workflow | 3.10 | 3.11 | 3.12 |
+|---|---|---|---|
+| CI (push) | ✅ | ✅ | ✅ |
+| CI (pull_request) | ✅ | ✅ | ✅ |
+| Windows x64 preview | — | ✅ | — |
+| build-and-test | ✅ | | |
+
+`pytest tests/` → **749 passed**
