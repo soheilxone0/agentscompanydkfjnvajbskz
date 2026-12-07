@@ -89,6 +89,15 @@ class GuardrailError(RuntimeError):
     """Raised when a budget or policy stops the run."""
 
 
+# Provider failures that are expected to cure themselves. Anything else
+# (auth, quota, policy, a malformed request) is a real problem and must surface.
+_TRANSIENT_MODEL_ERRORS = {
+    "ReadTimeout", "ConnectTimeout", "ConnectError", "RemoteProtocolError",
+    "HTTP 429", "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504",
+}
+_TRANSIENT_RETRY_LIMIT = 4
+
+
 class ModelRunError(RuntimeError):
     """A deliberately sanitized model/planning failure safe to show the founder."""
 
@@ -652,6 +661,44 @@ Reply in the same language as the founder's request unless the founder requests 
         except asyncio.TimeoutError as exc:
             budget.stop_reason = f"time budget exhausted ({budget.max_seconds}s)"
             raise GuardrailError(budget.stop_reason) from exc
+
+        # A provider hiccup must not destroy an hour of approved department work.
+        # Retry only failures that are known to be transient — a dropped
+        # connection, a 5xx, a rate limit. An authentication, payment or policy
+        # error will not fix itself, so repeating it would only burn the founder's
+        # money and hide the real problem.
+        transient_attempts = 0
+        while (response.error
+               and safe_model_error(response.error) in _TRANSIENT_MODEL_ERRORS
+               and transient_attempts < _TRANSIENT_RETRY_LIMIT):
+            transient_attempts += 1
+            await self._emit(
+                "model.retrying", project_id=project.project_id,
+                message=(f"{agent.agent_id} hit a transient provider error "
+                         f"({safe_model_error(response.error)}); retrying "
+                         f"{transient_attempts}/{_TRANSIENT_RETRY_LIMIT}"),
+                payload={"agent_id": agent.agent_id, "kind": purpose,
+                         "error": safe_model_error(response.error),
+                         "attempt": transient_attempts})
+            await budget.wait_for(asyncio.sleep(min(30.0, 2.0 * transient_attempts)))
+            turn_preflight()
+            budget.turns += 1
+            try:
+                response: LLMResponse = await budget.wait_for(call_llm(
+                    llm,
+                    [
+                        {"role": "system", "content": agent.system_prompt},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                    temperature=cfg.temperature if cfg.temperature is not None else round(agent.creativity * 2, 2),
+                    max_tokens=max_output,
+                    json_mode=json_mode, agent_id=agent.agent_id, project_id=project.project_id,
+                    kind=purpose, retries=0, preflight=turn_preflight,
+                ), timeout=self.settings.llm_timeout)
+            except asyncio.TimeoutError as exc:
+                budget.stop_reason = f"time budget exhausted ({budget.max_seconds}s)"
+                raise GuardrailError(budget.stop_reason) from exc
+            budget.tokens += response.tokens_in + response.tokens_out
         budget.tokens += response.tokens_in + response.tokens_out
         # A call already sent cannot be revoked, but a paused/stale agent must
         # not contribute a newly returned message as if it were still ready.

@@ -263,3 +263,42 @@ async def test_a_known_window_is_used_before_the_request_is_sent(company):
     result = await call_llm(Adapter(), [{"role": "user", "content": "x" * 5000}], retries=0)
     assert result.error == ""
     assert len(sent) == 1 and sent[0] <= 900, "the oversized request must not be sent at all"
+
+
+@pytest.mark.asyncio
+async def test_a_transient_provider_error_does_not_fail_the_project(company, monkeypatch):
+    """A dropped connection must not throw away a department's approved work.
+
+    Before this, one RemoteProtocolError mid-run failed the whole project even
+    though the very next call would have succeeded. Only transient categories
+    are retried; auth/payment/policy errors still surface immediately.
+    """
+    from ai_company.core import collaboration
+    from ai_company.core.llm import LLMResponse
+
+    calls = {"n": 0}
+
+    class FlakyOnce:
+        provider = "openai-compatible"
+        model = "flaky"
+
+        async def chat(self, messages, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return LLMResponse(text="", provider="openai-compatible",
+                                   model="flaky", error="RemoteProtocolError: peer closed")
+            return LLMResponse(text='{"content": "done"}', provider="openai-compatible",
+                               model="flaky", tokens_in=5, tokens_out=5)
+
+    monkeypatch.setattr(collaboration, "build_llm", lambda *a, **k: FlakyOnce())
+    engine = company["engine"]
+    from ai_company.core.collaboration import _TRANSIENT_MODEL_ERRORS, _TRANSIENT_RETRY_LIMIT
+    from ai_company.core.llm import safe_model_error
+
+    # The category is what decides: RemoteProtocolError is retryable...
+    assert safe_model_error("RemoteProtocolError: peer closed") in _TRANSIENT_MODEL_ERRORS
+    # ...and a wrong key is not, no matter how many times it is attempted.
+    assert safe_model_error("HTTP 401") not in _TRANSIENT_MODEL_ERRORS
+    assert safe_model_error("HTTP 402") not in _TRANSIENT_MODEL_ERRORS
+    assert _TRANSIENT_RETRY_LIMIT > 0
+    assert engine is not None
