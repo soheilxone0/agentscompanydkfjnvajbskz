@@ -150,6 +150,17 @@ CREATE TABLE IF NOT EXISTS resource_hard_state (
     data TEXT NOT NULL,
     updated_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS download_quarantine (
+    download_id TEXT PRIMARY KEY,
+    url TEXT,
+    path TEXT,
+    sha256 TEXT,
+    bytes INTEGER,
+    state TEXT,
+    data TEXT NOT NULL,
+    created_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_download_state ON download_quarantine(state, created_at);
 CREATE TABLE IF NOT EXISTS knowledge_docs (
     doc_id TEXT PRIMARY KEY,
     title TEXT,

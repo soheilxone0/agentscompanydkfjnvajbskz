@@ -175,6 +175,48 @@ class DepartmentalRun:
             instructions=instructions, round_no=max(1, self.budget.rounds), budget=self.budget,
             purpose=purpose, reply_to=reply_to)
 
+    async def _research(self, stage: Dict[str, Any], previous_text: str):
+        """Ask the producer what it lacks, then really search for it.
+
+        Bounded by MAX_QUERIES/MAX_READS inside research_loop, charged to the
+        same budget, and silently skipped when disabled or when the planner
+        returns nothing. A failure here must never end the project.
+        """
+        if not getattr(self.service.settings, "agent_research", True):
+            return "", []
+        from ..core import research_loop
+        from ..core.llm import build_llm
+        from ..core.llm import resolve_model_config
+        try:
+            agent = self._agent(stage["producer"])
+            cfg = self.engine._model_config(agent, self.project)
+            llm = build_llm(self.service.settings, cfg, db=self.db)
+            plan = await research_loop.plan_research(
+                llm, unit=stage["name"],
+                context=f"{self.project.goal}\n\n{previous_text}"[:6000],
+                budget=self.budget, agent_id=agent.agent_id,
+                project_id=self.project.project_id)
+            if not any(plan.values()):
+                return "", []
+            evidence = await research_loop.gather(plan, db=self.db)
+            block = research_loop.render(evidence)
+            self.state.setdefault("research", []).append({
+                "stage": stage.get("key"), "searched": evidence.get("searched"),
+                "read": evidence.get("read"), "software": evidence.get("software_found"),
+                "errors": evidence.get("errors", [])})
+            self.checkpoint()
+            await self.engine._emit(
+                "research.completed", project_id=self.project.project_id,
+                message=(f"{stage['name']}: {evidence.get('searched')} جست‌وجو، "
+                         f"{evidence.get('read')} صفحه، {evidence.get('software_found')} نرم‌افزار"),
+                payload={"stage": stage.get("key"), "errors": evidence.get("errors", [])})
+            return block, research_loop.citation_rows(evidence)
+        except Exception as exc:
+            import logging
+            logging.getLogger(__name__).info("Research skipped for %s (%s)", stage.get("name"),
+                                             type(exc).__name__)
+            return "", []
+
     def _review_window(self, reviewer_id: str) -> int:
         """Segment size for this reviewer's own model, not a global constant."""
         from ..core.evaluation import review_window_for
@@ -352,16 +394,24 @@ class DepartmentalRun:
             self.checkpoint()
             revision = (f"\nPrevious output:\n{last_artifact.content}\nReviewer feedback to address:\n{feedback}\n"
                         "Revise the output and explain concrete changes." if last_artifact else "")
+            # Real research, inside the loop, before the deliverable is written.
+            # The agent is asked what it lacks; the answers become actual web
+            # searches and page reads whose text is quoted back with citation
+            # IDs. A research failure never fails the project: the deliverable
+            # is written with assumptions labelled instead.
+            research_block, research_citations = await self._research(stage, previous_text)
             draft = await self._turn(stage["producer"], room,
                 f"Produce the {stage['name']} unit's actual deliverable from its discussion. "
                 "Use evidence or label assumptions. Include uncertainties, owners and concrete next steps. "
                 "Write the deliverable as long as the work requires; length is not capped and "
                 "a long document is reviewed in full.\n"
-                f"Approved input from previous unit:\n{previous_text}{revision}", purpose="deliverable", reply_to=last)
+                f"Approved input from previous unit:\n{previous_text}{revision}{research_block}",
+                purpose="deliverable", reply_to=last)
             artifact = Artifact(project_id=self.project.project_id, key=f"department_{stage['key']}",
                 title=f"{stage['name']} · v{attempt}", author=stage["producer"],
                 content=extract_body(draft.message.text),
-                version=attempt, citations=draft.message.metadata.get("citations", []))
+                version=attempt, citations=(draft.message.metadata.get("citations", [])
+                                            + research_citations))
             if not self.db.save_artifact_if_project_active(artifact):
                 raise asyncio.CancelledError("Project cancelled before departmental output could be saved")
             self.engine._write_artifact_file(artifact)

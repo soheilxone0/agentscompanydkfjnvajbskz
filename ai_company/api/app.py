@@ -417,6 +417,41 @@ def create_app() -> FastAPI:
         except DirectoryError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
+    @app.get("/api/agents/{agent_id}/practices", tags=["agents"])
+    async def get_learned_practices(agent_id: str,
+                                    x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+        """What this agent taught itself, where it came from, and how to undo it."""
+        service.auth.require_founder_or_session(x_founder_token)
+        try:
+            service.directory.get(agent_id)
+        except DirectoryError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        from ..strategies import MAX_LEARNED_PRACTICES, STRATEGIES
+        return {"agent_id": agent_id,
+                "catalogue": STRATEGIES,
+                "limit": MAX_LEARNED_PRACTICES,
+                "learned": service.engine.evolution.learned_practices(agent_id),
+                "note": ("Learned practices are model-written advice, capped in length and "
+                         "stripped of anything that could act as an instruction. Removing one "
+                         "takes effect on the next turn.")}
+
+    @app.delete("/api/agents/{agent_id}/practices/{practice_id}", tags=["agents"])
+    async def delete_learned_practice(agent_id: str, practice_id: str,
+                                      x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+        service.auth.require_founder_or_session(x_founder_token)
+        from ..strategies import PracticeRejected, validate_learned_practice  # noqa: F401
+        evolution = service.engine.evolution
+        rows = evolution.learned_practices(agent_id)
+        kept = [row for row in rows if row.get("id") != practice_id]
+        if len(kept) == len(rows):
+            raise HTTPException(status_code=404, detail="No such learned practice")
+        service.db.execute(
+            "INSERT INTO company (key, data) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET data=excluded.data",
+            (evolution.PRACTICES_KEY,
+             __import__("json").dumps({**(service.db.get_company(evolution.PRACTICES_KEY) or {}),
+                                       agent_id: kept}, ensure_ascii=False)))
+        return {"agent_id": agent_id, "removed": practice_id, "learned": kept}
+
     @app.patch("/api/agents/{agent_id}", tags=["agents"])
     async def patch_agent(agent_id: str, patch: AgentPatch,
                           x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:

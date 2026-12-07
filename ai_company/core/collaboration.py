@@ -31,6 +31,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from pydantic import BaseModel, Field
 
+from ..strategies import learned_block as _learned_block
 from ..models import (
     AgentProfile, AgentStatus, ApprovalRequest, Artifact, Decision, DecisionStatus, Evaluation, EventRecord, Intent, Message,
     ModelConfig, Project, ProjectStatus, Room, Stance, Task, TaskStatus, now_ts,
@@ -650,7 +651,7 @@ Reply in the same language as the founder's request unless the founder requests 
             response: LLMResponse = await budget.wait_for(call_llm(
                 llm,
                 [
-                    {"role": "system", "content": agent.system_prompt},
+                    {"role": "system", "content": agent.system_prompt + _learned_block(self.db, agent.agent_id)},
                     {"role": "user", "content": user_prompt},
                 ],
                 temperature=cfg.temperature if cfg.temperature is not None else round(agent.creativity * 2, 2),
@@ -687,7 +688,7 @@ Reply in the same language as the founder's request unless the founder requests 
                 response: LLMResponse = await budget.wait_for(call_llm(
                     llm,
                     [
-                        {"role": "system", "content": agent.system_prompt},
+                        {"role": "system", "content": agent.system_prompt + _learned_block(self.db, agent.agent_id)},
                         {"role": "user", "content": user_prompt},
                     ],
                     temperature=cfg.temperature if cfg.temperature is not None else round(agent.creativity * 2, 2),

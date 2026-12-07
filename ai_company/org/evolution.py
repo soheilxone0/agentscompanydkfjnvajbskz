@@ -11,11 +11,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import uuid
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence
 
 from ..models import AgentProfile, AgentStatus, Decision, EvolutionAttempt, EvolutionRecord, Project, Task, now_ts
-from ..strategies import MAX_ACTIVE_STRATEGIES, STRATEGIES
+from ..strategies import (MAX_ACTIVE_STRATEGIES, MAX_LEARNED_PRACTICES, STRATEGIES,
+                          PracticeRejected, catalogue_for, validate_learned_practice)
 from ..core.bus import EventBus, IntentTracker, get_tracker
 from ..core.config import Settings, get_settings
 from ..core.db import Database, get_db
@@ -164,8 +166,42 @@ class EvolutionEngine:
         self._mirror_after_commit(current.agent_id)
         return record
 
+    PRACTICES_KEY = "learned_practices"
+
+    def learned_practices(self, agent_id: str) -> List[Dict[str, str]]:
+        """This agent's own practices, in the order they were learned."""
+        try:
+            stored = (self.db.get_company(self.PRACTICES_KEY) or {}).get(agent_id) or []
+            return [row for row in stored if isinstance(row, dict) and row.get("text")]
+        except Exception:
+            return []
+
+    def learn_practice(self, agent_id: str, text: str, *, evidence: str = "",
+                       project_id: str = "") -> Dict[str, str]:
+        """Store one validated practice. Rejection is a normal outcome."""
+        cleaned = validate_learned_practice(text)
+        current = self.learned_practices(agent_id)
+        # A duplicate is not new learning; do not grow the list.
+        if any(row.get("text") == cleaned for row in current):
+            raise PracticeRejected("already learned")
+        if len(current) >= MAX_LEARNED_PRACTICES:
+            # Drop the oldest: the list is a working set, not an archive.
+            current = current[1:]
+        row = {"id": f"learned:{uuid.uuid4().hex[:10]}", "text": cleaned,
+               "evidence": (evidence or "")[:300], "project_id": project_id,
+               "learned_at": now_ts()}
+        current.append(row)
+        stored = dict(self.db.get_company(self.PRACTICES_KEY) or {})
+        stored[agent_id] = current
+        self.db.execute(
+            "INSERT INTO company (key, data) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET data=excluded.data",
+            (self.PRACTICES_KEY, json.dumps(stored, ensure_ascii=False)))
+        return row
+
     @staticmethod
-    def _prompt(agent: AgentProfile, evidence: List[Dict[str, Any]]) -> str:
+    def _prompt(agent: AgentProfile, evidence: List[Dict[str, Any]],
+                catalogue: Optional[Dict[str, str]] = None) -> str:
         # Avoid offering impossible actions in the example; the validator
         # remains authoritative over every model-proposed change.
         if agent.learning_strategies:
@@ -192,13 +228,25 @@ class EvolutionEngine:
                 '"evidence_message_id":"message ID","rationale":"short reason"}]}. '
                 + removal + 'Use {"changes":[]} for no change.\n'
                 f"CURRENT_STRATEGIES_JSON: {json.dumps(agent.learning_strategies, ensure_ascii=False, separators=(',', ':'))}\n"
-                f"CATALOGUE_JSON: {json.dumps(STRATEGIES, ensure_ascii=False, separators=(',', ':'))}\n"
+                f"CATALOGUE_JSON: {json.dumps(catalogue or STRATEGIES, ensure_ascii=False, separators=(',', ':'))}\n"
+                "You may instead propose ONE new practice if the evidence shows a repeating "
+                "mistake the catalogue does not cover. Write it as a single sentence under 220 "
+                'characters, advice about how to work, with no URL, no quotation and no '
+                'instruction about identity, tools or credentials. '
+                'Return it as {"new_practice":"sentence"} instead of a strategy_id. '
+                'A rejected proposal costs nothing; an invented one is discarded.\n'
                 f"YOUR_EVIDENCE_JSON: {json.dumps(evidence, ensure_ascii=False, separators=(',', ':'))}\n")
 
     @staticmethod
     def _validate_changes(data: Dict[str, Any], baseline: AgentProfile,
-                          allowed_ids: set[str]) -> tuple[str, List[Dict[str, str]], List[str]]:
+                          allowed_ids: set[str],
+                          catalogue: Optional[Dict[str, str]] = None) -> tuple[str, List[Dict[str, str]], List[str]]:
         raw = data.get("changes")
+        if isinstance(data.get("new_practice"), str) and not raw:
+            # A proposed practice is not a catalogue change; it is validated and
+            # stored by learn_practice. Marking it 'applied' here would claim the
+            # agent's instructions changed, which they did not.
+            return "no_change", [], list(baseline.learning_strategies)
         if not isinstance(raw, list) or len(raw) > 2:
             return "invalid", [], list(baseline.learning_strategies)
         current, changes = list(baseline.learning_strategies), []
@@ -208,7 +256,7 @@ class EvolutionEngine:
                 return "invalid", [], list(baseline.learning_strategies)
             action, key, evidence_id = item.get("action"), item.get("strategy_id"), item.get("evidence_message_id")
             if (not isinstance(action, str) or action not in {"add", "remove"}
-                    or not isinstance(key, str) or key not in STRATEGIES
+                    or not isinstance(key, str) or key not in (catalogue or STRATEGIES)
                     or not isinstance(evidence_id, str) or evidence_id not in allowed_ids or key in seen):
                 return "invalid", [], list(baseline.learning_strategies)
             seen.add(key)
@@ -309,7 +357,22 @@ class EvolutionEngine:
             if truncated is True:
                 self._finish_attempt(attempt, "invalid", "model response reached a known output limit")
                 return None, "truncated model response"
-            state, changes, strategies = self._validate_changes(parse_json(str(raw), {}), baseline, allowed)
+            parsed = parse_json(str(raw), {})
+            catalogue = catalogue_for(agent_learned=self.learned_practices(baseline.agent_id))
+            state, changes, strategies = self._validate_changes(parsed, baseline, allowed, catalogue)
+            # A proposed practice is learned separately from, and in addition to,
+            # catalogue changes. Rejection is expected and never fails the project.
+            learned_note = ""
+            proposal = parsed.get("new_practice") if isinstance(parsed, dict) else None
+            if isinstance(proposal, str) and proposal.strip():
+                try:
+                    row = self.learn_practice(
+                        baseline.agent_id, proposal,
+                        evidence=(changes[0]["evidence_message_id"] if changes else ""),
+                        project_id=project.project_id)
+                    learned_note = f"learned practice {row['id']}"
+                except PracticeRejected as exc:
+                    learned_note = f"practice rejected ({exc})"
             if state != "applied":
                 self._finish_attempt(attempt, state, "no valid change" if state == "no_change" else "invalid strategy or evidence")
                 return None, state
