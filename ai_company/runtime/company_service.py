@@ -23,7 +23,8 @@ from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field
 
 from ..core.bus import get_bus
-from ..core.collaboration import BudgetState, CollaborationEngine, GuardrailError, ModelRunError, get_engine
+from ..core.collaboration import (UNLIMITED, BudgetState, CollaborationEngine, GuardrailError,
+                                  ModelRunError, get_engine)
 from ..core.config import Settings, get_settings
 from ..core.db import Database, get_db
 from ..core.knowledge import get_knowledge
@@ -105,7 +106,8 @@ class CompanyService:
                        constraints: Optional[List[str]] = None,
                        team: Optional[List[str]] = None,
                        goals: Optional[List[Any]] = None,
-                       execution_mode: str = "local", workflow_mode: str = "flat", persist: bool = True) -> Project:
+                       execution_mode: str = "local", workflow_mode: str = "flat", persist: bool = True,
+                       budget: Optional[Dict[str, Any]] = None) -> Project:
         if not goal or not goal.strip():
             raise ValueError("goal is required")
         from ..core.evaluation import normalize_goals
@@ -127,7 +129,7 @@ class CompanyService:
             constraints=constraints or [],
             team=selected, goals=normalize_goals(goals or []),
             metadata={"execution_mode": execution_mode, "workflow_mode": workflow_mode},
-            budget=self.resources.project_budget(),
+            budget=self._project_budget_override(budget),
         )
         if persist:
             self.db.save_project(project)
@@ -207,6 +209,29 @@ class CompanyService:
         return project
 
     # ==================================================================== runs
+    def _project_budget_override(self, requested: Optional[Dict[str, Any]]) -> Dict[str, int]:
+        """The four caps a project starts with.
+
+        A founder asking for an open-ended run sends ``-1`` (UNLIMITED) for the
+        dimensions they do not want bounded. Anything omitted keeps the server
+        default, and a zero is rejected here rather than silently becoming a
+        default that hides a typo.
+        """
+        caps = dict(self.resources.project_budget())
+        for key in ("max_rounds", "max_turns", "max_seconds", "max_tokens"):
+            if not requested or key not in requested or requested[key] is None:
+                continue
+            value = int(requested[key])
+            if value == 0:
+                raise ValueError(f"{key}=0 means no work at all; use -1 for no limit")
+            if value < UNLIMITED:
+                raise ValueError(f"{key} cannot be less than {UNLIMITED}")
+            caps[key] = value
+        # No dimension is forced to stay bounded: a founder who asks for an
+        # entirely open-ended run gets one. Cancel, pause and the founder's own
+        # stop action are the boundary, and none of them depends on these caps.
+        return caps
+
     def budget_for(self, project: Project) -> BudgetState:
         budget = project.budget or {}
         def limit(key: str, default: int) -> int:
@@ -256,6 +281,50 @@ class CompanyService:
             raise ProjectConfigurationError(
                 "Document intake was already started; inspect its report and use explicit continuation only when eligible")
 
+    # Bounded retries for a project that stopped only because a wall-clock
+    # or turn limit ran out. Unlimited runs still need an escape hatch: a
+    # provider that is down must not be retried for a day.
+    AUTO_CONTINUE_ATTEMPTS = 6
+    AUTO_CONTINUE_BACKOFF = 5.0
+
+    def _renewed_budget(self, project: Project, previous: BudgetState) -> BudgetState:
+        """A fresh allowance for the next pass of an open-ended run.
+
+        Counters restart because the previous pass ended; the unlimited
+        dimensions stay unlimited, and a bounded dimension keeps its original
+        value so the founder's cap still means something across passes.
+        """
+        fresh = self.budget_for(project)
+        fresh.rounds = previous.rounds
+        fresh.turns = previous.turns
+        fresh.tokens = previous.tokens
+        fresh.uncertain_reserved_tokens = previous.uncertain_reserved_tokens
+        for name in ("max_turns", "max_seconds", "max_tokens"):
+            if getattr(previous, name) == UNLIMITED:
+                setattr(fresh, name, UNLIMITED)
+        return fresh
+
+    def _should_auto_continue(self, project: Project, budget: BudgetState) -> bool:
+        """Resume automatically only when the *system* stopped a healthy run.
+
+        A failure (provider error, guardrail, configuration) is never retried
+        this way: silently repeating a failing call would bill the founder for
+        something that did not work.
+        """
+        if not getattr(self.settings, "auto_continue", True):
+            return False
+        reason = (project.stop_reason or "").lower()
+        if not any(marker in reason for marker in (
+                "budget exhausted", "round budget", "turn budget", "time budget", "token budget")):
+            return False
+        if project.status not in {ProjectStatus.REVIEW, ProjectStatus.FAILED}:
+            return False
+        # Only when the founder asked for an open-ended run: every cap that
+        # actually bound has to be the unlimited sentinel.
+        open_ended = any(cap == UNLIMITED for cap in
+                         (budget.max_turns, budget.max_seconds, budget.max_tokens))
+        return open_ended
+
     async def run_project_async(self, project: Project, request_text: Optional[str] = None,
                                 plan: Optional[Dict[str, Any]] = None,
                                 workspace_run_id: Optional[str] = None) -> Project:
@@ -277,8 +346,17 @@ class CompanyService:
             workspace_run_id = self._claim_workspace_run(project)
         claim_state = "failed"
         try:
-            if min(budget.max_rounds, budget.max_turns, budget.max_seconds, budget.max_tokens) < 1:
-                raise GuardrailError("Project budgets must all be positive")
+            # Zero fails closed (no allowance at all). UNLIMITED (-1) is the
+            # founder's explicit open-ended run and is allowed on turns, time
+            # and tokens. A negative value other than the sentinel is a mistake.
+            caps = {"max_rounds": budget.max_rounds, "max_turns": budget.max_turns,
+                    "max_seconds": budget.max_seconds, "max_tokens": budget.max_tokens}
+            for name, value in caps.items():
+                if value < 0 and value != UNLIMITED:
+                    raise GuardrailError(f"Project budget {name} cannot be negative")
+                if value == 0:
+                    raise GuardrailError("Project budgets must all be positive; use -1 for no limit")
+
             if plan is not None and (project.metadata.get("ceo_intake") or {}).get("document_id"):
                 raise GuardrailError("A supplied plan cannot bypass founder document processing")
             try:
@@ -299,6 +377,37 @@ class CompanyService:
                 result = await DepartmentalRun(self, project, budget).run(request_text, plan=plan)
             else:
                 result = await self.engine.run_project(project, request_text, plan=plan, budget=budget)
+            # An open-ended run that stopped on a wall-clock or turn limit is
+            # continued, not failed. Each attempt gets a fresh allowance, so a
+            # 24-hour job can finish however many passes it needs; the number of
+            # automatic resumes is bounded so a broken provider is not retried
+            # forever, and only exhaustion (never an error) reaches this path.
+            continues = 0
+            while (self._should_auto_continue(result, budget)
+                   and continues < self.AUTO_CONTINUE_ATTEMPTS):
+                continues += 1
+                await get_bus().publish(
+                    "project.continuing", project_id=project.project_id,
+                    message=f"Continuing without limits (pass {continues + 1}) after: {result.stop_reason}"[:300])
+                await asyncio.sleep(min(60.0, self.AUTO_CONTINUE_BACKOFF * continues))
+                budget = self._renewed_budget(project, budget)
+                self._budgets[project.project_id] = budget
+                current = self.get_project(project.project_id)
+                current.status = ProjectStatus.RUNNING
+                current.stop_reason = ""
+                current.metadata.setdefault("auto_continue", []).append(
+                    {"pass": continues + 1, "after": result.stop_reason[:200], "at": now_ts()})
+                self.db.save_project(current)
+                project = current
+                if plan is not None and project.metadata.get("execution_mode") == MODE:
+                    runtime = WorkspaceAgentRun(self, project, budget, workspace_run_id or "")
+                    self._workspace_runtimes[project.project_id] = runtime
+                    result = await runtime.run(request_text, supplied_plan=plan)
+                elif project.metadata.get("workflow_mode") == "departmental":
+                    from .departmental import DepartmentalRun
+                    result = await DepartmentalRun(self, project, budget).run(request_text, plan=plan)
+                else:
+                    result = await self.engine.run_project(project, request_text, plan=plan, budget=budget)
             if result.status not in {ProjectStatus.PLANNING, ProjectStatus.RUNNING}:
                 self.db.finish_paused_project(result)
             claim_state = "completed" if result.status == ProjectStatus.COMPLETED else "failed"

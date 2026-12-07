@@ -14,7 +14,7 @@ import uuid
 from typing import Any, Dict, List, Optional
 
 from ..models import AgentStatus, Project, new_id, now_ts
-from .collaboration import BudgetState, GuardrailError
+from .collaboration import BudgetState, GuardrailError, _NO_TOKEN_CAP
 from .llm import build_llm, call_llm, model_output_truncated, safe_model_error
 from .document_retry import (MAX_AUTOMATIC_RETRIES, RETRY_BACKOFF_SECONDS, account_response,
                              account_timeout, retryable_error)
@@ -349,8 +349,9 @@ class DocumentStudy:
                         "Quote or name their chunk and page, and identify uncertainty and missing evidence. "
                         "Do not invent sources or claim to have seen pages not provided. Be concise but preserve concrete details.\n" + source)
                     input_upper = len((agent.system_prompt + prompt).encode("utf-8")) + 256
-                    remaining = budget.max_tokens - budget.tokens
-                    window = min(remaining, cfg.context_window or remaining)
+                    remaining = budget.tokens_left()
+                    window = (min(remaining, cfg.context_window or remaining) if remaining != float("inf")
+                  else (cfg.context_window or _NO_TOKEN_CAP))
                     max_output = min(cfg.max_tokens or self.settings.llm_max_tokens,
                                      self.settings.llm_max_tokens, window - input_upper)
                     if max_output <= 0:

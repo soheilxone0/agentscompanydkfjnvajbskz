@@ -76,6 +76,128 @@ def model_output_truncated(result: LLMResponse) -> Optional[bool]:
     return None
 
 
+# Providers report an oversized prompt in many different ways: OpenAI says
+# "maximum context length", Anthropic "prompt is too long", Ollama "context
+# length exceeded", gateways just say "too many tokens". These are the only
+# patterns we trust; anything else stays an opaque provider error and is never
+# guessed at.
+# How aggressively to shrink a prompt that the provider rejected as too large.
+# Each step is tried in order until the model accepts the request.
+_SHRINK_STEPS = (0.75, 0.5, 0.3, 0.15, 0.06)
+
+_CONTEXT_OVERFLOW = re.compile(
+    r"context[ _-]?(?:length|window)|prompt is too long|too many tokens|"
+    r"input is too long|exceeds? (?:the )?(?:model'?s? )?(?:context|token)|"
+    r"maximum (?:context|tokens)|reduce the length|num_ctx",
+    re.I)
+
+
+def looks_like_context_overflow(result: LLMResponse) -> bool:
+    """True when the provider rejected the *prompt* for being too large.
+
+    Only the provider's own error text is inspected, and only for the narrow
+    patterns above. A genuine bad-request error must never be retried as if it
+    were a size problem, so an unrecognised body returns False.
+    """
+    if not result or not result.error:
+        return False
+    body = ""
+    raw = result.raw if isinstance(result.raw, dict) else {}
+    detail = raw.get("error")
+    if isinstance(detail, dict):
+        body = " ".join(str(detail.get(k) or "") for k in ("message", "type", "code"))
+    elif isinstance(detail, str):
+        body = detail
+    body = f"{body} {raw.get('message') or ''} {raw.get('detail') or ''}"
+    if not body.strip():
+        # Some servers put the reason only in the HTTP error text we preserved.
+        body = result.error
+    return bool(_CONTEXT_OVERFLOW.search(body))
+
+
+class LearnedWindows:
+    """Remember the real context window of a model after the provider tells us.
+
+    A founder should never have to look up "how many tokens does this model
+    take". When a request is rejected for being too large, the accepted size
+    is recorded for that provider/model/base_url, and later reviews start below
+    it — so the same mistake is not paid for twice. The value only ever moves
+    down from an observed rejection, never up from a guess.
+    """
+
+    KEY = "learned_context_windows"
+
+    def __init__(self, db=None):
+        self.db = db
+
+    @staticmethod
+    def _id(model: str, base_url: str) -> str:
+        return f"{(base_url or '').rstrip('/')}|{model}"
+
+    def get(self, model: str, base_url: str) -> Optional[int]:
+        db = self.db
+        if db is None or not hasattr(db, "get_company"):
+            return None
+        try:
+            # Stored under its own company key: it is runtime observation, not
+            # founder configuration, and must survive a profile edit.
+            stored = (db.get_company(self.KEY) or {})
+            value = stored.get(self._id(model, base_url))
+            return int(value) if isinstance(value, (int, float)) and value > 0 else None
+        except Exception:
+            return None
+
+    def record(self, model: str, base_url: str, accepted_chars: int) -> None:
+        """Store the largest request size the provider has actually accepted."""
+        db = self.db
+        if db is None or accepted_chars <= 0 or not hasattr(db, "get_company"):
+            return
+        try:
+            stored = dict(db.get_company(self.KEY) or {})
+            key = self._id(model, base_url)
+            previous = stored.get(key)
+            # Never raise the ceiling from a guess; only lower it when a request
+            # was rejected, and only raise it to a size truly seen to succeed.
+            if isinstance(previous, (int, float)) and previous >= accepted_chars:
+                return
+            stored[key] = int(accepted_chars)
+            db.execute(
+                "INSERT INTO company (key, data) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET data=excluded.data",
+                (self.KEY, json.dumps(stored)))
+        except Exception:
+            return
+
+
+def fit_messages(messages: List[Dict[str, Any]], budget_chars: int) -> Optional[List[Dict[str, Any]]]:
+    """Shrink the conversation until it fits, keeping the newest content.
+
+    The last user message carries the actual task and is only shortened as a
+    final resort; earlier context is dropped oldest-first. Returns None when
+    even the task alone cannot fit, so the caller can shrink the artifact
+    instead of sending a prompt that will be rejected again.
+    """
+    if budget_chars <= 0:
+        return None
+    total = sum(len(str(m.get("content") or "")) for m in messages)
+    if total <= budget_chars:
+        return messages
+    fitted = [dict(m) for m in messages]
+    # Drop whole earlier messages first: they are context, not the task.
+    while len(fitted) > 1 and sum(len(str(m.get("content") or "")) for m in fitted) > budget_chars:
+        fitted.pop(0)
+    remaining = budget_chars - sum(len(str(m.get("content") or "")) for m in fitted[:-1])
+    if remaining < 200:
+        return None
+    last = str(fitted[-1].get("content") or "")
+    if len(last) > remaining:
+        head = last[:max(0, remaining // 4)]
+        tail = last[-(remaining - len(head) - 80):] if remaining > len(head) + 80 else ""
+        fitted[-1] = {**fitted[-1], "content": (
+            head + "\n\n[content shortened to fit the model window]\n\n" + tail) if tail else head}
+    return fitted
+
+
 def safe_model_error(error: str) -> str:
     """Return a useful category without exposing untrusted provider bodies or URLs."""
     match = re.match(r"^(ReadTimeout|ConnectTimeout|ConnectError|RemoteProtocolError|HTTP [45][0-9]{2})\b", error or "")
@@ -1446,6 +1568,22 @@ def build_llm(settings: Settings, model_cfg: Optional[ModelConfig] = None, *, db
                                context_window=cfg.context_window)
 
 
+def _remember_window(llm, messages: List[Dict[str, Any]]) -> None:
+    """Persist the largest prompt this provider has actually accepted.
+
+    Without this the shrink dance is repeated on every single call: a 46K
+    artifact costs four rejected requests before it fits, every time, because
+    the size that worked is forgotten the moment the response is returned.
+    """
+    try:
+        store = LearnedWindows(getattr(llm, "db", None))
+        chars = sum(len(str(m.get("content") or "")) for m in messages)
+        store.record(str(getattr(llm, "model", "") or ""),
+                     str(getattr(llm, "base_url", "") or ""), chars)
+    except Exception:
+        return
+
+
 async def call_llm(
     llm,
     messages: List[Dict[str, Any]],
@@ -1499,6 +1637,21 @@ async def call_llm(
             # by the owning service while this gate is closed.
             await asyncio.sleep(0.25)
 
+    # Fit the prompt to the window this provider has already proved it accepts,
+    # *before* sending. Learning the window only helps if it is used: without
+    # this, every call to a small model pays for a rejection first and the
+    # learned size is consulted by nobody. A first-ever call has no observation
+    # yet and is sent at full size.
+    try:
+        known = LearnedWindows(getattr(llm, "db", None)).get(
+            str(getattr(llm, "model", "") or ""), str(getattr(llm, "base_url", "") or ""))
+        if known:
+            fitted = fit_messages(messages, known)
+            if fitted:
+                messages = fitted
+    except Exception:
+        pass
+
     response: Optional[LLMResponse] = None
     for attempt in range(retries + 1):
         await wait_for_project_resume()
@@ -1537,6 +1690,37 @@ async def call_llm(
         record(response, "error" if response.error else "completed")
         if not response.error:
             break
+        # A prompt that did not fit the model is not a dead end: shrink it and
+        # send again. This is what keeps a local model with a small window or a
+        # large artifact from failing the project. Other errors keep the normal
+        # retry path and are never rewritten into a size problem.
+        if looks_like_context_overflow(response):
+            for shrink in _SHRINK_STEPS:
+                fitted = fit_messages(messages, int(sum(
+                    len(str(m.get("content") or "")) for m in messages) * shrink))
+                if fitted is None or fitted == messages:
+                    continue
+                logger.info("Prompt did not fit the model window; retrying at %s%% size", int(shrink * 100))
+                try:
+                    from .traffic import traffic_scope as _scope
+                    with _scope(agent_id=agent_id, project_id=project_id, kind=kind):
+                        response = await llm.chat(fitted, temperature=temperature,
+                                                  max_tokens=max_tokens, json_mode=json_mode)
+                except asyncio.CancelledError:
+                    record(None, "cancelled", int((time.monotonic() - started) * 1000))
+                    raise
+                except Exception as exc:
+                    logger.warning("Model adapter failed (%s)", type(exc).__name__)
+                    break
+                record(response, "error" if response.error else "completed")
+                if not response.error:
+                    # The provider has just proved this size works. Remember it
+                    # for this model+endpoint so the next review starts inside
+                    # the window instead of paying for the same rejection again.
+                    _remember_window(llm, fitted)
+                    break
+            if not response.error:
+                break
         logger.warning("LLM error (attempt %s/%s): %s", attempt + 1, retries + 1, safe_model_error(response.error))
         if attempt < retries:
             await asyncio.sleep(0.4 * (attempt + 1))

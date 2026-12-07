@@ -11,7 +11,7 @@ import asyncio
 import json
 from typing import Any, Dict, List, Optional
 
-from ..core.collaboration import BudgetState, GuardrailError
+from ..core.collaboration import UNLIMITED, BudgetState, GuardrailError
 from ..core.evaluation import normalize_goals, review_chunks
 from ..core.llm import extract_body, parse_json
 from ..models import AgentStatus, Artifact, Evaluation, Project, ProjectStatus, Room, Task, TaskStatus, now_ts
@@ -178,11 +178,16 @@ class DepartmentalRun:
     def _review_window(self, reviewer_id: str) -> int:
         """Segment size for this reviewer's own model, not a global constant."""
         from ..core.evaluation import review_window_for
-        from ..core.llm import resolve_model_config
+        from ..core.llm import LearnedWindows, resolve_model_config
         try:
             agent = self._agent(reviewer_id)
             settings = getattr(self.service, "settings", None) or getattr(self.engine, "settings", None)
             cfg = resolve_model_config(settings, agent.model, self.db.get_company())
+            # A size the provider has already accepted beats any configured
+            # number; otherwise use whatever window the model declares.
+            learned = LearnedWindows(self.db).get(cfg.model, cfg.base_url or "")
+            if learned and learned >= 2048:
+                return learned
             return review_window_for(cfg.context_window)
         except Exception:
             # A missing per-agent config must not change review semantics; the
@@ -334,8 +339,13 @@ class DepartmentalRun:
 
         feedback = ""
         last_artifact: Optional[Artifact] = None
-        # max_rounds is a configurable revision budget, not a roster cap.
-        for attempt in range(1, max(1, self.budget.max_rounds) + 1):
+        # max_rounds is a configurable revision budget, not a roster cap. When
+        # the founder removes it (UNLIMITED) revision continues until the work is
+        # approved, so a local model that needs more attempts is not cut short.
+        attempt = 0
+        while (self.budget.max_rounds == UNLIMITED
+               or attempt < max(1, self.budget.max_rounds)):
+            attempt += 1
             self.budget.rounds = max(self.budget.rounds, attempt)
             stage["attempts"] = attempt
             stage["status"] = "in_progress" if attempt == 1 else "needs_revision"

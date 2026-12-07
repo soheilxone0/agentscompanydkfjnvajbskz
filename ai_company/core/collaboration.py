@@ -93,6 +93,18 @@ class ModelRunError(RuntimeError):
     """A deliberately sanitized model/planning failure safe to show the founder."""
 
 
+# A founder who wants the company to keep working overnight sets a dimension
+# to this value instead of guessing a number that might stop the work halfway.
+# Cancellation, pause and the founder's own stop action are unaffected: they do
+# not depend on these counters.
+UNLIMITED = -1
+
+# When a founder removes the token cap the remaining allowance is infinite, but
+# prompt windows are still sized against a number. This stands in for "as much
+# as the model's own window allows" and is far above any real context window.
+_NO_TOKEN_CAP = 10 ** 9
+
+
 class BudgetState(BaseModel):
     max_rounds: int = 6
     max_turns: int = 80
@@ -110,6 +122,23 @@ class BudgetState(BaseModel):
     def elapsed(self) -> float:
         now = self.paused_at if self.paused_at is not None else time.monotonic()
         return max(0.0, now - self.started_at - self.paused_seconds)
+
+    def seconds_left(self) -> float:
+        """Remaining wall clock, or infinity when the founder removed the cap.
+
+        Every deadline in the engine funnels through here: with a raw ``-1``
+        cap, ``max_seconds - elapsed`` is negative on the first check and an
+        open-ended run would abort before doing any work.
+        """
+        if self.max_seconds == UNLIMITED:
+            return float("inf")
+        return self.max_seconds - self.elapsed()
+
+    def tokens_left(self) -> float:
+        """Remaining token allowance, or infinity when no cap was set."""
+        if self.max_tokens == UNLIMITED:
+            return float("inf")
+        return self.max_tokens - self.tokens - self.uncertain_reserved_tokens
 
     def pause(self) -> None:
         if self.paused_at is None:
@@ -129,7 +158,8 @@ class BudgetState(BaseModel):
                 active_elapsed = self.elapsed()
                 per_call_remaining = (timeout - (active_elapsed - started_elapsed)
                                       if timeout is not None else float("inf"))
-                budget_remaining = self.max_seconds - active_elapsed
+                budget_remaining = (float("inf") if self.max_seconds == UNLIMITED
+                                    else self.max_seconds - active_elapsed)
                 if self.paused_at is None and min(per_call_remaining, budget_remaining) <= 0:
                     task.cancel()
                     await asyncio.gather(task, return_exceptions=True)
@@ -139,7 +169,8 @@ class BudgetState(BaseModel):
                 done, _ = await asyncio.wait({task}, timeout=wait_seconds)
                 if done:
                     if self.paused_at is None and (self.elapsed() - started_elapsed > (timeout if timeout is not None else float("inf"))
-                                                    or self.elapsed() > self.max_seconds):
+                                                    or (self.max_seconds != UNLIMITED
+                                                        and self.elapsed() > self.max_seconds)):
                         raise asyncio.TimeoutError
                     return task.result()
         except BaseException:
@@ -149,11 +180,14 @@ class BudgetState(BaseModel):
 
     def check(self) -> Optional[str]:
 
-        if self.turns >= self.max_turns:
+        # UNLIMITED is an explicit sentinel, not zero. Zero still means "no
+        # allowance" and fails closed before any paid work, which is a safety
+        # property the rest of the system relies on.
+        if self.max_turns != UNLIMITED and self.turns >= self.max_turns:
             return f"turn budget exhausted ({self.max_turns} turns)"
-        if self.tokens >= self.max_tokens:
+        if self.max_tokens != UNLIMITED and self.tokens >= self.max_tokens:
             return f"token budget exhausted ({self.max_tokens} tokens)"
-        if self.elapsed() >= self.max_seconds:
+        if self.max_seconds != UNLIMITED and self.elapsed() >= self.max_seconds:
             return f"time budget exhausted ({self.max_seconds}s)"
         return None
 
@@ -552,8 +586,10 @@ Reply in the same language as the founder's request unless the founder requests 
         # Keep the current request intact; reclaim optional context before
         # refusing. UTF-8 bytes are a conservative upper estimate, not a
         # tokenizer or provider billing guarantee.
-        remaining = budget.max_tokens - budget.tokens
-        call_window = min(remaining, cfg.context_window or remaining)
+        remaining = budget.tokens_left()
+        call_window = (min(remaining, cfg.context_window or remaining) if remaining != float("inf")
+                  else (cfg.context_window or _NO_TOKEN_CAP)) if remaining != float("inf") \
+            else (cfg.context_window or _NO_TOKEN_CAP)
         output_limit = min(cfg.max_tokens or self.settings.llm_max_tokens, call_window)
         optional = ["conversation", "episodic_memory", "shared_memory", "knowledge", "apps", "founder_evidence", "founder_document"]
         while True:
@@ -995,7 +1031,7 @@ keep each task description under 20 words. Return valid JSON without comments.""
                 raise GuardrailError(stop)
             correction = "" if not attempt else ("\nYour previous reply was invalid or named no available specialist. "
                 "Return a JSON object with team and tasks arrays, using exact roster IDs, no prose.")
-            remaining = budget.max_tokens - budget.tokens
+            remaining = budget.tokens_left()
             # Both runtimes share one project budget across planning and the
             # team. Reserve a conservative input bound before the call;
             # provider tokenizers and reported usage can still differ.
@@ -1370,7 +1406,9 @@ keep each task description under 20 words. Return valid JSON without comments.""
                 self.db.save_task(task)
 
         # ---- rounds 2..N: debate, critique, vote, revise
-        while budget.rounds < budget.max_rounds:
+        # UNLIMITED rounds debits the founder no artificial stop: the loop ends
+        # when the work is approved or when a real (bounded) dimension runs out.
+        while budget.max_rounds == UNLIMITED or budget.rounds < budget.max_rounds:
             stop = budget.check()
             if stop:
                 budget.stop_reason = stop
@@ -1446,7 +1484,9 @@ keep each task description under 20 words. Return valid JSON without comments.""
 
         # ---- final: CEO synthesis + decisions + report
         if not budget.stop_reason:
-            budget.stop_reason = budget.check() or f"round budget exhausted ({budget.max_rounds} rounds)"
+            budget.stop_reason = budget.check() or (
+                f"round budget exhausted ({budget.max_rounds} rounds)"
+                if budget.max_rounds != UNLIMITED else "quality gate never approved the work")
         return await self._finish(project, budget, budget.stop_reason, plan, tasks, decisions, room)
 
     # ------------------------------------------------------- critique exchanges
@@ -1802,10 +1842,15 @@ keep each task description under 20 words. Return valid JSON without comments.""
     def _review_window(self, reviewer_id: str) -> int:
         """Segment size for the reviewer's own model, not a global constant."""
         from .evaluation import MAX_REVIEW_ARTIFACT_CHARS, review_window_for
-        from .llm import resolve_model_config
+        from .llm import LearnedWindows, resolve_model_config
         try:
             agent = self.directory.get(reviewer_id)
             cfg = resolve_model_config(self.settings, agent.model, self.db.get_company())
+            # A size the provider has already accepted beats any configured
+            # number; otherwise use whatever window the model declares.
+            learned = LearnedWindows(self.db).get(cfg.model, cfg.base_url or "")
+            if learned and learned >= 2048:
+                return learned
             return review_window_for(cfg.context_window)
         except Exception:
             # A missing per-agent config must not change review semantics; the

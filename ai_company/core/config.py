@@ -74,6 +74,10 @@ class Settings:
     max_turns: int = field(default_factory=lambda: _env_int("COMPANY_MAX_TURNS", 80))
     max_seconds: int = field(default_factory=lambda: _env_int("COMPANY_MAX_SECONDS", 900))
     max_tokens_budget: int = field(default_factory=lambda: _env_int("COMPANY_MAX_TOKENS", 240_000))
+    # When a founder sets a project to run without limits, a wall-clock or turn
+    # stop is not a failure: the run continues by itself. A real error is never
+    # retried this way.
+    auto_continue: bool = field(default_factory=lambda: _env_int("COMPANY_AUTO_CONTINUE", 1) != 0)
     max_upload_bytes: int = field(default_factory=lambda: max(1024, min(50 * 1024 * 1024, _env_int("COMPANY_MAX_UPLOAD_BYTES", 20 * 1024 * 1024))))
     # Extraction can expand a compact document dramatically. This is a
     # resource/safety limit, not a PDF page-count limit; operators may raise it.

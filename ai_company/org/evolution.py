@@ -259,9 +259,9 @@ class EvolutionEngine:
                           for m in candidates if str(m["message_id"]) in allowed}
         # Reserve for input conservatively; a provider may report different
         # tokenization or continue billing after a timeout.
-        if budget.max_tokens - budget.tokens <= len((baseline.system_prompt + prompt).encode("utf-8")) + 320:
+        if budget.tokens_left() <= len((baseline.system_prompt + prompt).encode("utf-8")) + 320:
             return None, "insufficient token budget for reflection"
-        if budget.max_seconds - budget.elapsed() <= 1:
+        if budget.seconds_left() <= 1:
             return None, "insufficient time for reflection"
         attempt = EvolutionAttempt(project_id=project.project_id, agent_id=agent.agent_id,
                                    evidence_message_ids=[item["message_id"] for item in evidence])
@@ -282,12 +282,12 @@ class EvolutionEngine:
                 if stop:
                     self._finish_attempt(attempt, "no_change", stop)
                     return None, stop
-                remaining = budget.max_tokens - budget.tokens
+                remaining = budget.tokens_left()
                 input_upper = len((baseline.system_prompt + prompt).encode("utf-8")) + 256
                 budget.turns += 1
                 if checkpoint:
                     checkpoint()
-                timeout = min(self.settings.evolution_timeout, max(0.001, budget.max_seconds - budget.elapsed() - 0.25))
+                timeout = min(self.settings.evolution_timeout, max(0.001, budget.seconds_left() - 0.25))
                 def preflight():
                     guard()
                     self.readiness.assert_ready(agent.agent_id, ready["assessment_id"])

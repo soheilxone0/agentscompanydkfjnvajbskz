@@ -12,6 +12,7 @@ import hashlib
 import json
 from typing import Any, Dict, List
 
+from .collaboration import _NO_TOKEN_CAP
 from .document_study import StudyError
 from .llm import build_llm, call_llm, model_output_truncated, safe_model_error
 from .document_retry import (MAX_AUTOMATIC_RETRIES, RETRY_BACKOFF_SECONDS, account_response,
@@ -167,8 +168,9 @@ async def planning_digest(manager, study_id: str, budget, ready: dict, *, checkp
             return {"text": joined, "levels": level, "chunks": study["total_chunks"],
                     "batches": study["batches"], "index_generation": study["index_generation"]}
 
-        remaining = budget.max_tokens - budget.tokens
-        window = min(remaining, cfg.context_window or remaining)
+        remaining = budget.tokens_left()
+        window = (min(remaining, cfg.context_window or remaining) if remaining != float("inf")
+                  else (cfg.context_window or _NO_TOKEN_CAP))
         max_source_bytes = window - len((agent.system_prompt + prefix).encode("utf-8")) - 256 - output_target
         if max_source_bytes < 1:
             raise StudyError("Token budget insufficient for document synthesis")
@@ -212,8 +214,10 @@ async def planning_digest(manager, study_id: str, budget, ready: dict, *, checkp
                     if stop:
                         raise StudyError(f"Document synthesis stopped: {stop}")
                     input_upper = len((agent.system_prompt + prompt).encode("utf-8")) + 256
-                    remaining = budget.max_tokens - budget.tokens
-                    call_window = min(remaining, cfg.context_window or remaining)
+                    remaining = budget.tokens_left()
+                    call_window = (min(remaining, cfg.context_window or remaining) if remaining != float("inf")
+                  else (cfg.context_window or _NO_TOKEN_CAP)) if remaining != float("inf") \
+            else (cfg.context_window or _NO_TOKEN_CAP)
                     max_output = min(output_target, call_window - input_upper)
                     if max_output <= 0:
                         raise StudyError("Token budget insufficient for document synthesis")

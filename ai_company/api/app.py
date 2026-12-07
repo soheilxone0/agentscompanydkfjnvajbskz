@@ -59,6 +59,10 @@ class ProjectCreate(BaseModel):
     execution_mode: Literal["local", "workspace_agents_preview"] = "local"
     workflow_mode: Literal["flat", "departmental"] = "flat"
     run: bool = True
+    # Omitted caps keep the server default. Send -1 (UNLIMITED) to run without
+    # a wall-clock or turn stop; the project then continues itself until the
+    # work is approved. This is what a founder means by "let it work overnight".
+    budget: Optional[Dict[str, int]] = None
 
 
 class ReadinessRetry(BaseModel):
@@ -771,7 +775,8 @@ def create_app() -> FastAPI:
         try:
             project = service.create_project(goal=payload.goal, name=payload.name,
                 constraints=payload.constraints, team=payload.team, goals=payload.goals,
-                execution_mode=payload.execution_mode, workflow_mode=payload.workflow_mode)
+                execution_mode=payload.execution_mode, workflow_mode=payload.workflow_mode,
+                budget=payload.budget)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         await get_bus().publish("project.created", project_id=project.project_id,

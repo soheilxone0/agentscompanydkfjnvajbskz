@@ -138,10 +138,10 @@ class ManagementEngine:
         except ReadinessError as exc:
             summary["reason"] = str(exc)
             return summary
-        if budget.max_tokens - budget.tokens <= len((ceo.system_prompt + prompt).encode("utf-8")) + 320:
+        if budget.tokens_left() <= len((ceo.system_prompt + prompt).encode("utf-8")) + 320:
             summary["reason"] = "Insufficient token budget for CEO review"
             return summary
-        if budget.max_seconds - budget.elapsed() <= 1:
+        if budget.seconds_left() <= 1:
             summary["reason"] = "Insufficient time for CEO review"
             return summary
         now = now_ts()
@@ -181,10 +181,10 @@ class ManagementEngine:
                 result = await asyncio.wait_for(call_llm(llm,
                     [{"role": "system", "content": ceo.system_prompt}, {"role": "user", "content": prompt}],
                     temperature=0.2, max_tokens=min(config.max_tokens or self.settings.llm_max_tokens,
-                        budget.max_tokens - budget.tokens - len((ceo.system_prompt + prompt).encode("utf-8")) - 256),
+                        budget.tokens_left() - len((ceo.system_prompt + prompt).encode("utf-8")) - 256),
                     json_mode=True, agent_id=ceo.agent_id, project_id=project.project_id,
                     kind="ceo_practice_review", retries=0, preflight=preflight),
-                    timeout=max(0.001, min(self.settings.evolution_timeout, budget.max_seconds - budget.elapsed())))
+                    timeout=max(0.001, min(self.settings.evolution_timeout, budget.seconds_left())))
                 budget.tokens += result.tokens_in + result.tokens_out
                 if checkpoint:
                     checkpoint()

@@ -142,7 +142,8 @@ class ReadinessEngine:
                       "questions": [], "sources": [], "reason": "", "provider": "", "model": "",
                       "review_provider": "", "review_model": "", "simulated": False,
                       "stage": "starting", "failure_kind": "", "provider_error_code": "",
-                      "recovery_after": now + math.ceil(max(0, budget.max_seconds - budget.elapsed())) + 10,
+                      "recovery_after": now + (0 if budget.seconds_left() == float("inf")
+                                            else math.ceil(max(0, budget.seconds_left()))) + 10,
                       "created_at": now, "updated_at": now}
             try:
                 conn.execute("INSERT INTO readiness_assessments(assessment_id,agent_id,project_id,fingerprint,status,data,created_at) "
@@ -273,13 +274,13 @@ class ReadinessEngine:
             if not force and state["status"] == "running":
                 # Another project may be testing this same agent. Wait within
                 # our own deadline, rather than replaying or granting readiness.
-                await asyncio.sleep(min(0.1, max(0.001, budget.max_seconds - budget.elapsed())))
+                await asyncio.sleep(min(0.1, max(0.001, budget.seconds_left())))
                 continue
             try:
                 record = self._reserve(agent, project_id, force=force, budget=budget)
             except ReadinessError as exc:
                 if not force and "already running" in str(exc):
-                    await asyncio.sleep(min(0.1, max(0.001, budget.max_seconds - budget.elapsed())))
+                    await asyncio.sleep(min(0.1, max(0.001, budget.seconds_left())))
                     continue
                 raise
             if record["status"] == "passed":
@@ -293,10 +294,10 @@ class ReadinessEngine:
             if controller is not None:
                 try:
                     await asyncio.wait_for(controller.wait_for_capacity(),
-                                           timeout=max(0.001, budget.max_seconds - budget.elapsed()))
+                                           timeout=max(0.001, budget.seconds_left()))
                 except asyncio.TimeoutError as exc:
                     raise ReadinessDeferred("Resource limits blocked assessment until its time budget expired") from exc
-            source_timeout = max(0.001, budget.max_seconds - budget.elapsed())
+            source_timeout = max(0.001, budget.seconds_left())
             record.update(stage="source_retrieval", stage_timeout_seconds=round(source_timeout, 3), deadline_kind="budget")
             self._save(record)
             sources = await asyncio.wait_for(asyncio.to_thread(self._snapshot_sources, agent, project_id),
@@ -340,7 +341,7 @@ class ReadinessEngine:
                         raise ReadinessError("Agent configuration or sources changed during the assessment")
                 retries = 0
                 while True:
-                    remaining = budget.max_tokens - budget.tokens
+                    remaining = budget.tokens_left()
                     if remaining <= input_upper:
                         raise ReadinessDeferred("Token budget insufficient for readiness assessment")
                     available_output = remaining - input_upper
@@ -351,7 +352,7 @@ class ReadinessEngine:
                     budget.turns += 1
                     if checkpoint:
                         checkpoint()
-                    remaining_time = max(0.001, budget.max_seconds - budget.elapsed())
+                    remaining_time = max(0.001, budget.seconds_left())
                     call_timeout = max(0.001, min(model_timeout, remaining_time))
                     record.update(stage="answer_model" if kind == "readiness_answer" else "review_model",
                                   stage_question_id=question_id,
