@@ -1,0 +1,82 @@
+name: Publish Windows preview from this branch
+
+# A founder needs a downloadable .exe built from *this* branch, not from an old
+# main. The artifact produced by windows.yml is verified but only reachable with
+# repository credentials; a release asset is reachable by anyone with the link.
+#
+# This workflow does not build: it re-uses the exact executable that
+# windows.yml already built and browser-tested for the same commit, so a
+# published file can never be a build that skipped the smoke test.
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type "publish" to create a prerelease from the tested artifact'
+        required: true
+        default: ''
+
+jobs:
+  publish:
+    if: github.event.inputs.confirm == 'publish'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Find the tested Windows artifact for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          short="${GITHUB_SHA:0:7}"
+          echo "Looking for a ravinqa-windows-x64 artifact from ${short}"
+          gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts?per_page=100" \
+            --jq ".artifacts[] | select(.name==\"ravinqa-windows-x64\") | select(.workflow_run.head_sha==\"${GITHUB_SHA}\") | .id" \
+            > artifact_ids.txt
+          if [ ! -s artifact_ids.txt ]; then
+            echo "No Windows artifact exists for ${GITHUB_SHA}. Run the Windows workflow first." >&2
+            exit 1
+          fi
+          head -n 1 artifact_ids.txt > artifact_id.txt
+          echo "Using artifact $(cat artifact_id.txt)"
+      - name: Download the verified executable
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/$(cat artifact_id.txt)/zip" > windows.zip
+          mkdir -p release
+          unzip -o windows.zip -d release
+          ls -lh release
+      - name: Publish prerelease reachable without credentials
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="windows-preview-${GITHUB_SHA:0:12}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists; refusing to replace its files." >&2
+            exit 1
+          fi
+          # The commit message is the record of what this build contains.
+          cat > notes.md <<EOF
+          Windows x64 preview built and browser-tested from branch \`${GITHUB_REF_NAME}\`.
+
+          Commit: \`${GITHUB_SHA}\`
+
+          The executable in this release is the artifact produced by the Windows
+          workflow for this exact commit, which passed the packaged-application
+          and browser smoke test. It is unsigned, so Windows SmartScreen will
+          warn on first launch. The default model is simulated; connect a real
+          model or an API key in the console to do real work.
+
+          Contains: the .exe, a Persian Windows readme, third-party notices and
+          SHA-256 checksums. Verify the checksum before running.
+          EOF
+          gh release create "$tag" release/* \
+            --target "$GITHUB_SHA" \
+            --prerelease \
+            --title "Ravinqa Windows x64 preview (${GITHUB_SHA:0:12})" \
+            --notes-file notes.md
