@@ -11,6 +11,8 @@ Three founder requirements:
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from ai_company.core import research_loop
@@ -242,3 +244,92 @@ async def test_a_name_match_is_never_reported_as_a_version(company, monkeypatch)
     assert row["ecosystem"] == "pypi"
     assert "NOT the application" in row["note"]
     assert out["checked_at"] and "re-check" in out["note"]
+
+
+# ------------------------------- 4. the download decision is a real workflow
+
+@pytest.mark.asyncio
+async def test_a_quarantined_archive_is_unpacked_only_after_approval(company, tmp_path):
+    """Approval inspects; it does not install, and it never executes."""
+    import zipfile
+    from ai_company.core.agent_tools import approve_download
+    import json as _json
+
+    archive = tmp_path / "pkg-1.0-py3-none-any.whl"
+    with zipfile.ZipFile(archive, "w") as z:
+        z.writestr("pkg/__init__.py", "print('hi')\n")
+        z.writestr("pkg-1.0.dist-info/METADATA", "Name: pkg\n")
+
+    db = company["service"].db
+    record = {"url": "https://files.pythonhosted.org/pkg.whl", "path": str(archive),
+              "bytes": archive.stat().st_size, "sha256": "abc", "executed": False,
+              "state": "quarantined"}
+    db.execute("INSERT INTO download_quarantine (download_id,url,path,sha256,bytes,state,data,created_at) "
+               "VALUES (?,?,?,?,?,?,?,?)",
+               ("dl_test_1", record["url"], record["path"], "abc", record["bytes"],
+                "quarantined", _json.dumps(record), 1))
+
+    approved = await approve_download(db, "dl_test_1", approve=True, note="looks fine")
+    assert approved["state"] == "approved"
+    assert approved["executed"] is False
+    assert Path(approved["extracted_to"]).is_dir()
+    assert (Path(approved["extracted_to"]) / "pkg/__init__.py").is_file()
+    assert archive.is_file(), "approval must not delete the original"
+
+
+@pytest.mark.asyncio
+async def test_a_malicious_archive_cannot_write_outside_its_folder(company, tmp_path):
+    """An archive member called '../../etc/x' is a write-anywhere primitive."""
+    import zipfile
+    import json as _json
+    from ai_company.core.agent_tools import approve_download
+
+    archive = tmp_path / "evil.zip"
+    with zipfile.ZipFile(archive, "w") as z:
+        z.writestr("../../escaped.txt", "pwned")
+
+    db = company["service"].db
+    record = {"path": str(archive), "state": "quarantined", "executed": False}
+    db.execute("INSERT INTO download_quarantine (download_id,url,path,sha256,bytes,state,data,created_at) "
+               "VALUES (?,?,?,?,?,?,?,?)",
+               ("dl_evil", "https://files.pythonhosted.org/evil.zip", str(archive), "x",
+                archive.stat().st_size, "quarantined", _json.dumps(record), 1))
+
+    with pytest.raises(ResearchError, match="unsafe path"):
+        await approve_download(db, "dl_evil", approve=True)
+    assert not (tmp_path.parent / "escaped.txt").exists()
+
+
+@pytest.mark.asyncio
+async def test_rejecting_a_download_deletes_the_bytes(company, tmp_path):
+    import json as _json
+    from ai_company.core.agent_tools import approve_download
+
+    target = tmp_path / "unwanted.exe"
+    target.write_bytes(b"MZ fake")
+    db = company["service"].db
+    db.execute("INSERT INTO download_quarantine (download_id,url,path,sha256,bytes,state,data,created_at) "
+               "VALUES (?,?,?,?,?,?,?,?)",
+               ("dl_no", "https://files.pythonhosted.org/x.exe", str(target), "x", 7,
+                "quarantined", _json.dumps({"path": str(target), "state": "quarantined"}), 1))
+
+    record = await approve_download(db, "dl_no", approve=False)
+    assert record["state"] == "rejected"
+    assert not target.exists(), "a rejected download must not stay on disk"
+
+
+@pytest.mark.asyncio
+async def test_a_tls_failure_is_reported_not_hidden(company, monkeypatch):
+    """A silent zero used to look exactly like 'this package does not exist'."""
+    class Broken:
+        def __init__(self, *a, **k): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def get(self, *a, **k):
+            raise __import__("httpx").ConnectError("certificate verify failed")
+
+    monkeypatch.setattr("httpx.AsyncClient", lambda *a, **k: Broken())
+    found = await find_software("ffmpeg")
+    assert found["count"] == 0
+    assert any("ConnectError" in err for err in found["source_errors"]), \
+        "the reason must reach the caller"

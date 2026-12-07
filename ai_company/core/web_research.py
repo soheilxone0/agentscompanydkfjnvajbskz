@@ -22,6 +22,21 @@ from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 import httpx
 
 SEARCH_URL = "https://html.duckduckgo.com/html/"
+
+# One search host is a single point of failure: a corporate network, a national
+# block or a provider outage silently removes all research. Each engine is tried
+# in order and the first that answers wins. They are separate hosts on purpose,
+# so a block of one is not a block of all.
+SEARCH_ENGINES = (
+    {"id": "duckduckgo", "url": "https://html.duckduckgo.com/html/", "method": "post",
+     "param": "q", "label": "DuckDuckGo"},
+    {"id": "brave", "url": "https://search.brave.com/search", "method": "get",
+     "param": "q", "label": "Brave"},
+    {"id": "startpage", "url": "https://www.startpage.com/sp/search", "method": "get",
+     "param": "query", "label": "Startpage"},
+    {"id": "mojeek", "url": "https://www.mojeek.com/search", "method": "get",
+     "param": "q", "label": "Mojeek"},
+)
 MAX_SEARCH_BYTES = 1_000_000
 MAX_PAGE_BYTES = 1_500_000
 MAX_RESULTS = 10
@@ -183,21 +198,41 @@ def _search_target(href: str) -> str:
 
 
 async def search_web(query: str, *, limit: int = 8) -> dict[str, Any]:
+    """Search the public web, trying each engine until one answers.
+
+    The returned dict records which engine answered, so a report never implies
+    DuckDuckGo when it was Mojeek, and a caller can see that one host was
+    blocked rather than concluding the web is gone.
+    """
     clean = " ".join(str(query).split())[:300]
     if len(clean) < 2:
         raise WebResearchError("Enter at least two search characters")
-    try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(15.0), follow_redirects=False,
-                headers={"User-Agent": "Ravinqa-WebResearch/1.0", "Accept": "text/html"}) as client:
-            response = await client.post(SEARCH_URL, data={"q": clean})
-        if response.status_code != 200:
-            raise WebResearchError(f"Web search returned HTTP {response.status_code}")
-        if len(response.content) > MAX_SEARCH_BYTES:
-            raise WebResearchError("Web search response was too large")
-    except WebResearchError:
-        raise
-    except httpx.HTTPError as exc:
-        raise WebResearchError("Public web search is temporarily unavailable") from exc
+    failures: list[str] = []
+    response = None
+    answered_by = ""
+    for engine in SEARCH_ENGINES:
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(15.0), follow_redirects=False,
+                    headers={"User-Agent": "Ravinqa-WebResearch/1.0", "Accept": "text/html"}) as client:
+                if engine["method"] == "post":
+                    attempt = await client.post(engine["url"], data={engine["param"]: clean})
+                else:
+                    attempt = await client.get(engine["url"], params={engine["param"]: clean})
+        except httpx.HTTPError as exc:
+            failures.append(f"{engine['id']}:{type(exc).__name__}")
+            continue
+        if attempt.status_code != 200 or len(attempt.content) > MAX_SEARCH_BYTES:
+            failures.append(f"{engine['id']}:http_{attempt.status_code}")
+            continue
+        if not attempt.text.strip():
+            failures.append(f"{engine['id']}:empty")
+            continue
+        response, answered_by = attempt, engine["id"]
+        break
+    if response is None:
+        raise WebResearchError(
+            "Public web search is unreachable from this machine "
+            f"({', '.join(failures) or 'no engine answered'}). Check that the server can reach the internet.")
     parser = _SearchResults()
     parser.feed(response.text)
     results = []
@@ -214,7 +249,10 @@ async def search_web(query: str, *, limit: int = 8) -> dict[str, Any]:
                         "snippet": row.get("snippet", "")[:800]})
         if len(results) >= max(1, min(limit, MAX_RESULTS)):
             break
-    return {"query": clean, "results": results, "provider": "DuckDuckGo HTML"}
+    label = next((e["label"] for e in SEARCH_ENGINES if e["id"] == answered_by), answered_by)
+    return {"query": clean, "results": results, "provider": label,
+            "engine": answered_by, "tried": failures}
+
 
 
 async def read_web_page(url: str) -> dict[str, Any]:

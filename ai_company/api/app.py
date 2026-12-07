@@ -417,6 +417,36 @@ def create_app() -> FastAPI:
         except DirectoryError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
+    @app.get("/api/downloads", tags=["tools"])
+    async def list_downloads(x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+        """Everything the company has fetched, and what it is allowed to do.
+
+        A quarantined file is visible here with its digest and origin. Nothing
+        was unpacked or executed; the founder decides.
+        """
+        service.auth.require_founder_or_session(x_founder_token)
+        from ..core.agent_tools import quarantine_rows
+        rows = quarantine_rows(service.db)
+        return {"downloads": rows, "count": len(rows),
+                "note": ("Downloaded files are stored opaquely and are never executed "
+                         "or installed automatically. Approving one unpacks it for "
+                         "inspection only.")}
+
+    @app.post("/api/downloads/{download_id}/decision", tags=["tools"])
+    async def decide_download(download_id: str, payload: Dict[str, Any],
+                              x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+        service.auth.require_founder_or_session(x_founder_token)
+        from ..core.agent_tools import ResearchError, approve_download
+        try:
+            record = await approve_download(service.db, download_id,
+                                            approve=bool(payload.get("approve")),
+                                            note=str(payload.get("note") or ""))
+        except ResearchError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        await get_bus().publish("download.decided", project_id="",
+                                message=f"download {download_id}: {record.get('state')}")
+        return {"download": record}
+
     @app.get("/api/agents/{agent_id}/practices", tags=["agents"])
     async def get_learned_practices(agent_id: str,
                                     x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:

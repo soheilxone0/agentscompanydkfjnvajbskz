@@ -122,6 +122,7 @@ async def find_software(name: str, *, ecosystem: str = "auto") -> Dict[str, Any]
     sources = [wanted] if wanted != "auto" else ["github", "pypi", "npm"]
 
     candidates: List[Dict[str, Any]] = []
+    source_errors: List[str] = []
     async with httpx.AsyncClient(timeout=httpx.Timeout(20.0), follow_redirects=False,
                                  **model_http_options("auto")) as client:
         for source in sources:
@@ -164,12 +165,15 @@ async def find_software(name: str, *, ecosystem: str = "auto") -> Dict[str, Any]
                                 "license": str(version.get("license") or "")[:80],
                                 "download_url": str((version.get("dist") or {}).get("tarball") or ""),
                                 "kind": "npm-package"})
-            except Exception:
-                # One source failing must not hide the others; the caller sees
-                # which sources answered in ``sources_tried``.
+            except Exception as exc:
+                # One source failing must not hide the others, but the reason
+                # must be visible: a TLS or DNS failure on this machine is very
+                # different from "the package does not exist", and Callers used
+                # to see a silent zero either way.
+                source_errors.append(f"{source}:{type(exc).__name__}")
                 continue
     return {"query": name, "sources_tried": sources, "candidates": candidates[:20],
-            "count": len(candidates),
+            "count": len(candidates), "source_errors": source_errors,
             "note": ("Candidates are unverified listings. Freshness and licence must be "
                      "read from the release page; nothing has been downloaded or run.")}
 
@@ -321,3 +325,63 @@ def approval_required_reason(url: str) -> str:
     """Why this download cannot simply run. Shown to the founder in Persian."""
     return (f"فایل از {_host_of(url) or 'منبع نامشخص'} دریافت شد و در قرنطینه است. "
             "هیچ فایلی بدون تأیید صریح شما نصب یا اجرا نمی‌شود.")
+
+
+async def approve_download(db, download_id: str, *, approve: bool, note: str = "") -> Dict[str, Any]:
+    """Record a founder decision about a quarantined file.
+
+    Approval changes the *record*, not the machine: it marks the bytes as
+    accepted and unpacks them next to the file so they can be inspected. It does
+    not execute anything, does not install anything, and does not add the file
+    to a PATH. Rejection deletes the bytes.
+    """
+    rows = db.query("SELECT data FROM download_quarantine WHERE download_id=?", (download_id,)) if hasattr(db, "query") else []
+    if not rows:
+        raise ResearchError("No such download")
+    record = json.loads(rows[0]["data"])
+    path = Path(str(record.get("path") or ""))
+    if approve:
+        if not path.is_file():
+            raise ResearchError("The quarantined file is gone; download it again")
+        extracted = ""
+        if path.suffix.lower() in {".whl", ".zip"}:
+            import zipfile
+            target_dir = path.parent / f"{path.stem}-contents"
+            target_dir.mkdir(exist_ok=True)
+            try:
+                with zipfile.ZipFile(path) as archive:
+                    # Refuse path traversal: a malicious archive can otherwise
+                    # write anywhere the process can write.
+                    for member in archive.namelist():
+                        if member.startswith("/") or ".." in Path(member).parts:
+                            raise ResearchError("The archive contains an unsafe path")
+                    archive.extractall(target_dir)
+                extracted = str(target_dir)
+            except zipfile.BadZipFile:
+                extracted = ""
+        record.update(state="approved", executed=False, extracted_to=extracted,
+                      founder_note=(note or "")[:300], approved_at=int(__import__("time").time()))
+    else:
+        path.unlink(missing_ok=True)
+        record.update(state="rejected", executed=False,
+                      founder_note=(note or "")[:300], rejected_at=int(__import__("time").time()))
+    if hasattr(db, "execute"):
+        db.execute("UPDATE download_quarantine SET state=?, data=? WHERE download_id=?",
+                   (record["state"], json.dumps(record), download_id))
+    return record
+
+
+def quarantine_rows(db, limit: int = 50) -> List[Dict[str, Any]]:
+    if not hasattr(db, "query"):
+        return []
+    rows = db.query("SELECT download_id, data FROM download_quarantine "
+                    "ORDER BY created_at DESC LIMIT ?", (max(1, min(int(limit or 50), 200)),))
+    out = []
+    for row in rows:
+        try:
+            record = json.loads(row["data"])
+        except Exception:
+            continue
+        record["download_id"] = row["download_id"]
+        out.append(record)
+    return out
