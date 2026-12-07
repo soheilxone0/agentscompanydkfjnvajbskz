@@ -18,6 +18,7 @@ from typing import Any, Dict, List
 from urllib.parse import urlsplit
 
 import httpx
+from ..core.tls import client_options
 
 # Keep the ambiguous TokenRouter services separate: their keys are NOT
 # interchangeable. Addresses remain editable in the founder console.
@@ -107,7 +108,7 @@ async def probe_local_models() -> List[Dict[str, object]]:
     import httpx
 
     found: List[Dict[str, object]] = []
-    async with httpx.AsyncClient(timeout=2.5) as client:
+    async with httpx.AsyncClient(**client_options({"timeout": 2.5})) as client:
         for port, label in LOCAL_PORTS:
             for host in _LOCAL_HOSTS[:2]:
                 base = f"http://{host}:{port}"
@@ -211,8 +212,9 @@ async def check_model_connection(base_url: str, network_route: str) -> Dict[str,
                               "upstream_status": None}
     async def request() -> None:
         # A short diagnostic is distinct from the longer authenticated listing.
-        async with httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=15.0), follow_redirects=False,
-                                     **model_http_options(network_route)) as client:
+        async with httpx.AsyncClient(**client_options(
+                {"timeout": httpx.Timeout(15.0, connect=15.0), "follow_redirects": False,
+                 **model_http_options(network_route)})) as client:
             async with client.stream("GET", base_url.rstrip("/") + "/models",
                                      headers={"Accept": "application/json"},
                                      extensions={"trace": trace.record}) as response:
@@ -293,9 +295,10 @@ async def discover_models(llm: Any, *, free_only: bool = False) -> Dict[str, Any
         from .traffic import async_hooks
         # Separate connection and response timeouts, rather than failing a slow
         # catalog after the old fixed 20-second deadline.
-        async with httpx.AsyncClient(timeout=httpx.Timeout(45.0, connect=25.0), follow_redirects=False,
-                                     event_hooks=async_hooks("model_discovery", getattr(llm, "db", None)),
-                                     **model_http_options(route)) as client:
+        async with httpx.AsyncClient(**client_options(
+                {"timeout": httpx.Timeout(45.0, connect=25.0), "follow_redirects": False,
+                 "event_hooks": async_hooks("model_discovery", getattr(llm, "db", None)),
+                 **model_http_options(route)})) as client:
             async with client.stream("GET", base_url + "/models", headers=headers,
                                      extensions={"trace": trace.record}) as response:
                 if response.status_code != 200:

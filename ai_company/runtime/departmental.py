@@ -213,8 +213,23 @@ class DepartmentalRun:
             return block, research_loop.citation_rows(evidence)
         except Exception as exc:
             import logging
-            logging.getLogger(__name__).info("Research skipped for %s (%s)", stage.get("name"),
-                                             type(exc).__name__)
+            # A skip must be visible. This block used to log only the exception
+            # class at INFO, which hid a 170-second project that ran with no
+            # research at all while the console looked healthy. The reason is
+            # recorded on the run and emitted as an event the founder can open.
+            reason = f"{type(exc).__name__}: {str(exc)[:180]}"
+            logging.getLogger(__name__).warning("Research skipped for %s (%s)", stage.get("name"),
+                                                reason, exc_info=True)
+            self.state.setdefault("research", []).append({
+                "stage": stage.get("key"), "skipped": True, "reason": reason})
+            self.checkpoint()
+            try:
+                await self.engine._emit(
+                    "research.skipped", project_id=self.project.project_id,
+                    message=f"{stage['name']}: research skipped ({type(exc).__name__})",
+                    payload={"stage": stage.get("key"), "reason": reason})
+            except Exception:
+                pass
             return "", []
 
     def _review_window(self, reviewer_id: str) -> int:

@@ -46,6 +46,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ..models import AgentStatus, ProjectStatus, new_id, now_ts
+from ..core.tls import client_options
 
 logger = logging.getLogger(__name__)
 
@@ -181,8 +182,7 @@ class ComfyClient:
         self.timeout = max(30, min(7200, timeout))
 
     def _client(self, overall: Optional[float] = None) -> httpx.AsyncClient:
-        return httpx.AsyncClient(timeout=httpx.Timeout(self.timeout, connect=15.0, read=self.timeout),
-                                 follow_redirects=False, trust_env=False)
+        return httpx.AsyncClient(**client_options({"timeout": httpx.Timeout(self.timeout, connect=15.0, read=self.timeout), "follow_redirects": False, "trust_env": False}))
 
     async def system_stats(self) -> Dict[str, Any]:
         async with self._client(30) as client:

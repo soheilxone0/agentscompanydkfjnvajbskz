@@ -23,6 +23,7 @@ import httpx
 
 from ..models import new_id, now_ts
 from .native_apps import NativeError
+from ..core.tls import client_options
 
 VERSION = "5.2.5"
 RELEASE_ROOT = "https://download.blender.org/release/Blender5.2/"
@@ -178,8 +179,7 @@ async def _download(spec: Dict[str, str], target: Path, *, db=None) -> None:
     count = 0
     try:
         from .traffic import async_hooks
-        async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=20.0), follow_redirects=False,
-                                     event_hooks=async_hooks("native_download", db)) as client:
+        async with httpx.AsyncClient(**client_options({"timeout": httpx.Timeout(120.0, connect=20.0), "follow_redirects": False, "event_hooks": async_hooks("native_download", db)})) as client:
             async with client.stream("GET", RELEASE_ROOT + spec["file"]) as response:
                 if response.status_code != 200:
                     raise NativeError(f"Official download returned HTTP {response.status_code}")

@@ -20,6 +20,7 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 
 import httpx
+from ..core.tls import client_options
 
 SEARCH_URL = "https://html.duckduckgo.com/html/"
 
@@ -161,8 +162,7 @@ async def _download_response(url: str, *, max_bytes: int, accept: str) -> tuple[
     allowed_ips = await _validate_public_host(host)
     data = bytearray()
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(20.0), follow_redirects=False,
-                headers={"User-Agent": "Ravinqa-WebResearch/1.0", "Accept": accept}) as client:
+        async with httpx.AsyncClient(**client_options({"timeout": httpx.Timeout(20.0), "follow_redirects": False, "headers": {"User-Agent": "Ravinqa-WebResearch/1.0", "Accept": accept}})) as client:
             async with client.stream("GET", url) as response:
                 if 300 <= response.status_code < 400:
                     # Reject redirects rather than risk an unchecked hop to an
@@ -212,8 +212,7 @@ async def search_web(query: str, *, limit: int = 8) -> dict[str, Any]:
     answered_by = ""
     for engine in SEARCH_ENGINES:
         try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(15.0), follow_redirects=False,
-                    headers={"User-Agent": "Ravinqa-WebResearch/1.0", "Accept": "text/html"}) as client:
+            async with httpx.AsyncClient(**client_options({"timeout": httpx.Timeout(15.0), "follow_redirects": False, "headers": {"User-Agent": "Ravinqa-WebResearch/1.0", "Accept": "text/html"}})) as client:
                 if engine["method"] == "post":
                     attempt = await client.post(engine["url"], data={engine["param"]: clean})
                 else:

@@ -14,6 +14,7 @@ import re
 from typing import Any, Dict
 
 import httpx
+from ..core.tls import client_options
 
 API = "https://api.github.com"
 SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\Z")
@@ -47,9 +48,7 @@ async def _get(path: str, *, params: Dict[str, Any] | None = None, max_bytes: in
     data = bytearray()
     try:
         from .traffic import async_hooks
-        async with httpx.AsyncClient(timeout=httpx.Timeout(15.0), follow_redirects=False,
-                event_hooks=async_hooks("github_discovery", db),
-                headers={"Accept": "application/vnd.github+json", "User-Agent": "Ravinqa-tool-discovery"}) as client:
+        async with httpx.AsyncClient(**client_options({"timeout": httpx.Timeout(15.0), "follow_redirects": False, "event_hooks": async_hooks("github_discovery", db), "headers": {"Accept": "application/vnd.github+json", "User-Agent": "Ravinqa-tool-discovery"}})) as client:
             async with client.stream("GET", API + path, params=params) as response:
                 if response.status_code != 200:
                     raise GitHubDiscoveryError(f"GitHub returned HTTP {response.status_code}; check rate limits or repository visibility")

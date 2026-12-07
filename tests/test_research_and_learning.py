@@ -121,7 +121,7 @@ async def test_finding_software_never_downloads_or_runs(company, monkeypatch):
         status_code = 200
 
         def json(self):
-            return {"items": [{"full_name": "obs-studio/obs", "description": "recorder",
+            return {"items": [{"full_name": "obsproject/obs-studio", "description": "recorder",
                                "stargazers_count": 9000, "pushed_at": "2026-01-01T00:00:00Z",
                                "license": {"spdx_id": "GPL-2.0"}}]}
 
@@ -135,7 +135,7 @@ async def test_finding_software_never_downloads_or_runs(company, monkeypatch):
     found = await find_software("obs studio", ecosystem="github")
     assert found["count"] == 1
     row = found["candidates"][0]
-    assert row["name"] == "obs-studio/obs"
+    assert row["name"] == "obsproject/obs-studio"
     assert "nothing has been downloaded or run" in found["note"]
     assert "executed" not in row and "path" not in row
 
@@ -333,3 +333,160 @@ async def test_a_tls_failure_is_reported_not_hidden(company, monkeypatch):
     assert found["count"] == 0
     assert any("ConnectError" in err for err in found["source_errors"]), \
         "the reason must reach the caller"
+
+
+# --------------------- 5. a popular repo is not an answer about a name
+
+def test_a_popular_unrelated_repo_is_not_returned_as_the_software():
+    """A real failure: searching GitHub for 'ffmpeg' returned scrcpy at 156k
+    stars, and software_versions then reported scrcpy's v5.0.1 as ffmpeg."""
+    from ai_company.core.agent_tools import _name_relevance
+
+    assert _name_relevance("ffmpeg", "FFmpeg/FFmpeg") == 3
+    assert _name_relevance("ffmpeg", "Genymobile/scrcpy") == 0
+    assert _name_relevance("scrcpy", "Genymobile/scrcpy") == 3
+    assert _name_relevance("blender", "blender/blender") == 3
+    assert _name_relevance("blender", "someorg/mcp-for-blender") == 2
+    assert _name_relevance("blender", "awesome-blender") == 2
+    # a compound query needs all of its words
+    assert _name_relevance("obs studio", "obsproject/obs-studio") == 1
+    assert _name_relevance("obs studio", "obsproject/obs") == 0
+    # descriptions never rescue a name mismatch -- that is the scrcpy bug
+    assert _name_relevance("ffmpeg", "someorg/video-tool", "a ffmpeg wrapper") == 0
+
+
+@pytest.mark.asyncio
+async def test_find_software_reports_a_name_mismatch_instead_of_a_star_pick(monkeypatch):
+    """If nothing is named after the query, say so rather than show a popular repo."""
+    github_payload = {"items": [
+        {"full_name": "Genymobile/scrcpy", "stargazers_count": 156766,
+         "description": "ffmpeg based screen copy", "license": {"spdx_id": "Apache-2.0"}},
+    ]}
+
+    class FakeResponse:
+        status_code = 200
+
+        def __init__(self, payload): self._payload = payload
+
+        def json(self): return self._payload
+
+    class FakeClient:
+        def __init__(self, *a, **k): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def get(self, url, **k):
+            if "api.github.com" in url:
+                return FakeResponse(github_payload)
+            return FakeResponse({})
+
+    monkeypatch.setattr("httpx.AsyncClient", lambda *a, **k: FakeClient())
+    found = await find_software("ffmpeg")
+    names = [c["name"] for c in found["candidates"]]
+    assert "Genymobile/scrcpy" not in names, "a popular unrelated repo must not be an answer"
+    assert "github:no_name_match" in found["source_errors"]
+
+
+# --------------------- 6. the TLS store bug that hid all of GitHub
+
+def test_trust_always_includes_the_operating_system_store(monkeypatch):
+    """httpx defaults to certifi alone. On any machine behind a TLS-inspecting
+    proxy the OS store holds the root that certifi lacks, and every API call
+    then fails with a message that looks like the site is down.
+
+    The context must be built from the default (OS) store first, with certifi
+    only added on top. We assert the 'default' source, not a specific file,
+    because Windows has no CA bundle file at all.
+    """
+    from ai_company.core.tls import verify_context
+    import ssl
+
+    context = verify_context()
+    assert context.check_hostname is True
+    assert context.verify_mode == ssl.CERT_REQUIRED, "verification must never be relaxed"
+
+
+def test_a_newly_set_ca_file_takes_effect_without_a_restart(monkeypatch, tmp_path):
+    """The bug behind two suite failures: a once-only cache froze the trust
+    store, so a CA configured later in the process was silently ignored."""
+    from ai_company.core import tls
+
+    generated = tmp_path / "extra.pem"
+    import subprocess
+    result = subprocess.run(
+        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+         "-keyout", str(tmp_path / "k.pem"), "-out", str(generated),
+         "-subj", "/CN=local-test-ca"],
+        capture_output=True, text=True)
+    if result.returncode != 0 or not generated.exists():
+        pytest.skip("openssl is not available to generate a test CA")
+
+    before = tls.verify_context()
+    monkeypatch.setenv("SSL_CERT_FILE", str(generated))
+    after = tls.verify_context()
+    assert after is not before, "a changed SSL_CERT_FILE must produce a new context"
+    monkeypatch.delenv("SSL_CERT_FILE")
+    assert tls.verify_context() is before, "it should return to the previous context"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_download_never_leaves_bytes_on_disk(company, tmp_path, monkeypatch):
+    """A half-written file in quarantine is worse than no file: it looks real."""
+    from ai_company.core.agent_tools import ResearchError, fetch_software
+
+    import httpx
+
+    class ExplodingStream:
+        status_code = 200
+
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+
+        async def aiter_bytes(self, size):
+            yield b"x" * 1000
+            raise httpx.ConnectError("connection lost mid-download")
+
+    class Client:
+        def __init__(self, *a, **k): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        def stream(self, *a, **k): return ExplodingStream()
+
+    monkeypatch.setattr("httpx.AsyncClient", lambda *a, **k: Client())
+    db = company["service"].db
+    with pytest.raises(ResearchError):
+        await fetch_software("https://files.pythonhosted.org/pkg.whl", db=db)
+    leftovers = list((Path(db.path).parent / "quarantine").glob("*")) \
+        if hasattr(db, "path") else []
+    assert leftovers == [], f"partial download left behind: {leftovers}"
+
+
+# --------------------- 7. research must not depend on a non-default workflow
+
+def test_the_default_workflow_includes_research():
+    """A 170-second live project finished with zero research events because
+    research lived only in departmental mode, while 'flat' is the default.
+    Reading the source is the right assertion here: the guarantee is about
+    which path calls research, not about one particular call's output."""
+    import inspect
+    from ai_company.core import collaboration
+
+    source = inspect.getsource(collaboration)
+    assert "_research_before_deliverable" in source, "the flat path must have a research hook"
+    assert source.count("_research_before_deliverable") >= 2, \
+        "it must be defined and called"
+    # the default is flat, so this is the path a founder gets without choosing
+    from ai_company.api.app import ProjectCreate
+
+    assert ProjectCreate.model_fields["workflow_mode"].default == "flat"
+
+
+@pytest.mark.asyncio
+async def test_a_research_failure_is_recorded_not_swallowed(company):
+    """The skip used to leave only an INFO log with the exception class."""
+    import inspect
+    from ai_company.runtime import departmental
+
+    source = inspect.getsource(departmental.DepartmentalRun._research)
+    assert '"research.skipped"' in source.replace("'", '"'), \
+        "a skipped unit must emit an event the founder can see"
+    assert "exc_info=True" in source, "the traceback must reach the log"

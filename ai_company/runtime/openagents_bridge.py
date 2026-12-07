@@ -20,6 +20,7 @@ from ..core.config import Settings, get_settings
 from ..core.llm import resolve_model_config
 from ..models import AgentProfile, Project
 from ..org.roster import ROLE_LABELS
+from ..core.tls import client_options
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +40,7 @@ class OpenAgentsBridge:
         if not self.settings.openagents_enabled:
             return result
         try:
-            async with httpx.AsyncClient(timeout=4.0) as client:
+            async with httpx.AsyncClient(**client_options({"timeout": 4.0})) as client:
                 health = await client.get(f"{base}/api/health")
                 if health.status_code == 200:
                     data = health.json()
@@ -266,7 +267,7 @@ class OpenAgentsBridge:
         base = self.settings.openagents_base_url.rstrip("/")
         try:
             from ..core.traffic import async_hooks
-            async with httpx.AsyncClient(timeout=15.0, event_hooks=async_hooks("openagents_bridge", getattr(self.service, "db", None))) as client:
+            async with httpx.AsyncClient(**client_options({"timeout": 15.0, "event_hooks": async_hooks("openagents_bridge", getattr(self.service, "db", None))})) as client:
                 resp = await client.post(
                     f"{base}/company/announce",
                     headers={"X-Company-Bridge-Token": self.settings.openagents_bridge_token},

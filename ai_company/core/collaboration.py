@@ -349,6 +349,47 @@ class CollaborationEngine:
         lines.reverse()
         return "\n\n".join(lines), refs
 
+    async def _research_before_deliverable(self, project: Project, owner: AgentProfile, room: Room,
+                                          round_no: int, budget: BudgetState,
+                                          instruction: str) -> tuple[str, list]:
+        """Ask the authoring agent what it lacks, then really look it up.
+
+        Shared by the flat path; departmental mode has its own per-stage call
+        because it knows the stage name and the preceding handoff. Bounded by
+        research_loop's own caps and charged to the same budget check as any
+        other turn, so this cannot become an unbounded crawler.
+        """
+        settings = getattr(self, "settings", None)
+        if not getattr(settings, "agent_research", True):
+            return "", []
+        from ..core import research_loop
+        from ..core.llm import build_llm
+
+        if budget.seconds_left() <= 0 or budget.tokens_left() <= 0:
+            return "", []
+        cfg = self._model_config(owner, project)
+        llm = build_llm(settings, cfg, db=self.db)
+        transcript, _ = self._room_context(room.room_id, owner.agent_id)
+        plan = await research_loop.plan_research(
+            llm, unit=(owner.role or "Specialist"), context=(instruction + "\n\n" + transcript)[:6000],
+            budget=budget, agent_id=owner.agent_id, project_id=project.project_id)
+        if not any(plan.values()):
+            return "", []
+        evidence = await research_loop.gather(plan, db=self.db)
+        if not evidence.get("searched") and not evidence.get("read"):
+            await self._emit("research.skipped", project_id=project.project_id,
+                             agent_id=owner.agent_id,
+                             message="Research planned but every source failed",
+                             payload={"errors": evidence.get("errors", [])})
+            return "", []
+        block = research_loop.render(evidence)
+        await self._emit(
+            "research.completed", project_id=project.project_id, agent_id=owner.agent_id,
+            message=(f"Before deliverable: {evidence.get('searched')} searches, "
+                     f"{evidence.get('read')} pages, {evidence.get('software_found')} software"),
+            payload={"errors": evidence.get("errors", [])})
+        return block, research_loop.citation_rows(evidence)
+
     def _model_config(self, agent: AgentProfile, project: Optional[Project] = None) -> ModelConfig:
         return resolve_model_config(self.settings, agent.model, self.db.get_company())
 
@@ -1724,6 +1765,24 @@ keep each task description under 20 words. Return valid JSON without comments.""
                f"{existing['content']}" if existing else "")
             + feedback
         )
+
+        # Real research also runs on the flat path, not only in departmental
+        # mode. A live 170-second project finished with zero research events
+        # because this path -- the default -- had none: the founder asked for
+        # research everywhere and got it only when they chose a non-default
+        # workflow. Bounded and non-fatal, exactly as in the departmental path.
+        research_block = ""
+        research_citations: list = []
+        try:
+            research_block, research_citations = await self._research_before_deliverable(
+                project, owner, room, round_no, budget, instruction)
+        except Exception as exc:  # a research failure must never fail the project
+            await self._emit("research.skipped", project_id=project.project_id,
+                             agent_id=owner.agent_id,
+                             message=f"Research skipped before deliverable ({type(exc).__name__})",
+                             payload={"reason": f"{type(exc).__name__}: {str(exc)[:180]}"})
+        if research_block:
+            instruction = instruction + research_block
         try:
             outcome = await self.run_turn(owner, project, room, instructions=instruction,
                                           round_no=round_no, budget=budget, purpose="deliverable",

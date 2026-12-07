@@ -16,6 +16,7 @@ from .config import Settings
 from .db import Database
 from .security import redact
 from .vault import Vault
+from ..core.tls import client_options
 
 
 def validate_app_url(url: str) -> None:
@@ -44,7 +45,7 @@ class Integrations:
             headers["Authorization"] = "Bearer " + key
         try:
             from .traffic import async_hooks
-            async with httpx.AsyncClient(timeout=8, follow_redirects=False, event_hooks=async_hooks("integrations", self.db)) as client:
+            async with httpx.AsyncClient(**client_options({"timeout": 8, "follow_redirects": False, "event_hooks": async_hooks("integrations", self.db)})) as client:
                 async with client.stream("GET", app.url, headers=headers) as response:
                     if response.status_code != 200:
                         return {"ok": False, "error": f"HTTP {response.status_code}", "text": ""}

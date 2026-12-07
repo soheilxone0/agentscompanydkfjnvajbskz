@@ -21,6 +21,7 @@ from ..core.bus import get_bus
 from ..core.config import Settings
 from ..core.db import Database
 from ..models import Message, Project
+from ..core.tls import client_options
 
 logger = logging.getLogger(__name__)
 SOURCE = "system:company-bridge"
@@ -68,12 +69,7 @@ class WorkspaceBridge:
 
     def _client(self) -> httpx.AsyncClient:
         from ..core.traffic import async_hooks
-        return httpx.AsyncClient(
-            base_url=self.settings.workspace_url.rstrip("/"), timeout=12.0,
-            event_hooks=async_hooks("workspace_bridge", self.db),
-            follow_redirects=False, trust_env=False,
-            headers={"X-Workspace-Token": self.settings.workspace_token},
-        )
+        return httpx.AsyncClient(**client_options({"base_url": self.settings.workspace_url.rstrip("/"), "timeout": 12.0, "event_hooks": async_hooks("workspace_bridge", self.db), "follow_redirects": False, "trust_env": False, "headers": {"X-Workspace-Token": self.settings.workspace_token}}))
 
     async def _request(self, client: httpx.AsyncClient, method: str, path: str, **kwargs) -> Any:
         try:

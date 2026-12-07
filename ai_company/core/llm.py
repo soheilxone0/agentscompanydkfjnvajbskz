@@ -29,6 +29,7 @@ import httpx
 
 from .config import DEFAULT_MODEL_OUTPUT_TOKENS, Settings, get_settings
 from ..models import ModelConfig, UsageRecord
+from ..core.tls import client_options
 
 logger = logging.getLogger(__name__)
 
@@ -1232,8 +1233,9 @@ class OpenAICompatibleLLM:
         try:
             from .model_network import model_http_options
             from .traffic import async_hooks
-            async with httpx.AsyncClient(timeout=self.timeout, event_hooks=async_hooks("model", self.db),
-                                         **model_http_options(self.network_route)) as client:
+            async with httpx.AsyncClient(**client_options(
+                    {"timeout": self.timeout, "event_hooks": async_hooks("model", self.db),
+                     **model_http_options(self.network_route)})) as client:
                 resp = await client.post(f"{self.base_url}/chat/completions", headers=headers, json=body)
                 if json_mode and self._supports_json_mode is not False and resp.status_code == 400:
                     try:
@@ -1315,8 +1317,9 @@ class AnthropicLLM:
         try:
             from .model_network import model_http_options
             from .traffic import async_hooks
-            async with httpx.AsyncClient(timeout=self.timeout, event_hooks=async_hooks("model", self.db),
-                                         **model_http_options(self.network_route)) as client:
+            async with httpx.AsyncClient(**client_options(
+                    {"timeout": self.timeout, "event_hooks": async_hooks("model", self.db),
+                     **model_http_options(self.network_route)})) as client:
                 resp = await client.post(f"{self.base_url}/messages", headers=headers, json=body)
                 if resp.status_code >= 400:
                     try:
