@@ -374,8 +374,17 @@ class EvolutionEngine:
                 except PracticeRejected as exc:
                     learned_note = f"practice rejected ({exc})"
             if state != "applied":
-                self._finish_attempt(attempt, state, "no valid change" if state == "no_change" else "invalid strategy or evidence")
-                return None, state
+                # A learned practice is a real outcome, even though it is not a
+                # catalogue change. Reporting it as "no valid change" made the
+                # founder's evolution history say nothing happened while a
+                # practice sat in the store being injected into every prompt.
+                if learned_note.startswith("learned practice"):
+                    self._finish_attempt(attempt, "practice_learned", learned_note)
+                    return None, learned_note
+                reason = f"{learned_note}; no catalogue change" if learned_note else (
+                    "no valid change" if state == "no_change" else "invalid strategy or evidence")
+                self._finish_attempt(attempt, state, reason)
+                return None, reason
             record = self._apply(baseline, attempt, changes, strategies, run_id, ready["assessment_id"], evidence_texts)
             if not record:
                 self._finish_attempt(attempt, "conflict", "profile, readiness or evidence changed while reflecting")
@@ -402,9 +411,14 @@ class EvolutionEngine:
             self._finish_attempt(attempt, "error", "reflection timed out")
             raise ReflectionStopped("reflection timed out") from None
         except Exception as exc:
-            logger.warning("Reflection failed for %s (%s)", agent.agent_id, type(exc).__name__)
-            self._finish_attempt(attempt, "error", f"reflection failed ({type(exc).__name__})")
-            return None, "reflection failed"
+            # Only the class name used to be logged, so a TypeError inside
+            # reflection was undebuggable from the outside: the founder saw
+            # "reflection failed" and the operator had nothing to go on. Record
+            # the message and keep the traceback in the log.
+            detail = f"{type(exc).__name__}: {str(exc)[:200]}"
+            logger.warning("Reflection failed for %s (%s)", agent.agent_id, detail, exc_info=True)
+            self._finish_attempt(attempt, "error", f"reflection failed ({detail})")
+            return None, f"reflection failed ({detail})"
 
     async def evolve_team(self, project: Project, room_id: Optional[str], decisions: Sequence[Decision],
                           tasks: Sequence[Task], *, budget, checkpoint: Optional[Callable[[], None]] = None,

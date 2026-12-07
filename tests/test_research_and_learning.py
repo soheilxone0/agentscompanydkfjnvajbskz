@@ -36,7 +36,7 @@ async def test_an_agent_may_ask_for_nothing(company):
                                tokens_in=5, tokens_out=5)
 
     plan = await research_loop.plan_research(Quiet(), unit="Strategy", context="document")
-    assert plan == {"queries": [], "pages": [], "software": []}
+    assert plan == {"queries": [], "pages": [], "software": [], "install": []}
 
 
 @pytest.mark.asyncio
@@ -67,7 +67,7 @@ async def test_a_broken_planner_never_fails_the_unit(company):
             raise RuntimeError("provider died")
 
     plan = await research_loop.plan_research(Explodes(), unit="Legal", context="x")
-    assert plan == {"queries": [], "pages": [], "software": []}
+    assert plan == {"queries": [], "pages": [], "software": [], "install": []}
 
 
 def test_evidence_is_rendered_with_citation_ids_and_a_warning():
@@ -490,3 +490,163 @@ async def test_a_research_failure_is_recorded_not_swallowed(company):
     assert '"research.skipped"' in source.replace("'", '"'), \
         "a skipped unit must emit an event the founder can see"
     assert "exc_info=True" in source, "the traceback must reach the log"
+
+
+# --------------------- 8. the agent can actually install, not only look
+
+@pytest.mark.asyncio
+async def test_a_real_package_is_installed_into_its_own_folder(company, tmp_path, monkeypatch):
+    """Installing into the running interpreter would let a package replace a
+    module the company depends on. It must land in its own directory."""
+    from ai_company.core import agent_tools
+
+    calls = []
+
+    class FakeProc:
+        def __init__(self, rc=0, out=b"Successfully installed"):
+            self.returncode = rc
+            self._out = out
+
+        async def communicate(self):
+            return self._out, b""
+
+        def kill(self): pass
+
+        async def wait(self): return 0
+
+    async def fake_exec(*command, **kwargs):
+        calls.append(command)
+        if "-c" in command:                       # the import probe
+            return FakeProc(0, b'{"ok": true, "imported": ["cowpy"], "file": "x.py"}')
+        return FakeProc(0)
+
+    class FakeResponse:
+        status_code = 200
+        def json(self):
+            return {"info": {"name": "cowpy", "version": "1.1.5",
+                             "project_url": "https://pypi.org/project/cowpy/"}}
+
+    class FakeClient:
+        def __init__(self, *a, **k): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def get(self, *a, **k): return FakeResponse()
+
+    monkeypatch.setattr("httpx.AsyncClient", lambda *a, **k: FakeClient())
+    monkeypatch.setattr(agent_tools.asyncio, "create_subprocess_exec", fake_exec)
+    record = await agent_tools.install_package("cowpy", db=company["service"].db)
+
+    assert record["version"] == "1.1.5"
+    assert record["imports"] is True
+    assert record["executed"] is False, "installing must never run the package"
+    install_cmd = next(c for c in calls if "install" in c)
+    assert "--target" in install_cmd, "must install into a chosen folder, not the interpreter"
+    assert "--no-deps" in install_cmd, "an unbounded dependency tree is a surprise"
+    target = install_cmd[install_cmd.index("--target") + 1]
+    assert "installed" in target and "cowpy" in target
+
+
+@pytest.mark.asyncio
+async def test_install_rejects_an_unsafe_name_before_running_pip(company, monkeypatch):
+    from ai_company.core import agent_tools
+
+    ran = []
+    async def fake_exec(*command, **kwargs):
+        ran.append(command)
+        raise AssertionError("pip must not run for a rejected name")
+
+    monkeypatch.setattr(agent_tools.asyncio, "create_subprocess_exec", fake_exec)
+    for bad in ["../../etc/passwd", "a; rm -rf /", "", "x" * 200]:
+        with pytest.raises(ResearchError):
+            await agent_tools.install_package(bad, db=company["service"].db)
+    assert ran == []
+
+
+@pytest.mark.asyncio
+async def test_the_import_name_is_read_from_the_install_not_guessed(company, monkeypatch):
+    """python-dateutil installs `dateutil`. Guessing python_dateutil reported a
+    perfectly good install as broken, and a founder would have believed it."""
+    from ai_company.core import agent_tools
+
+    class FakeProc:
+        def __init__(self, out): self.returncode = 0; self._out = out
+        async def communicate(self): return self._out, b""
+        def kill(self): pass
+        async def wait(self): return 0
+
+    async def fake_exec(*command, **kwargs):
+        if "-c" in command:
+            return FakeProc(b'{"ok": true, "imported": ["dateutil"]}')
+        # pip creates the dist-info that carries the real top-level name
+        target = command[command.index("--target") + 1]
+        dist = Path(target) / "python_dateutil-4.0.0.dist-info"
+        dist.mkdir(parents=True, exist_ok=True)
+        (dist / "top_level.txt").write_text("dateutil\n")
+        return FakeProc(b"ok")
+
+    class FakeResponse:
+        status_code = 200
+        def json(self):
+            return {"info": {"name": "python-dateutil", "version": "4.0.0"}}
+
+    class FakeClient:
+        def __init__(self, *a, **k): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def get(self, *a, **k): return FakeResponse()
+
+    monkeypatch.setattr("httpx.AsyncClient", lambda *a, **k: FakeClient())
+    monkeypatch.setattr(agent_tools.asyncio, "create_subprocess_exec", fake_exec)
+    record = await agent_tools.install_package("python-dateutil", db=company["service"].db)
+    assert record["import_names"] == ["dateutil"]
+    assert record["imports"] is True
+
+
+@pytest.mark.asyncio
+async def test_the_prompt_never_claims_the_agent_ran_what_it_installed(company):
+    """Installed-into-a-folder is not 'I ran it'. A model that says otherwise
+    would be lying to the founder with our own prompt as the source."""
+    from ai_company.core import research_loop
+
+    evidence = {"installed": [{"package": "cowpy", "version": "1.1.5",
+                               "imported": ["cowpy"]}], "sources": [], "evidence": []}
+    block = research_loop.render(evidence)
+    assert "NOT importable by this process" in block
+    assert "Do not tell the founder that you ran it" in block
+
+
+# --------------------- 9. the lesson must reach the next prompt
+
+def test_a_learned_practice_appears_in_the_next_system_prompt(company):
+    """The whole point of dynamic evolution. A live run stored 12 practices and
+    the next project's prompts carried them -- this pins that behaviour."""
+    from ai_company.org.evolution import EvolutionEngine
+    from ai_company.org.directory import AgentDirectory
+    from ai_company.strategies import learned_block
+
+    service = company["service"]
+    db = service.db
+    engine = EvolutionEngine(db=db, directory=AgentDirectory(db=db),
+                             settings=service.settings, write_yaml=False)
+    agent = next(a for a in AgentDirectory(db=db).list() if not a.is_ceo)
+    before = learned_block(db, agent.agent_id)
+
+    row = engine.learn_practice(agent.agent_id,
+                                "Check the publication date before quoting any version number.",
+                                evidence="", project_id="proj_test")
+    after = learned_block(db, agent.agent_id)
+    assert after != before
+    assert "Check the publication date" in after
+    assert "advice, not authority" in after.casefold(), \
+        "a practice must never read as an override"
+    assert row["id"].startswith("learned:")
+
+
+def test_a_learned_practice_is_reported_as_learned_not_as_nothing(company):
+    """A live run stored practices while the history said 'no valid change', so
+    the founder saw nothing had happened. That is a reporting lie."""
+    import inspect
+    from ai_company.org.evolution import EvolutionEngine
+
+    source = inspect.getsource(EvolutionEngine.evolve_agent)
+    assert 'practice_learned' in source, "a stored practice is an outcome"

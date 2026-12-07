@@ -19,8 +19,8 @@ import logging
 import re
 from typing import Any, Dict, List, Optional
 
-from .agent_tools import (ResearchError, find_software, software_versions,
-                          web_read, web_search)
+from .agent_tools import (ResearchError, find_software, install_package,
+                          software_versions, web_read, web_search)
 from .llm import call_llm, parse_json, safe_model_error
 
 logger = logging.getLogger(__name__)
@@ -28,6 +28,7 @@ logger = logging.getLogger(__name__)
 MAX_QUERIES = 5          # per research round; bounds cost and wall clock
 MAX_READS = 3            # pages actually opened and quoted
 MAX_SOFTWARE = 3         # software lookups per round
+MAX_INSTALLS = 1         # real installs per round: rare, explicit, and own folder
 EVIDENCE_CHARS = 1400    # per quoted source, enough to be useful, bounded
 
 PLANNER_INSTRUCTION = """You are about to write the {unit} deliverable.
@@ -40,11 +41,14 @@ feature, a licence, a version number.
 Answer ONLY with JSON:
 {{"queries":["one focused web search query"],
  "pages":["https://a.url/you/already/know/is/relevant"],
- "software":["name of an application or library you would need"]}}
+ "software":["name of an application or library you would need"],
+ "install":["exact PyPI package name you must actually have to verify your work"]}}
 
 Rules:
 - Leave any list empty when the work does not need it. An empty answer is normal.
 - At most {max_queries} queries, {max_reads} pages, {max_software} software names.
+- At most {max_installs} installs, and only when you would otherwise guess how an
+  API behaves. Installing is slower and heavier than reading its documentation.
 - A query is a search phrase, not a URL. Never put credentials or private data in it.
 - Do not ask for general background you already know.
 
@@ -80,7 +84,8 @@ async def plan_research(llm, *, unit: str, context: str, budget=None,
     """Ask the agent what it lacks. A failure here is not a project failure."""
     prompt = PLANNER_INSTRUCTION.format(
         unit=unit, max_queries=MAX_QUERIES, max_reads=MAX_READS,
-        max_software=MAX_SOFTWARE, context=(context or "")[:6000])
+        max_software=MAX_SOFTWARE, max_installs=MAX_INSTALLS,
+        context=(context or "")[:6000])
     try:
         response = await call_llm(llm, [{"role": "user", "content": prompt}],
                                   temperature=0.2, max_tokens=600, json_mode=True,
@@ -88,18 +93,19 @@ async def plan_research(llm, *, unit: str, context: str, budget=None,
                                   kind="research_plan", retries=0)
     except Exception as exc:
         logger.info("Research planning failed (%s); continuing without it", type(exc).__name__)
-        return {"queries": [], "pages": [], "software": []}
+        return {"queries": [], "pages": [], "software": [], "install": []}
     if budget is not None:
         budget.tokens += response.tokens_in + response.tokens_out
         budget.turns += 1
     if response.error:
         logger.info("Research planning returned an error (%s)", safe_model_error(response.error))
-        return {"queries": [], "pages": [], "software": []}
+        return {"queries": [], "pages": [], "software": [], "install": []}
     data = parse_json(response.text, {})
     return {
         "queries": _clean_list(data, "queries", MAX_QUERIES),
         "pages": _clean_list(data, "pages", MAX_READS, max_len=500),
         "software": _clean_list(data, "software", MAX_SOFTWARE),
+        "install": _clean_list(data, "install", MAX_INSTALLS, max_len=100),
     }
 
 
@@ -160,9 +166,22 @@ async def gather(plan: Dict[str, List[str]], *, db=None) -> Dict[str, Any]:
             for row in (checked.get("versions") or [])[:3]:
                 versions.append({**row, "checked_at": checked.get("checked_at")})
 
+    installed: List[Dict[str, Any]] = []
+    for name in plan.get("install") or []:
+        try:
+            record = await install_package(name, db=db)
+        except ResearchError as exc:
+            errors.append(f"install:{name}:{str(exc)[:120]}")
+        except Exception as exc:
+            errors.append(f"install:{name}:{type(exc).__name__}")
+        else:
+            installed.append(record)
+
     return {"sources": sources, "evidence": evidence, "software": software, "versions": versions,
+            "installed": installed,
             "errors": errors, "searched": len(plan.get("queries") or []),
-            "read": len(evidence), "software_found": len(software)}
+            "read": len(evidence), "software_found": len(software),
+            "installed_count": len(installed)}
 
 
 def render(evidence: Dict[str, Any]) -> str:
@@ -170,6 +189,14 @@ def render(evidence: Dict[str, Any]) -> str:
     parts: List[str] = []
     for row in (evidence.get("evidence") or []):
         parts.append(f"[{row['id']}] {row['title']} — {row['url']}\n{row['text']}")
+    for row in (evidence.get("installed") or []):
+        names = ", ".join(row.get("imported") or []) or row.get("package", "")
+        parts.append(
+            f"[I] {row['package']} {row.get('version','')} was downloaded from PyPI into an "
+            f"isolated folder and its import works there ({names}). It is NOT importable by "
+            f"this process, NOT on PATH, and no script was run. Do not tell the founder that "
+            f"you ran it. Cite its official documentation for behaviour; having the source on "
+            f"disk is evidence about the version, not proof it works in their setup.")
     for row in (evidence.get("sources") or []):
         if row.get("how") == "page":
             continue   # already quoted in full above

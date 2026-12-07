@@ -444,3 +444,167 @@ def quarantine_rows(db, limit: int = 50) -> List[Dict[str, Any]]:
         record["download_id"] = row["download_id"]
         out.append(record)
     return out
+
+
+async def install_package(name: str, *, db=None, version: str = "",
+                          max_seconds: int = 180) -> Dict[str, Any]:
+    """Install one PyPI package into an isolated target folder and prove it imports.
+
+    What this deliberately does:
+
+    * installs into its own directory, never into the running interpreter, so a
+      package cannot replace a module the company depends on;
+    * resolves the exact version from PyPI first and records it, so the report
+      says what was installed rather than what was requested;
+    * runs the install with ``--no-deps`` unless deps are asked for, because an
+      unbounded dependency tree is how a "small tool" becomes a 400 MB surprise;
+    * imports the package afterwards. An install that cannot import is reported
+      as a failure, not as success with a warning;
+    * never runs a package's console script. Installing a wheel and executing
+      its code are different acts and only the founder decides the second.
+
+    Delegation to pip is the point: reimplementing wheel extraction would mean
+    reimplementing dependency resolution, RECORD integrity and entry points
+    badly.
+    """
+    import asyncio
+    import json as _json
+    import re as _re
+    import sys
+
+    import httpx
+    from .model_network import model_http_options
+
+    clean = (name or "").strip()
+    if not _re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", clean):
+        raise ResearchError("Use a plain package name (letters, digits, dot, dash, underscore)")
+    if version and not _re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+!-]{0,63}", version):
+        raise ResearchError("That version string is not valid")
+
+    # Resolve first so the record holds the real version, not the request.
+    resolved = version
+    project_url = ""
+    async with httpx.AsyncClient(**client_options(
+            {"timeout": httpx.Timeout(30.0), "follow_redirects": False,
+             **model_http_options("auto")})) as client:
+        resp = await client.get(f"https://pypi.org/pypi/{quote_plus(clean.lower())}/json")
+        if resp.status_code != 200:
+            raise ResearchError(f"PyPI does not know a package called {clean!r}")
+        info = (resp.json() or {}).get("info") or {}
+        resolved = resolved or str(info.get("version") or "")
+        project_url = str(info.get("project_url") or f"https://pypi.org/project/{clean}/")
+
+    root = _quarantine_dir(db).parent / "installed"
+    target = root / f"{_re.sub(r'[^A-Za-z0-9._-]+', '-', clean)}-{resolved or 'latest'}"
+    target.mkdir(parents=True, exist_ok=True)
+
+    spec = f"{clean}=={resolved}" if resolved else clean
+    command = [sys.executable, "-m", "pip", "install", "--no-deps", "--no-cache-dir",
+               "--disable-pip-version-check", "--target", str(target), spec]
+    started = __import__("time").time()
+    try:
+        process = await asyncio.create_subprocess_exec(
+            *command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+        try:
+            output, _ = await asyncio.wait_for(process.communicate(), timeout=max_seconds)
+        except asyncio.TimeoutError:
+            process.kill()
+            await process.wait()
+            raise ResearchError(f"pip did not finish within {max_seconds}s") from None
+    except FileNotFoundError as exc:
+        raise ResearchError("pip is not available in this runtime") from exc
+
+    log = (output or b"").decode("utf-8", errors="replace")[-4000:]
+    if process.returncode != 0:
+        raise ResearchError(f"pip failed (exit {process.returncode}): {log[-600:]}")
+
+    # Which module names did this actually install? Guessing that the import
+    # name equals the package name is wrong often enough to matter: a real
+    # install of python-dateutil put `dateutil` on disk, and the naive guess
+    # `python_dateutil` fails -- which would report a good install as broken.
+    import_names: List[str] = []
+    for dist_info in sorted(target.glob("*.dist-info")):
+        top_level = dist_info / "top_level.txt"
+        if top_level.is_file():
+            for line in top_level.read_text(encoding="utf-8", errors="replace").splitlines():
+                name_ = line.strip()
+                if name_ and _re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*", name_):
+                    import_names.append(name_)
+    if not import_names:
+        for entry in target.iterdir():
+            stem = entry.stem if entry.is_file() else entry.name
+            if entry.name.endswith((".dist-info", ".data")) or entry.name.startswith("."):
+                continue
+            if entry.is_dir() or entry.suffix == ".py":
+                if _re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", stem):
+                    import_names.append(stem)
+    import_names = list(dict.fromkeys(import_names))[:6]
+    if not import_names:
+        import_names = [_re.sub(r"[-.]+", "_", clean.split("[")[0]).lower()]
+
+    # Prove it imports from the folder we just filled, in a clean interpreter
+    # so a module already loaded in this process cannot mask a broken install.
+    probe = (
+        "import importlib, sys, json\n"
+        f"sys.path.insert(0, {str(target)!r})\n"
+        f"names = {import_names!r}\n"
+        "result = {'ok': False, 'imported': [], 'errors': {}}\n"
+        "for n in names:\n"
+        "    try:\n"
+        "        m = importlib.import_module(n)\n"
+        "        result['imported'].append(n)\n"
+        "        result.setdefault('file', getattr(m, '__file__', ''))\n"
+        "    except Exception as exc:\n"
+        "        result['errors'][n] = type(exc).__name__ + ': ' + str(exc)[:160]\n"
+        "result['ok'] = bool(result['imported'])\n"
+        "print(json.dumps(result))\n"
+    )
+    probe_process = await asyncio.create_subprocess_exec(
+        sys.executable, "-c", probe, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT)
+    probe_out, _ = await probe_process.communicate()
+    try:
+        verdict = _json.loads((probe_out or b"{}").decode("utf-8", errors="replace").strip().splitlines()[-1])
+    except Exception:
+        verdict = {"ok": False, "error": "the import probe printed nothing usable"}
+
+    record = {
+        "package": clean, "requested": version or "latest", "version": resolved,
+        "source": project_url, "installed_to": str(target),
+        "seconds": round(__import__("time").time() - started, 1),
+        "import_names": import_names, "imported": verdict.get("imported") or [],
+        "imports": bool(verdict.get("ok")),
+        "import_error": "" if verdict.get("ok") else str(verdict.get("errors") or "")[:400],
+        "installed_file": str(verdict.get("file") or ""),
+        "executed": False,
+        "note": ("Installed into an isolated folder and imported to prove it works. "
+                 "No console script was run and nothing was added to PATH; those are "
+                 "separate decisions for the founder."),
+    }
+    if hasattr(db, "execute"):
+        try:
+            db.execute(
+                "INSERT INTO download_quarantine (download_id,url,path,sha256,bytes,state,data,created_at) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                (new_id("dl_"), project_url, str(target), "", 0, "installed",
+                 _json.dumps(record), int(__import__("time").time())))
+        except Exception:
+            pass
+    await _emit_install_event(db, record)
+    if not record["imports"]:
+        raise ResearchError(
+            f"{clean} {resolved} installed but does not import: {record['import_error']}")
+    return record
+
+
+async def _emit_install_event(db, record: Dict[str, Any]) -> None:
+    """Best-effort event so an install is visible in the project timeline."""
+    bus = getattr(db, "bus", None)
+    if bus is None:
+        return
+    try:
+        await bus.publish("software.installed", project_id="",
+                          message=(f"{record['package']} {record['version']} installed to an "
+                                   f"isolated folder and imported successfully"))
+    except Exception:
+        pass
