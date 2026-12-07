@@ -35,6 +35,8 @@ python -m ai_company.server
 
 `127.0.0.1` above is resolved **by the company server**, not by the browser. A container cannot reach a service on the host via its own localhost. See [models](docs/models.md) and [operations](docs/operations.md).
 
+**Never run a local model before?** The [Persian zero-to-running guide](docs/agency-test-2026-11-27/setup-local-model.fa.md) walks through checking your GPU memory, installing Ollama, pulling a model sized for your card, connecting it in the console, and the one output-token setting a small local model needs. It also states which limits were removed (prompt size, connection drops, project budget) and which four still stop a run on purpose.
+
 ## Beginner setup and tools
 
 For step-by-step Windows, Linux and NVIDIA GB10/DGX Spark setup, including an SSH tunnel from a Windows browser, see the [Persian beginner guide](docs/setup-windows-linux-gb10.fa.md). The in-product guide is at `/static/guide.html`. The visible product is branded Ravinqa; the independent upstream project and its licences remain credited in [licences](docs/licenses.md). The name has not been legally cleared.
