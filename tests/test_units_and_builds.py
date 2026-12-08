@@ -506,3 +506,25 @@ def test_the_gate_still_rejects_a_completely_different_subject():
     book = ("Segment: Iranian readers aged 25-45 who buy literary fiction as gifts, "
             "plus secondary-school teachers building classroom libraries.")
     assert relevance_gap(request, book)["passes"] is False
+
+
+def test_the_preview_uses_the_canvas_the_game_declares(tmp_path):
+    """A 768x576 game must not be photographed inside a 1280x720 frame.
+
+    The white filler around a smaller canvas was measured as part of the
+    picture: a bright Mario level with a blue sky scored 53.6/100 and was
+    reported as a dark screen, when the game itself matched at 95.2.
+    """
+    from ai_company.core.build_lab import _declared_canvas_size
+
+    page = tmp_path / "index.html"
+    page.write_text(
+        '<!doctype html><canvas id=c width=768 height=576></canvas>', encoding="utf-8")
+    assert _declared_canvas_size(tmp_path) == (768, 576)
+
+    page.write_text('<canvas width="1024" height="768"></canvas>', encoding="utf-8")
+    assert _declared_canvas_size(tmp_path) == (1024, 768)
+
+    # No canvas declared: the old default, so the renderer keeps working.
+    page.write_text("<html><body>hello</body></html>", encoding="utf-8")
+    assert _declared_canvas_size(tmp_path) == (1280, 720)

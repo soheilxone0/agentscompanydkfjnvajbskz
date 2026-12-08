@@ -399,8 +399,14 @@ def render_preview(workdir: Path) -> Optional[Path]:
     output = workdir / "preview.png"
     renderer = workdir / ".render.js"
     renderer.write_text(RENDER_SCRIPT, encoding="utf-8")
+    # The preview must match the canvas the game declares. A fixed 1280x720
+    # raster framed a 768x576 game in white filler, and the measured brightness
+    # then described the filler rather than the game: a bright Mario level
+    # scored as if it were a dark screen.
+    width, height = _declared_canvas_size(workdir)
     try:
-        result = subprocess.run([shutil.which("node"), str(renderer), str(scripts[0]), str(output)],
+        result = subprocess.run([shutil.which("node"), str(renderer), str(scripts[0]),
+                                 str(output), str(width), str(height)],
                                 cwd=str(workdir), capture_output=True, text=True, timeout=60)
     except (subprocess.TimeoutExpired, OSError):
         return None
@@ -411,11 +417,29 @@ def render_preview(workdir: Path) -> Optional[Path]:
     return output
 
 
+def _declared_canvas_size(workdir: Path) -> tuple:
+    """The canvas dimensions the page asks for, in pixels."""
+    for html in workdir.rglob("*.html"):
+        try:
+            text = html.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        match = re.search(r"<canvas[^>]*width\s*=\s*[\"']?(\d+)[\"']?[^>]*height\s*=\s*[\"']?(\d+)",
+                          text, re.I)
+        if match:
+            width, height = int(match.group(1)), int(match.group(2))
+            if 64 <= width <= 4096 and 64 <= height <= 4096:
+                return width, height
+    return 1280, 720
+
+
 RENDER_SCRIPT = r"""// Draw a page's script onto a real canvas and save the frame.
 const { createCanvas } = require('@napi-rs/canvas');
 const fs = require('fs'), path = require('path');
 const script = process.argv[2], out = process.argv[3];
-const canvas = createCanvas(1280, 720);
+const cw = parseInt(process.argv[4] || "1280", 10);
+const ch = parseInt(process.argv[5] || "720", 10);
+const canvas = createCanvas(cw, ch);
 const ctx = canvas.getContext('2d');
 if (!ctx.roundRect) {
   ctx.roundRect = function (x, y, w, h, r) {
@@ -425,7 +449,7 @@ if (!ctx.roundRect) {
     this.closePath(); return this;
   };
 }
-const el = { getContext: () => ctx, width: 1280, height: 720, addEventListener: () => {}, style: {} };
+const el = { getContext: () => ctx, width: cw, height: ch, addEventListener: () => {}, style: {} };
 const listeners = {};
 global.document = { getElementById: () => el, addEventListener: (t, f) => (listeners[t] = f),
   body: { appendChild: () => {} }, createElement: () => el };
