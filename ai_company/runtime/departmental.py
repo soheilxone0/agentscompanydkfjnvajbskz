@@ -531,6 +531,21 @@ class DepartmentalRun:
             "tasks_supplemented_by_policy": list(plan.get("_supplemented_tasks") or []),
             "department_policy_added": plan.get("_department_policy_added") or []})
         self.state["stages"] = self._stages(team, ceo.agent_id)
+        # A founder who names four people and gets six units has been quietly
+        # overruled. The policy additions are intentional -- research and a
+        # strategy lead must exist, and QA must review every stage -- but the
+        # result must say so where the founder reads the plan, not only in
+        # metadata nobody opens.
+        if policy_added:
+            names = ", ".join(policy_added)
+            await self.engine._emit(
+                "team.policy_added", project_id=self.project.project_id,
+                message=(f"{len(self.state['stages'])} units will run. The policy added "
+                         f"{names} beyond the team you selected, because every project "
+                         f"needs a strategy lead, real research and a quality reviewer."),
+                payload={"you_selected": [a for a in team if a not in policy_added],
+                         "policy_added": list(policy_added),
+                         "units": [s["name"] for s in self.state["stages"]]})
         managers = list(dict.fromkeys([ceo.agent_id] + [s["manager"] for s in self.state["stages"]] + self.quality_reviewers))
         self.board = Room(name=f"Managers · {self.project.name}", kind="board", project_id=self.project.project_id,
                           topic="Department reviews, strategy approval and handoffs", members=managers)

@@ -690,3 +690,55 @@ def test_switching_model_marks_readiness_stale_and_says_why(company, monkeypatch
     if state["status"] == "stale":
         assert state.get("why"), "a stale assessment must explain itself"
         assert "model" in state["why"] or "changed" in state["why"]
+
+
+# --------------------- 11. a finished asset must reach the reviewers
+
+def test_a_picture_without_vision_is_described_honestly():
+    """A text model cannot see a PNG. Saying so is the feature: the reviewer
+    must not read 'pixel check passed' as 'someone looked at it'."""
+    from types import SimpleNamespace
+    from ai_company.core.visual_review import describe_image, vision_available
+
+    settings = SimpleNamespace(ocr_model="", ocr_base_url="", ocr_api_key="")
+    assert vision_available(settings) is False
+    result = describe_image(b"\x89PNG\r\n\x1a\n", settings)
+    assert result["reviewed"] is False
+    assert "no vision model is configured" in result["reason"]
+    assert "COMPANY_OCR_MODEL" in result["reason"], "tell the founder what to set"
+
+
+def test_a_blank_image_is_measured_as_unusable_not_passed():
+    """inspect_image proves a file decodes; it must not call a flat fill a
+    picture. A reviewer that trusted a filename would accept this."""
+    import struct, zlib
+    from ai_company.core.visual_quality import inspect_image
+
+    def png(w, h, colour):
+        raw = b"".join(b"\x00" + bytes(colour) * w for _ in range(h))
+        def chunk(t, d):
+            c = t + d
+            return struct.pack(">I", len(d)) + c + struct.pack(">I", zlib.crc32(c) & 0xffffffff)
+        return (b"\x89PNG\r\n\x1a\n"
+                + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+    flat = inspect_image(png(64, 64, (10, 10, 10)), expected_size=(64, 64))
+    assert flat["measured"] is True
+    assert flat["usable"] is False
+    assert any("single colour" in f for f in flat["findings"])
+    assert "vision model" in flat["limit"], "the limit must be stated, not implied"
+
+
+def test_the_media_result_is_posted_with_its_visual_status():
+    """Until this existed, a finished image sat in native_jobs and the room
+    reviewed a prompt. The message must carry which case it is."""
+    import inspect
+    from ai_company.core import media_studio
+
+    source = inspect.getsource(media_studio)
+    assert "_announce_finished" in source
+    assert "MEDIA RESULT" in source
+    assert "reviewed_visually" in source, "the reviewer needs the machine-readable flag"
+    assert "No agent has looked at the content" in source, \
+        "the honest case must be the default text"
