@@ -221,3 +221,117 @@ def grade_goals(goals: List[Dict[str, Any]], review: Dict[str, Any], *,
             meets = meets and score >= float(goal["threshold"])
         rows.append({**goal, "score": score, "evidence": evidence, "validation_error": problem})
     return rows, round(total / weight, 2) if complete and weight else None, complete and meets
+
+
+# --- relevance: does the deliverable answer the founder's actual request? ----
+
+_STOPWORDS = {
+    "the", "and", "for", "with", "that", "this", "from", "have", "has", "will",
+    "must", "should", "about", "into", "over", "than", "then", "they", "them",
+    "their", "there", "which", "what", "when", "where", "while", "would",
+    "could", "very", "much", "more", "most", "some", "such", "only", "also",
+    "your", "yours", "our", "ours", "each", "every", "both", "after", "before",
+    "being", "been", "were", "was", "are", "is", "it", "its", "a", "an", "of",
+    "to", "in", "on", "at", "by", "as", "or", "if", "do", "does", "did", "not",
+    "no", "yes", "be", "am", "we", "you", "i", "he", "she", "his", "her",
+    "can", "may", "make", "made", "like", "just", "want", "need", "please",
+}
+
+
+def request_terms(text: str, limit: int = 30) -> List[str]:
+    """The content words of a request, lowercased and deduplicated.
+
+    Deliberately crude: this is a gate, not natural-language understanding. It
+    asks whether the words the founder used to describe what they wanted appear
+    anywhere in what the company produced.
+    """
+    import re
+
+    words = re.findall(r"[a-z0-9][a-z0-9\-']{2,}", (text or "").lower())
+    seen: List[str] = []
+    for word in words:
+        word = word.strip("-'")
+        if len(word) < 3 or word in _STOPWORDS or word in seen:
+            continue
+        seen.append(word)
+        if len(seen) >= limit:
+            break
+    return seen
+
+
+# A request word counts as addressed when the work uses it, or uses a word that
+# means the same thing in this context. Exact matching rejected good work:
+# a strategy about "players who want a dense modern city to drive through" was
+# failed because it never said the literal word "game".
+_SYNONYMS = {
+    "game": {"game", "games", "gameplay", "play", "players", "player", "prototype"},
+    "build": {"build", "built", "construct", "create", "make", "implement", "code"},
+    "gta": {"gta", "crime", "open-world", "city", "urban"},
+    "third-person": {"third-person", "behind", "camera", "character", "follow"},
+    "open": {"open", "free", "roam", "explore", "sandbox"},
+    "night": {"night", "dark", "neon", "lights", "evening"},
+    "wet": {"wet", "rain", "reflection", "reflective", "gloss", "puddle"},
+    "reflective": {"reflective", "reflection", "mirror", "wet", "gloss"},
+    "streets": {"street", "streets", "road", "roads", "asphalt", "pavement"},
+    "neon": {"neon", "glow", "signs", "lights", "magenta", "bloom"},
+    "trees": {"tree", "trees", "palm", "palms", "foliage"},
+    "traffic": {"traffic", "cars", "vehicles", "drivers"},
+    "car": {"car", "cars", "vehicle", "driving", "drive"},
+    "drivable": {"drivable", "drive", "driving", "steer", "controlled"},
+    "hud": {"hud", "score", "counter", "interface", "stars"},
+    "run": {"run", "runs", "running", "works", "load", "browser", "launch"},
+    "browser": {"browser", "html", "canvas", "page", "web"},
+    "wanted": {"wanted", "police", "stars", "level"},
+    "city": {"city", "urban", "downtown", "block", "street"},
+    "realistic": {"realistic", "detailed", "high-detail", "rendered", "3d"},
+}
+
+
+def _addressed(term: str, body: str) -> bool:
+    family = _SYNONYMS.get(term) or {term}
+    return any(word in body for word in family)
+
+
+def relevance_gap(request: str, deliverable: str, *, minimum: float = 0.15) -> Dict[str, Any]:
+    """Report whether a deliverable is about what was asked for.
+
+    This exists because a real run produced a strategy document about
+    literary-fiction gift buyers for a request to build a driving game, and every
+    reviewer approved it: reviewers were asked about objective, evidence and
+    contradictions, never "is this the thing that was asked for".
+
+    The first version of this check matched literal words, which then rejected
+    good work that used different but equivalent language. It now accepts a term
+    when the deliverable uses that term or a close equivalent from a small,
+    explicit synonym set. The set is part of the code, reviewable and arguable;
+    it is not a language model making a judgement that cannot be examined.
+
+    The threshold is deliberately low. A unit has its own remit: asking a
+    strategy unit to mention neon signs and palm trees would fail good work for
+    not doing another unit's job. What must fail is work about an entirely
+    different subject -- a book campaign for a game -- which lands near zero.
+    So this catches "wrong subject", and does not measure coverage of the brief.
+
+    Passing means the work is *about* the request. It says nothing about quality.
+    """
+    terms = request_terms(request)
+    if not terms:
+        return {"measured": False, "reason": "the request has no content words to check",
+                "matched": [], "missing": [], "coverage": 1.0, "passes": True}
+    body = (deliverable or "").lower()
+    matched = [t for t in terms if _addressed(t, body)]
+    missing = [t for t in terms if t not in matched]
+    coverage = len(matched) / len(terms)
+    return {
+        "measured": True,
+        "coverage": round(coverage, 3),
+        "matched": matched[:20],
+        "missing": missing[:20],
+        "threshold": minimum,
+        "passes": coverage >= minimum,
+        "reason": ("" if coverage >= minimum else
+                   f"the deliverable does not address the request: "
+                   f"{len(matched)}/{len(terms)} of its subjects appear "
+                   f"(needs {minimum:.0%}). Never addressed: "
+                   f"{', '.join(missing[:8])}"),
+    }

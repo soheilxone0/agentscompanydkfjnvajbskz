@@ -1197,27 +1197,13 @@ keep each task description under 20 words. Return valid JSON without comments.""
             selected_profiles = {a.agent_id: a for a in roster}
             def ref_profile(ref):
                 return role_specs.get(ref) or selected_profiles.get(ref)
-            for kind, title in (("research", "Research Manager"), ("content", "Content Manager")):
-                relevant = [ref_profile(ref) for ref in proposed_refs
-                            if ref_profile(ref) is not None and member_kind(ref_profile(ref)) == kind]
-                def role_of(profile):
-                    return profile.get("role", "") if isinstance(profile, dict) else profile.role
-                if relevant and not any(is_manager(role_of(profile)) for profile in relevant):
-                    existing = next((a for a in roster if member_kind(a) == kind and is_manager(a.role)), None)
-                    if existing:
-                        ref = existing.agent_id
-                    else:
-                        ref = f"new_policy_{kind}_manager"
-                        # A model key collision must not let generated fields
-                        # overwrite the deterministic manager definition.
-                        while ref in role_specs or ref in valid_ids:
-                            ref += "_policy"
-                        role_specs[ref] = {"key": ref, "role": title,
-                            "department": kind.title(),
-                            "mission": f"Manage the {kind} unit, review its output and request revisions when needed."}
-                    if ref not in proposed_refs:
-                        proposed_refs.append(ref)
-                        policy_refs.append(ref)
+            # A unit no longer needs a manager invented for it: org/units.py gives
+            # every unit a chair, a producer and a reviewer, borrowing a peer lead
+            # only when the organigram has none. This policy added "Research
+            # Manager" and "Content Manager" regardless of the request, which for
+            # a game brief produced two managers and still no game designer.
+            # Managers are now created only when the CEO names the specialty as
+            # missing, which is what a founder means by "hire who you need".
         role_mapping: Dict[str, str] = {}
         if allow_new:
             # Policy reviewers are added without displacing selected specialists.

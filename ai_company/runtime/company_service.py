@@ -107,7 +107,8 @@ class CompanyService:
                        team: Optional[List[str]] = None,
                        goals: Optional[List[Any]] = None,
                        execution_mode: str = "local", workflow_mode: str = "flat", persist: bool = True,
-                       budget: Optional[Dict[str, Any]] = None) -> Project:
+                       budget: Optional[Dict[str, Any]] = None,
+                       metadata: Optional[Dict[str, Any]] = None) -> Project:
         if not goal or not goal.strip():
             raise ValueError("goal is required")
         from ..core.evaluation import normalize_goals
@@ -128,7 +129,8 @@ class CompanyService:
             goal=goal.strip(),
             constraints=constraints or [],
             team=selected, goals=normalize_goals(goals or []),
-            metadata={"execution_mode": execution_mode, "workflow_mode": workflow_mode},
+            metadata={**(metadata or {}),
+                      "execution_mode": execution_mode, "workflow_mode": workflow_mode},
             budget=self._project_budget_override(budget),
         )
         if persist:

@@ -388,3 +388,121 @@ def test_the_reviewer_is_told_when_the_world_is_empty():
     block = research_loop.render(evidence)
     assert "Scene check: nearly empty" in block
     assert "no world around it" in block
+
+
+# -------------------------------------------- relevance and visual matching
+
+def test_a_deliverable_about_something_else_is_rejected_in_code():
+    """The real failure: a literary-fiction strategy document, approved by
+    every reviewer, for a request to build a driving game."""
+    from ai_company.core.evaluation import relevance_gap
+    request = ("Build a small playable driving game. A car moved with arrow keys "
+               "around a city block, with a score. It must actually run in a browser.")
+    off_topic = ("Segment: Iranian readers aged 25-45 who buy literary fiction as gifts, "
+                 "plus secondary-school teachers building classroom libraries.")
+    on_topic = ("A top-down driving game: move the car with arrow keys around a city "
+                "block, avoid traffic, score points. Open index.html in a browser.")
+    bad, good = relevance_gap(request, off_topic), relevance_gap(request, on_topic)
+    assert bad["passes"] is False and bad["coverage"] < 0.2
+    assert good["passes"] is True and good["coverage"] > 0.5
+    assert "does not address the request" in bad["reason"]
+    assert "game" in bad["missing"] or "driving" in bad["missing"]
+
+
+def test_relevance_names_the_words_that_are_missing():
+    from ai_company.core.evaluation import relevance_gap
+    gap = relevance_gap("Build a realistic open-world crime game at night",
+                        "We will write a marketing plan.")
+    assert gap["passes"] is False
+    assert "realistic" in gap["missing"] and "crime" in gap["missing"]
+
+
+def test_a_reference_image_becomes_a_measured_target(tmp_path):
+    from PIL import Image
+    from ai_company.core.visual_target import art_direction, compare, profile_image
+
+    night = Image.new("RGB", (200, 200))
+    for y in range(200):
+        for x in range(200):
+            night.putpixel((x, y), (20 + x // 8, 8, 40 + y // 6))
+    night_path = tmp_path / "night.png"
+    night.save(night_path)
+
+    ref = profile_image(night_path)
+    assert ref["size"] == (200, 200)
+    assert len(ref["palette"]) == 8
+    assert len(ref["hue_distribution"]) == 18
+    # The same image scores near-perfect against itself.
+    own = compare(ref, profile_image(night_path))
+    assert own["score"] > 95, own
+    assert "no large gap" in own["gaps"][0]
+
+    flat = Image.new("RGB", (200, 200), (240, 240, 240))
+    flat_path = tmp_path / "flat.png"
+    flat.save(flat_path)
+    against = compare(ref, profile_image(flat_path))
+    assert against["score"] < own["score"]
+    assert against["verdict"] in {"different visual world", "nothing in common"}
+    assert art_direction(ref).startswith("Match this measured look")
+
+
+def test_a_flat_fill_is_not_a_matched_look(tmp_path):
+    """A bright flat rectangle must not be scored as close to a night street."""
+    from PIL import Image
+    from ai_company.core.visual_target import compare, profile_image
+    night = Image.new("RGB", (160, 160), (14, 8, 34))
+    for i in range(0, 160, 12):
+        for j in range(0, 160, 7):
+            night.putpixel((i, j), (240, 90, 200))
+    flat = Image.new("RGB", (160, 160), (120, 120, 120))
+    a, b = tmp_path / "a.png", tmp_path / "b.png"
+    night.save(a); flat.save(b)
+    result = compare(profile_image(a), profile_image(b))
+    assert result["score"] < 75
+    assert any("surface detail" in g or "colour world" in g or "light level" in g
+               for g in result["gaps"])
+
+
+def test_the_reviewer_reads_the_visual_score():
+    from ai_company.core import research_loop
+    evidence = {"sources": [], "evidence": [], "software": [], "versions": {},
+                "installed": [], "errors": [], "searched": 0, "read": 0,
+                "software_found": 0, "installed_count": 0, "build_ok": True,
+                "built": {"built": True, "files": [{"path": "game.js", "bytes": 900}],
+                          "count": 1, "runtime": {"kind": "static"},
+                          "build": {"ran": False, "reason": "page"},
+                          "inspection": {"verdict": "a page with a canvas"},
+                          "visual_match": {"score": 41.2, "verdict": "different visual world",
+                                           "components": {"hue": 30.0, "detail": 20.0},
+                                           "gaps": ["surface detail: reference carries 42% "
+                                                    "edge density, render 7% -- surfaces are flat"]}}}
+    block = research_loop.render(evidence)
+    assert "[V] VISUAL MATCH: 41.2/100" in block
+    assert "Do not claim the look matches" in block
+    assert "surfaces are flat" in block
+
+
+def test_the_relevance_gate_accepts_work_that_uses_other_words():
+    """The gate must not fail good work for not repeating the founder's exact
+    words: a strategy about "players who want a dense modern city to drive
+    through" is about the game, even though it never says "game"."""
+    from ai_company.core.evaluation import relevance_gap
+    request = ("Build a game that copies GTA VI. A third-person open city at night: "
+               "wet reflective streets, neon signs, palm trees, dense moving traffic, "
+               "a drivable car seen from behind, a wanted level and a HUD. It must "
+               "actually run in a browser.")
+    paraphrase = ("Target: players who want a dense, modern city to drive through. "
+                  "Wedge: a browser slice that runs with no install, showing the look "
+                  "and the driving feel first, content later.")
+    result = relevance_gap(request, paraphrase)
+    assert result["passes"] is True, result
+    assert result["coverage"] >= 0.2
+
+
+def test_the_gate_still_rejects_a_completely_different_subject():
+    from ai_company.core.evaluation import relevance_gap
+    request = ("Build a game that copies GTA VI. A third-person open city at night: "
+               "wet reflective streets, neon signs, palm trees, traffic, a drivable car.")
+    book = ("Segment: Iranian readers aged 25-45 who buy literary fiction as gifts, "
+            "plus secondary-school teachers building classroom libraries.")
+    assert relevance_gap(request, book)["passes"] is False

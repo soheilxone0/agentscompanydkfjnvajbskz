@@ -26,10 +26,17 @@ def test_document_intake_creates_audited_manager_roles_and_department_rooms(clie
     research = stages[1]
     content = stages[-1]
     assert research["manager"] != "researcher" and content["manager"] != "copywriter"
-    assert research["manager_assignment"] == content["manager_assignment"] == "profile_manager"
-    policy = project["metadata"]["department_policy_added"]
-    assert research["manager"] in policy and content["manager"] in policy
-    assert set(policy).issubset(project["metadata"]["team_supplemented_by_policy"])
+    # A unit no longer has a manager invented for it just because its department
+    # lacks one. Every unit is given a chair, a producer and a reviewer by
+    # org/units.py, and the chair is the executive when the unit has no lead of
+    # its own. Creating "Research Manager" and "Content Manager" for every brief
+    # regardless of subject was the behaviour this replaces.
+    for stage in stages:
+        squad = stage["squad"]
+        assert len({squad["manager"], squad["producer"], squad["reviewer"]}) == 3, squad
+        assert stage["manager"] == squad["manager"]
+    assert research["manager_assignment"] in {"ceo_fallback", "profile_manager"}
+    assert content["manager_assignment"] in {"ceo_fallback", "profile_manager"}
     assert project["metadata"]["ceo_staffing"]["simulated"] is True
     assert len(client.get(f"/api/projects/{pid}/rooms").json()["rooms"]) == len(stages) + 1
 

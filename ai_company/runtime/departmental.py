@@ -12,7 +12,7 @@ import json
 from typing import Any, Dict, List, Optional
 
 from ..core.collaboration import UNLIMITED, BudgetState, GuardrailError
-from ..core.evaluation import normalize_goals, review_chunks
+from ..core.evaluation import normalize_goals, relevance_gap, review_chunks
 from ..core.llm import extract_body, parse_json
 from ..models import AgentStatus, Artifact, Evaluation, Project, ProjectStatus, Room, Task, TaskStatus, now_ts
 from ..org.departments import is_manager, member_kind
@@ -217,6 +217,41 @@ class DepartmentalRun:
             instructions=instructions, round_no=max(1, self.budget.rounds), budget=self.budget,
             purpose=purpose, reply_to=reply_to)
 
+    def _owns_build(self, stage: Dict[str, Any]) -> bool:
+        """Which unit actually builds the software.
+
+        Implementation belongs to Engineering. If a project has no engineering
+        unit, the last unit builds so the project still produces something. Every
+        other unit writes its part and reviews the build it was handed.
+        """
+        stages = self.state.get("stages") or []
+        owners = [s for s in stages if s.get("kind") == "other:engineering"]
+        if not owners and stages:
+            owners = [stages[-1]]
+        return any(s.get("key") == stage.get("key") for s in owners)
+
+    def _visual_reference(self) -> Optional[Dict[str, Any]]:
+        """The measured look of the founder's reference image, if one is set.
+
+        The founder supplies a reference image path in the project metadata and
+        the profile is measured once, then cached on the project. Nothing is
+        assumed about the image beyond its pixels: it is data, not instruction.
+        """
+        meta = self.project.metadata.get("visual_reference")
+        if not isinstance(meta, dict) or not meta.get("path"):
+            return None
+        if isinstance(meta.get("profile"), dict) and meta["profile"].get("palette"):
+            return meta["profile"]
+        try:
+            from ..core.visual_target import profile_image
+            profile = profile_image(meta["path"])
+        except Exception:
+            return None
+        self.project.metadata["visual_reference"] = {
+            "path": meta["path"], "profile": profile, "source": str(meta.get("source") or "")}
+        return profile
+
+
     async def _research(self, stage: Dict[str, Any], previous_text: str):
         """Ask the producer what it lacks, then really search for it.
 
@@ -240,24 +275,53 @@ class DepartmentalRun:
                 project_id=self.project.project_id)
             if not any(plan.values()):
                 return "", []
+            # Building the software is one unit's job, not every unit's. Nine
+            # units each writing their own copy of the game produced nine
+            # identical blank pages and nine failed build events; the work
+            # belongs to the unit that owns implementation, and the others
+            # review what it built.
+            if plan.get("build") and not self._owns_build(stage):
+                plan["build"] = False
             evidence = await research_loop.gather(
                 plan, db=self.db, llm=llm, request=self.project.goal,
                 budget=self.budget, agent_id=agent.agent_id,
-                project_id=self.project.project_id)
+                project_id=self.project.project_id,
+                reference=self._visual_reference() if plan.get("build") else None)
             block = research_loop.render(evidence)
             built = evidence.get("built") or {}
             if built:
-                ok = bool(built.get("built")) and (built.get("build") or {}).get("ok", True)
+                build = built.get("build") or {}
+                probe = (built.get("inspection") or {}).get("probe") or {}
+                # A page is not "failed" because node cannot run it; the probe
+                # is what says whether it works. Reporting a healthy page as a
+                # failed run is a lie the founder would read in the room.
+                if not built.get("built"):
+                    ok, run_text = False, f"ساخته نشد — {built.get('reason','')}"
+                elif build.get("ran"):
+                    ok = bool(build.get("ok"))
+                    run_text = f"اجرا شد، خروج {build.get('exit_code')}"
+                elif probe.get("probed"):
+                    scene = probe.get("scene") or "بدون سنجش صحنه"
+                    ok = bool(probe.get("ran")) and "nearly empty" not in scene
+                    run_text = f"صفحه بررسی شد — {probe.get('verdict','')}؛ {scene}"
+                    if not ok:
+                        # Say what is actually wrong, not just "failed".
+                        run_text += (" — یعنی فقط یک شیء روی زمینهٔ خالی رسم شده، "
+                                     "دنیای بازی ساخته نشده")
+                else:
+                    ok, run_text = True, "صفحه ساخته شد (اجرا ندارد؛ بازرسی شد)"
                 await self.engine._emit(
                     "build.completed" if ok else "build.failed",
                     project_id=self.project.project_id,
                     message=(f"{stage['name']}: پروژه ساخته شد — {built.get('count')} فایل روی دیسک، "
-                             f"اجرا: {'موفق' if (built.get('build') or {}).get('ok') else 'ناموفق'}"
+                             f"{run_text}"
                              if built.get("built") else
                              f"{stage['name']}: ساخت انجام نشد — {built.get('reason','')}"),
                     payload={"stage": stage.get("key"),
                              "files": [f["path"] for f in built.get("files", [])],
                              "build": built.get("build"), "inspection": built.get("inspection")})
+                stage["build"] = {"ok": ok, "run_text": run_text,
+                                  "files": [f["path"] for f in built.get("files", [])]}
             self.state.setdefault("research", []).append({
                 "stage": stage.get("key"), "searched": evidence.get("searched"),
                 "read": evidence.get("read"), "software": evidence.get("software_found"),
@@ -474,11 +538,20 @@ class DepartmentalRun:
             # IDs. A research failure never fails the project: the deliverable
             # is written with assumptions labelled instead.
             research_block, research_citations = await self._research(stage, previous_text)
+            # The unit is told what the founder actually asked for. Without this
+            # the deliverable was written from the discussion alone and came out
+            # generic -- a Delivery plan that never named the product it was
+            # planning, and a relevance check that failed work which was on the
+            # right subject but never said so.
             draft = await self._turn(stage["producer"], room,
-                f"Produce the {stage['name']} unit's actual deliverable from its discussion. "
-                "Use evidence or label assumptions. Include uncertainties, owners and concrete next steps. "
-                "Write the deliverable as long as the work requires; length is not capped and "
-                "a long document is reviewed in full.\n"
+                f"Produce the {stage['name']} unit's actual deliverable for this project.\n"
+                f"WHAT THE FOUNDER ASKED FOR (quote it and work from it, do not restate it "
+                f"vaguely): {(self.project.goal or '')[:1200]}\n"
+                f"Your unit's remit is {stage['name']}: write the part of that deliverable "
+                "that belongs to your unit, and name the product and the founder's goal in "
+                "your text so it is obvious what this work is for.\n"
+                "Use evidence or label assumptions. Include uncertainties, owners and concrete "
+                "next steps. Write as long as the work requires; length is not capped.\n"
                 f"Approved input from previous unit:\n{previous_text}{revision}{research_block}",
                 purpose="deliverable", reply_to=last)
             artifact = Artifact(project_id=self.project.project_id, key=f"department_{stage['key']}",
@@ -490,6 +563,48 @@ class DepartmentalRun:
                 raise asyncio.CancelledError("Project cancelled before departmental output could be saved")
             self.engine._write_artifact_file(artifact)
             stage["artifact_id"] = artifact.artifact_id
+
+            # The relevance gate is code, not a request to a reviewer. It runs
+            # before any review turn is paid for, because a model that approves
+            # everything cannot be relied on to notice the work is about
+            # something else. Found in a real run: a strategy document about
+            # literary-fiction gift buyers, written for a request to build a
+            # driving game, was approved by every reviewer in the chain.
+            gap = relevance_gap(self.project.goal or "", artifact.content)
+            stage["relevance"] = gap
+
+            # A software request is not satisfied by prose. If this unit caused a
+            # build and the build did not work -- or produced a blank field -- the
+            # unit's output cannot be approved and handed on, however well written
+            # it is. Without this the project finished with every gate green while
+            # the only artefact was a two-file page drawing one box.
+            built_now = stage.get("build") or {}
+            if built_now and built_now.get("ok") is False:
+                feedback = (f"The software this unit produced does not work. "
+                            f"{built_now.get('run_text') or ''} "
+                            "Fix the software so it runs and renders a populated scene, "
+                            "then write the deliverable about what now exists.")
+                await self.engine._emit(
+                    "department.build_blocked", project_id=self.project.project_id,
+                    agent_id=stage["producer"],
+                    message=f"{stage['name']}: خروجی نرم‌افزاری کار نمی‌کند — تأیید نشد",
+                    payload={"stage": stage.get("key"), "build": built_now})
+                last_artifact = artifact
+                continue
+
+            if gap["measured"] and not gap["passes"]:
+                await self.engine._emit(
+                    "department.off_topic", project_id=self.project.project_id,
+                    agent_id=stage["producer"],
+                    message=f"{stage['name']}: خروجی به درخواست مربوط نیست — {gap['reason']}",
+                    payload={"stage": stage.get("key"), "coverage": gap["coverage"],
+                             "missing": gap["missing"]})
+                last_artifact = artifact
+                feedback = (f"The deliverable does not address the founder's request "
+                            f"at all. {gap['reason']}. Rewrite it about the actual "
+                            f"request: {(self.project.goal or '')[:400]}")
+                continue
+
             self.checkpoint()
             truncated = draft.message.metadata.get("output_truncated") is True
             reviews = []

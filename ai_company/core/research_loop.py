@@ -116,7 +116,8 @@ async def plan_research(llm, *, unit: str, context: str, budget=None,
 
 
 async def gather(plan: Dict[str, List[str]], *, db=None, llm=None, request: str = "",
-                 budget=None, agent_id: str = "", project_id: str = "") -> Dict[str, Any]:
+                 budget=None, agent_id: str = "", project_id: str = "",
+                 reference: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Run the plan for real. Every failure is skipped, never fatal."""
     evidence: List[Dict[str, Any]] = []
     sources: List[Dict[str, Any]] = []
@@ -194,9 +195,25 @@ async def gather(plan: Dict[str, List[str]], *, db=None, llm=None, request: str 
             if llm is None:
                 built = {"built": False, "reason": "no model was supplied to build with"}
             else:
+                workdir = workspace_root(db, project_id)
                 built = await generate_project(
-                    llm, request, workdir=workspace_root(db, project_id),
-                    budget=budget, agent_id=agent_id, project_id=project_id)
+                    llm, request, workdir=workdir,
+                    budget=budget, agent_id=agent_id, project_id=project_id,
+                    reference=reference)
+                if built.get("built"):
+                    # Measure the render against the reference, if one was
+                    # given. The number is what the reviewer sees, so "make it
+                    # look like this" becomes a checkable claim instead of a
+                    # matter of opinion.
+                    try:
+                        from .build_lab import render_preview
+                        from .visual_target import score_render
+                        frame = render_preview(workdir)
+                        if frame is not None and reference:
+                            built["visual_match"] = score_render(reference, frame)
+                            built["visual_match"]["preview"] = str(frame)
+                    except Exception as exc:
+                        built["visual_match"] = {"error": type(exc).__name__}
         except Exception as exc:
             built = {"built": False, "reason": f"{type(exc).__name__}"}
             errors.append(f"build:{type(exc).__name__}")
@@ -224,6 +241,14 @@ def render(evidence: Dict[str, Any]) -> str:
             f"disk is evidence about the version, not proof it works in their setup.")
     built = evidence.get("built")
     if built:
+        visual = built.get("visual_match") or {}
+        if visual.get("score") is not None:
+            parts.append(
+                f"[V] VISUAL MATCH: {visual.get('score')}/100 against the founder's "
+                f"reference image -- {visual.get('verdict')}.\n"
+                f"Components: {visual.get('components')}\n"
+                f"Gaps: " + "; ".join(visual.get("gaps") or []) +
+                "\nDo not claim the look matches while these gaps stand.")
         if not built.get("built"):
             parts.append(f"[B] SOFTWARE BUILD FAILED: {built.get('reason','unknown reason')}. "
                          "Nothing was produced. Do not describe software as delivered.")

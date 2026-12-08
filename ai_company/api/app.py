@@ -63,6 +63,8 @@ class ProjectCreate(BaseModel):
     # a wall-clock or turn stop; the project then continues itself until the
     # work is approved. This is what a founder means by "let it work overnight".
     budget: Optional[Dict[str, int]] = None
+    # A founder-supplied reference image the output is measured against.
+    visual_reference: Optional[Dict[str, str]] = None
 
 
 class ReadinessRetry(BaseModel):
@@ -841,9 +843,27 @@ def create_app() -> FastAPI:
             project = service.create_project(goal=payload.goal, name=payload.name,
                 constraints=payload.constraints, team=payload.team, goals=payload.goals,
                 execution_mode=payload.execution_mode, workflow_mode=payload.workflow_mode,
-                budget=payload.budget)
+                budget=payload.budget,
+                # A reference image is data the founder supplies, measured later
+                # by the visual target module; it is never treated as a command.
+                metadata=({"visual_reference": payload.visual_reference}
+                          if getattr(payload, "visual_reference", None) else None))
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        # A founder typing a request is the same authority as a founder uploading
+        # a document: the CEO may create the roles the request needs. Without it,
+        # a game brief ran on a roster with no game designer, graphics engineer or
+        # level designer, and every unit wrote around the gap. The grant is
+        # written by this founder-authenticated endpoint only -- creating a
+        # project object directly still creates no roles, which is the rule the
+        # staffing guard exists to enforce.
+        intake = project.metadata.get("ceo_intake")
+        if not isinstance(intake, dict):
+            intake = {"source": "founder_request", "characters": len(payload.goal or "")}
+        intake["autonomous_roles_authorized"] = True
+        intake.setdefault("original_file_retained", False)
+        project.metadata["ceo_intake"] = intake
+        service.db.save_project(project)
         await get_bus().publish("project.created", project_id=project.project_id,
                                 message=f"Founder request received: {payload.goal[:160]}")
         handle = None

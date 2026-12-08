@@ -243,7 +243,8 @@ Rules:
 
 
 async def generate_project(llm, request: str, *, workdir: Path, budget=None,
-                           agent_id: str = "", project_id: str = "") -> Dict[str, Any]:
+                           agent_id: str = "", project_id: str = "",
+                           reference: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Have a model write a real file set, then build and run it.
 
     Returns evidence a reviewer can act on: what was written, whether the build
@@ -254,6 +255,9 @@ async def generate_project(llm, request: str, *, workdir: Path, budget=None,
     from .llm import call_llm, parse_json
 
     prompt = BUILDER_INSTRUCTION.format(request=(request or "")[:4000], max_files=MAX_FILES)
+    if reference:
+        from .visual_target import art_direction
+        prompt += "\n" + art_direction(reference)
     try:
         response = await call_llm(llm, [{"role": "user", "content": prompt}],
                                   temperature=0.3, max_tokens=8000, json_mode=True,
@@ -377,3 +381,58 @@ def probe_game(workdir: Path) -> Dict[str, Any]:
     else:
         payload["scene"] = f"populated: {per_frame} shapes per frame"
     return payload
+
+
+def render_preview(workdir: Path) -> Optional[Path]:
+    """Render a page's real canvas to a PNG so the look can be measured.
+
+    A page cannot be screenshotted here (no browser, and the download is
+    blocked), so the same script that probe_game runs is executed against a
+    real raster canvas and the frame is written out. If the raster canvas is
+    unavailable this returns nothing rather than inventing an image.
+    """
+    workdir = Path(workdir).resolve()
+    scripts = [p for p in workdir.rglob("*.js") if "node_modules" not in p.parts]
+    canvas_mod = workdir / "node_modules" / "@napi-rs" / "canvas"
+    if not scripts or not canvas_mod.exists():
+        return None
+    output = workdir / "preview.png"
+    renderer = workdir / ".render.js"
+    renderer.write_text(RENDER_SCRIPT, encoding="utf-8")
+    try:
+        result = subprocess.run([shutil.which("node"), str(renderer), str(scripts[0]), str(output)],
+                                cwd=str(workdir), capture_output=True, text=True, timeout=60)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    finally:
+        renderer.unlink(missing_ok=True)
+    if result.returncode != 0 or not output.exists():
+        return None
+    return output
+
+
+RENDER_SCRIPT = r"""// Draw a page's script onto a real canvas and save the frame.
+const { createCanvas } = require('@napi-rs/canvas');
+const fs = require('fs'), path = require('path');
+const script = process.argv[2], out = process.argv[3];
+const canvas = createCanvas(1280, 720);
+const ctx = canvas.getContext('2d');
+if (!ctx.roundRect) {
+  ctx.roundRect = function (x, y, w, h, r) {
+    this.beginPath(); this.moveTo(x + r, y);
+    this.arcTo(x + w, y, x + w, y + h, r); this.arcTo(x + w, y + h, x, y + h, r);
+    this.arcTo(x, y + h, x, y, r); this.arcTo(x, y, x + w, y, r);
+    this.closePath(); return this;
+  };
+}
+const el = { getContext: () => ctx, width: 1280, height: 720, addEventListener: () => {}, style: {} };
+const listeners = {};
+global.document = { getElementById: () => el, addEventListener: (t, f) => (listeners[t] = f),
+  body: { appendChild: () => {} }, createElement: () => el };
+global.window = global; global.addEventListener = (t, f) => (listeners[t] = f);
+let q = []; global.requestAnimationFrame = (fn) => q.push(fn);
+try { require(script); } catch (e) { console.log(JSON.stringify({ rendered: false, error: String(e.message).slice(0, 160) })); process.exit(0); }
+for (let i = 0; i < 4; i++) { const f = q.shift(); if (f) { try { f(); } catch (e) {} } }
+fs.writeFileSync(out, canvas.toBuffer('image/png'));
+console.log(JSON.stringify({ rendered: true, bytes: fs.statSync(out).size }));
+"""
