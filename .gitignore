@@ -1,0 +1,30 @@
+# runtime data (sqlite db, artifacts, uploads, backups)
+data/
+openagents_workspace/
+*.db
+*.db-wal
+*.db-shm
+artifacts/
+# python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+# env & editor
+.env
+.env.*
+!.env.example
+.DS_Store
+.idea/
+.vscode/
+node_modules/
+# local test sandboxes
+.env.local
+/tmp_*
+site-packages/

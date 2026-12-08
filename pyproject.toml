@@ -1,0 +1,44 @@
+[project]
+name = "ai-company-os"
+version = "1.0.0"
+description = "Ravinqa AI company control plane with experimental OpenAgents Workspace integration"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+dependencies = [
+  "fastapi>=0.110",
+  "uvicorn[standard]>=0.29",
+  "pydantic>=2.6",
+  "httpx[socks]>=0.27",
+  "PyYAML>=6.0",
+  "pypdf>=4.0",
+  "python-docx>=1.1",
+  "cryptography>=42.0",
+  "python-multipart>=0.0.9",
+  "psutil>=5.9,<8",
+]
+
+[project.optional-dependencies]
+# 0.9.3.post20's MCP connector imports the 1.x client API, not MCP 2.x.
+openagents = ["openagents[sdk]==0.9.3.post20", "mcp>=1.15,<2"]
+dev = ["pytest>=8.0", "pytest-asyncio>=0.23", "setuptools>=77", "Markdown==3.10.2"]
+
+[project.scripts]
+ravinqa = "ai_company.server:main"
+ai-company = "ai_company.server:main"  # compatibility with existing installations
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["ai_company*", "knowledge*", "integrations*"]
+
+[tool.setuptools.package-data]
+ai_company = ["ui/*.html", "ui/*.css", "ui/*.js", "ui/*.jpg", "ui/fonts/*"]
+knowledge = ["seed/*/*.md"]
+"integrations.openagents.patches" = ["*.patch"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+filterwarnings = ["ignore::DeprecationWarning"]

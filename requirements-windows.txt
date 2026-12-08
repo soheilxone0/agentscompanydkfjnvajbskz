@@ -1,0 +1,7 @@
+# Build on Windows x64 with CPython 3.11; PyInstaller cannot cross-compile.
+-r requirements.txt
+# Include the experimental Workspace SDK; a separately configured Workspace
+# server/database is still required, and the desktop defaults to local mode.
+openagents[sdk]==0.9.3.post20
+mcp>=1.15,<2
+pyinstaller==6.22.3

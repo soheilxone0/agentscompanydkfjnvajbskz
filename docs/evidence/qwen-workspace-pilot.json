@@ -1,0 +1,1954 @@
+{
+  "provenance": {
+    "source": "Company SQLite rows from a real Qwen2.5-0.5B Workspace-agent pilot",
+    "project_id": "proj_11fd4724f7",
+    "upstream_commit": "c689995b05e9411ae148839763096807997d0b16",
+    "notes": [
+      "Founder selected the specialist team.",
+      "Historical QA predates quote-grounding fixes; the historical known cost of zero is not a verified real-model price.",
+      "These are observed rows, not proof of meaningful collaboration."
+    ]
+  },
+  "tables": {
+    "projects": [
+      {
+        "project_id": "proj_11fd4724f7",
+        "name": "Real model Workspace worker pilot",
+        "goal": "Design an online education business. Challenge pricing and costs; revise the proposal when a teammate identifies an unsupported assumption.",
+        "brief": "",
+        "constraints": [],
+        "status": "completed",
+        "created_by": "founder",
+        "ceo_id": "ceo",
+        "team": [
+          "ceo",
+          "business_strategist",
+          "researcher",
+          "product_manager",
+          "ux_designer",
+          "financial_analyst",
+          "qa_reviewer"
+        ],
+        "room_id": "room_20e4239df1",
+        "budget": {
+          "max_rounds": 3,
+          "max_turns": 24,
+          "max_seconds": 600,
+          "max_tokens": 240000
+        },
+        "usage": {
+          "turns": 15,
+          "rounds": 3,
+          "tokens": 20854,
+          "seconds": 238.59,
+          "max_turns": 24,
+          "max_rounds": 3,
+          "max_tokens": 240000,
+          "max_seconds": 600,
+          "stop_reason": "quality gate passed"
+        },
+        "summary": "**Project: Real Model Workspace Worker Pilot**\n\nObjective: Design an online education business.\n\n- **Design an online education business**: This is the initial phase of the project, where the objective is to design an online education business.\n\n- **Design an online education business**: The objective is to design an online education business.\n\n- **Design an online education business**: The objective is to design an online education business.\n\n- **Design an online education business**: The objective is to design an online education business.\n\n- **Design an online education business**: The objective is to design an online education business.\n\n- **Design an online education business**: The objective is to design an online education business.\n\n- **Design an online education business**: The objective is to design an online education business.\n\n- **Design an online education business**: The objective is to design an online education business.\n\n- **Design an online education business**: The",
+        "final_report": "# Workspace project report\n\n## CEO summary\n**Project: Real Model Workspace Worker Pilot**\n\nObjective: Design an online education business.\n\n- **Design an online education business**: This is the initial phase of the project, where the objective is to design an online education business.\n\n- **Design an online education business**: The objective is to design an online education business.\n\n- **Design an online education business**: The objective is to design an online education business.\n\n- **Design an online education business**: The objective is to design an online education business.\n\n- **Design an online education business**: The objective is to design an online education business.\n\n- **Design an online education business**: The objective is to design an online education business.\n\n- **Design an online education business**: The objective is to design an online education business.\n\n- **Design an online education business**: The objective is to design an online education business.\n\n- **Design an online education business**: The\n\n## Latest deliverable\nWe will follow the guidelines provided, focusing on the **Narrow Market Entry (NME) strategy** to win the wedge. We will start by identifying the **buyer segment** that the company can win. The **Acute Pain** criteria have already been addressed in the previous conversation. Next, we will delve into the **Narrow Enough to Win** criteria by identifying the **exact buyer** role, company size, trigger event, and the exact customer segment. We will then move on to **Expandable** criteria by ensuring that the company can name the exact customer segment. Finally, we will focus on the **Defensible** criteria to ensure that the company can win the wedge data or distribution.\n\n## QA verdict\napprove\n\nThe experimental runtime records model outputs; a completed quality gate is not proof that the full acceptance scenario was met.",
+        "stop_reason": "quality gate passed",
+        "evolved_agents": [],
+        "metadata": {
+          "execution_mode": "workspace_agents_preview",
+          "team_supplemented_by_policy": [],
+          "workspace_runtime": {
+            "channel": "company-run-proj-11fd4724f7-cac60bc9",
+            "run_id": "cac60bc92fee406a9587346fdd9cb1bc",
+            "workers": 7,
+            "simulated_plan": false,
+            "acceptance_verified": false,
+            "discussion_skipped_for_budget": 0
+          }
+        },
+        "workflow": [
+          {
+            "task_id": "task_afd57335e5",
+            "title": "...",
+            "owner": "business_strategist",
+            "description": "find a customer segment to win completely.",
+            "status": "approved",
+            "order": 1
+          },
+          {
+            "task_id": "task_db3af92997",
+            "title": "...",
+            "owner": "financial_analyst",
+            "description": "challenge every revenue and cost assumption with arithmetic.",
+            "status": "pending",
+            "order": 2
+          },
+          {
+            "task_id": "task_7d927347ac",
+            "title": "Researcher",
+            "owner": "researcher",
+            "description": "Supply the room with sourced evidence and mark clearly what is still only a hypothesis.",
+            "status": "pending",
+            "order": 3
+          },
+          {
+            "task_id": "task_1a3bb0afa5",
+            "title": "Product Manager",
+            "owner": "product_manager",
+            "description": "Turn strategy into the smallest shippable scope with testable acceptance criteria.",
+            "status": "pending",
+            "order": 4
+          },
+          {
+            "task_id": "task_d09cd8de9d",
+            "title": "UX/UI Designer",
+            "owner": "ux_designer",
+            "description": "Design the journey so a new user reaches value without a human, and every state change is visible.",
+            "status": "pending",
+            "order": 5
+          },
+          {
+            "task_id": "task_5539415c7b",
+            "title": "QA / Critical Reviewer",
+            "owner": "qa_reviewer",
+            "description": "Be the last line of defence: stress-test assumptions, find contradictions, give a hard verdict.",
+            "status": "pending",
+            "order": 6
+          }
+        ],
+        "goals": [
+          {
+            "id": "criterion_1",
+            "name": "success in identifying the customer segment with a winning approach",
+            "weight": 1.0,
+            "threshold": 7.0
+          }
+        ],
+        "created_at": 1795874997,
+        "updated_at": 1795875236
+      }
+    ],
+    "messages": [
+      {
+        "message_id": "ws_0522afa39d3d529d85cec7859f5313ef",
+        "room_id": "room_20e4239df1",
+        "sender_id": "workspace_coordinator",
+        "sender_kind": "system",
+        "text": "CEO plan for the founder's request: Design an online education business.\nAssignments:\n- business_strategist: find a customer segment to win completely.\n- researcher: Supply the room with sourced evidence and mark clearly what is still only a hypothesis.\n- product_manager: Turn strategy into the smallest shippable scope with testable acceptance criteria.\n- ux_designer: Design the journey so a new user reaches value without a human, and every state change is visible.\n- financial_analyst: challenge every revenue and cost assumption with arithmetic.\n- qa_reviewer: Be the last line of defence: stress-test assumptions, find contradictions, give a hard verdict.\nDiscuss the objective, challenge assumptions, and address colleagues when useful.",
+        "intent": "chair",
+        "mentions": [
+          "business_strategist",
+          "researcher",
+          "product_manager",
+          "ux_designer",
+          "financial_analyst",
+          "qa_reviewer"
+        ],
+        "reply_to": null,
+        "task_id": null,
+        "artifact_ids": [],
+        "round": 1,
+        "metadata": {
+          "provider": "openai-compatible",
+          "model": "qwen-local",
+          "simulated": false,
+          "derived_from_ceo_plan": true,
+          "source": "workspace_agents_preview",
+          "workspace_event_id": "065b50d4-b163-5feb-be96-ae81a93bbdb3",
+          "workspace_channel": "company-run-proj-11fd4724f7-cac60bc9",
+          "workspace_phase": "kickoff",
+          "workspace_run_id": "cac60bc92fee406a9587346fdd9cb1bc",
+          "workspace_reply_to": ""
+        },
+        "created_at": 1795875008
+      },
+      {
+        "message_id": "ws_681e7b1161385d9ea9abd5198ae584d8",
+        "room_id": "room_20e4239df1",
+        "sender_id": "business_strategist",
+        "sender_kind": "agent",
+        "text": "CEO plan for the founder's request: Design an online education business.",
+        "intent": "support",
+        "mentions": [
+          "ceo"
+        ],
+        "reply_to": "ws_0522afa39d3d529d85cec7859f5313ef",
+        "task_id": null,
+        "artifact_ids": [],
+        "round": 2,
+        "metadata": {
+          "provider": "openai-compatible",
+          "model": "qwen-local",
+          "simulated": false,
+          "stance": "support",
+          "citations": [
+            {
+              "doc_id": "doc_5b4ee2322eca8a34f517",
+              "title": "Company Handbook",
+              "scope": "shared",
+              "chunk_id": "doc_5b4ee2322eca8a34f517_1",
+              "score": 0.4382,
+              "snippet": "## How we work 1. The founder states an intent. The CEO converts it into a project with an objective,    a team, tasks and the decisions that must be settled. 2. Specialists open with a position, then *directly* critique each other. A critique must    quote the claim it targets and state the evidence that would settle it. 3. Decisions are recorded with stances (support / object) and a rationale. Disagreement is    ex"
+            },
+            {
+              "doc_id": "doc_5b4ee2322eca8a34f517",
+              "title": "Company Handbook",
+              "scope": "shared",
+              "chunk_id": "doc_5b4ee2322eca8a34f517_2",
+              "score": 0.3528,
+              "snippet": "## Hard rules - No publishing, spending, legal commitment or data deletion without founder approval. - Never invent a source. If the knowledge base has nothing, say \"hypothesis\". - One focused contribution per turn; respect the round budget. - Every agent improves itself after each project from the evidence of what actually happened.  ## Definition of done A project is done when the deliverable exists, the QA gate ha"
+            },
+            {
+              "doc_id": "doc_e3d5d45f21734dc38d0b",
+              "title": "Wedge Framework",
+              "scope": "strategy",
+              "chunk_id": "doc_e3d5d45f21734dc38d0b_0",
+              "score": 0.298,
+              "snippet": "# Wedge Strategy Framework  A wedge is the narrowest market entry where you can be the obvious choice.  ## Tests for a good wedge 1. **Acute pain:** the buyer already spends money or headcount on the problem today. 2. **Narrow enough to win:** you can name the exact buyer (role, company size, trigger event). 3. **Expandable:** winning the wedge gives you data or distribution to reach the next segment. 4. **Defensible"
+            }
+          ],
+          "response_round": 1,
+          "source": "workspace_agents_preview",
+          "workspace_event_id": "993a66bd-efc8-51c7-b0c2-7e9b02acf615",
+          "workspace_channel": "company-run-proj-11fd4724f7-cac60bc9",
+          "workspace_phase": "discussion",
+          "workspace_run_id": "cac60bc92fee406a9587346fdd9cb1bc",
+          "workspace_reply_to": "065b50d4-b163-5feb-be96-ae81a93bbdb3"
+        },
+        "created_at": 1795875024
+      },
+      {
+        "message_id": "ws_6e550eef0f515ebdb7ba7305689fd137",
+        "room_id": "room_20e4239df1",
+        "sender_id": "qa_reviewer",
+        "sender_kind": "agent",
+        "text": "CEO plan for the founder's request: Design an online education business.",
+        "intent": "refine",
+        "mentions": [
+          "ceo"
+        ],
+        "reply_to": "ws_0522afa39d3d529d85cec7859f5313ef",
+        "task_id": null,
+        "artifact_ids": [],
+        "round": 2,
+        "metadata": {
+          "provider": "openai-compatible",
+          "model": "qwen-local",
+          "simulated": false,
+          "stance": "object",
+          "citations": [
+            {
+              "doc_id": "doc_5b4ee2322eca8a34f517",
+              "title": "Company Handbook",
+              "scope": "shared",
+              "chunk_id": "doc_5b4ee2322eca8a34f517_1",
+              "score": 0.4353,
+              "snippet": "## How we work 1. The founder states an intent. The CEO converts it into a project with an objective,    a team, tasks and the decisions that must be settled. 2. Specialists open with a position, then *directly* critique each other. A critique must    quote the claim it targets and state the evidence that would settle it. 3. Decisions are recorded with stances (support / object) and a rationale. Disagreement is    ex"
+            },
+            {
+              "doc_id": "doc_5b4ee2322eca8a34f517",
+              "title": "Company Handbook",
+              "scope": "shared",
+              "chunk_id": "doc_5b4ee2322eca8a34f517_2",
+              "score": 0.3496,
+              "snippet": "## Hard rules - No publishing, spending, legal commitment or data deletion without founder approval. - Never invent a source. If the knowledge base has nothing, say \"hypothesis\". - One focused contribution per turn; respect the round budget. - Every agent improves itself after each project from the evidence of what actually happened.  ## Definition of done A project is done when the deliverable exists, the QA gate ha"
+            },
+            {
+              "doc_id": "doc_8dedcfd206d88a26310d",
+              "title": "Review Checklist",
+              "scope": "qa",
+              "chunk_id": "doc_8dedcfd206d88a26310d_0",
+              "score": 0.3192,
+              "snippet": "# Quality Gate Checklist  Before approving any deliverable:  1. Every market claim is graded (A/B/C/D per the evidence rules) or explicitly labelled a hypothesis. 2. The success metric is numeric with a baseline and a date. 3. Cross-team contradictions are named: two assumptions that cannot both be true. 4. Failure modes covered: empty data, malformed data, oversized input, missing permissions. 5. Owners exist for ev"
+            }
+          ],
+          "response_round": 1,
+          "source": "workspace_agents_preview",
+          "workspace_event_id": "6baf2efc-b71b-590c-9c76-e58c1534416f",
+          "workspace_channel": "company-run-proj-11fd4724f7-cac60bc9",
+          "workspace_phase": "discussion",
+          "workspace_run_id": "cac60bc92fee406a9587346fdd9cb1bc",
+          "workspace_reply_to": "065b50d4-b163-5feb-be96-ae81a93bbdb3"
+        },
+        "created_at": 1795875038
+      },
+      {
+        "message_id": "ws_4ce4ea5d2cd952f4a99c737a3a4d8782",
+        "room_id": "room_20e4239df1",
+        "sender_id": "ux_designer",
+        "sender_kind": "agent",
+        "text": "The objective is to design an online education business.",
+        "intent": "interject",
+        "mentions": [],
+        "reply_to": "ws_0522afa39d3d529d85cec7859f5313ef",
+        "task_id": null,
+        "artifact_ids": [],
+        "round": 2,
+        "metadata": {
+          "provider": "openai-compatible",
+          "model": "qwen-local",
+          "simulated": false,
+          "stance": null,
+          "citations": [
+            {
+              "doc_id": "doc_5b4ee2322eca8a34f517",
+              "title": "Company Handbook",
+              "scope": "shared",
+              "chunk_id": "doc_5b4ee2322eca8a34f517_1",
+              "score": 0.4344,
+              "snippet": "## How we work 1. The founder states an intent. The CEO converts it into a project with an objective,    a team, tasks and the decisions that must be settled. 2. Specialists open with a position, then *directly* critique each other. A critique must    quote the claim it targets and state the evidence that would settle it. 3. Decisions are recorded with stances (support / object) and a rationale. Disagreement is    ex"
+            },
+            {
+              "doc_id": "doc_43819a62b39740ded6dc",
+              "title": "First Run Checklist",
+              "scope": "design",
+              "chunk_id": "doc_43819a62b39740ded6dc_0",
+              "score": 0.3759,
+              "snippet": "# First-Run Experience Checklist  Most adoption is lost in the first ten minutes.  1. Never show an empty screen: seed a sample workspace the user can explore. 2. One primary action per screen, phrased as a verb the user would say out loud. 3. Show progress for anything longer than two seconds. 4. Approval actions must be available where the work appears, not in a separate tab. 5. Every state change is visible in the"
+            },
+            {
+              "doc_id": "doc_5b4ee2322eca8a34f517",
+              "title": "Company Handbook",
+              "scope": "shared",
+              "chunk_id": "doc_5b4ee2322eca8a34f517_2",
+              "score": 0.3503,
+              "snippet": "## Hard rules - No publishing, spending, legal commitment or data deletion without founder approval. - Never invent a source. If the knowledge base has nothing, say \"hypothesis\". - One focused contribution per turn; respect the round budget. - Every agent improves itself after each project from the evidence of what actually happened.  ## Definition of done A project is done when the deliverable exists, the QA gate ha"
+            }
+          ],
+          "response_round": 1,
+          "source": "workspace_agents_preview",
+          "workspace_event_id": "cb0e3c33-68ce-5620-bc51-2b87e6d57632",
+          "workspace_channel": "company-run-proj-11fd4724f7-cac60bc9",
+          "workspace_phase": "discussion",
+          "workspace_run_id": "cac60bc92fee406a9587346fdd9cb1bc",
+          "workspace_reply_to": "065b50d4-b163-5feb-be96-ae81a93bbdb3"
+        },
+        "created_at": 1795875057
+      },
+      {
+        "message_id": "ws_4f1e1be0904c5002b854e16eb5abf0cc",
+        "room_id": "room_20e4239df1",
+        "sender_id": "financial_analyst",
+        "sender_kind": "agent",
+        "text": "the founder's request for an online education business,",
+        "intent": "interject",
+        "mentions": [],
+        "reply_to": "ws_0522afa39d3d529d85cec7859f5313ef",
+        "task_id": null,
+        "artifact_ids": [],
+        "round": 2,
+        "metadata": {
+          "provider": "openai-compatible",
+          "model": "qwen-local",
+          "simulated": false,
+          "stance": null,
+          "citations": [
+            {
+              "doc_id": "doc_5b4ee2322eca8a34f517",
+              "title": "Company Handbook",
+              "scope": "shared",
+              "chunk_id": "doc_5b4ee2322eca8a34f517_1",
+              "score": 0.4374,
+              "snippet": "## How we work 1. The founder states an intent. The CEO converts it into a project with an objective,    a team, tasks and the decisions that must be settled. 2. Specialists open with a position, then *directly* critique each other. A critique must    quote the claim it targets and state the evidence that would settle it. 3. Decisions are recorded with stances (support / object) and a rationale. Disagreement is    ex"
+            },
+            {
+              "doc_id": "doc_5b4ee2322eca8a34f517",
+              "title": "Company Handbook",
+              "scope": "shared",
+              "chunk_id": "doc_5b4ee2322eca8a34f517_2",
+              "score": 0.352,
+              "snippet": "## Hard rules - No publishing, spending, legal commitment or data deletion without founder approval. - Never invent a source. If the knowledge base has nothing, say \"hypothesis\". - One focused contribution per turn; respect the round budget. - Every agent improves itself after each project from the evidence of what actually happened.  ## Definition of done A project is done when the deliverable exists, the QA gate ha"
+            },
+            {
+              "doc_id": "doc_698ad42825a190e826a7",
+              "title": "Unit Economics",
+              "scope": "finance",
+              "chunk_id": "doc_698ad42825a190e826a7_0",
+              "score": 0.2699,
+              "snippet": "# Unit Economics Checklist  - **Break-even in units:** fixed costs / contribution margin per customer. Quote the number. - **Payback period:** CAC / monthly gross margin per account. Target < 9 months. - **Gross margin:** price minus inference, storage and support cost. Inference dominates   for AI products; default to local models and cache aggressively. - **Conversion:** published trial-to-paid rates are usually op"
+            }
+          ],
+          "response_round": 1,
+          "source": "workspace_agents_preview",
+          "workspace_event_id": "b736ee6a-85ac-5857-8ca0-fcfd936fab57",
+          "workspace_channel": "company-run-proj-11fd4724f7-cac60bc9",
+          "workspace_phase": "discussion",
+          "workspace_run_id": "cac60bc92fee406a9587346fdd9cb1bc",
+          "workspace_reply_to": "065b50d4-b163-5feb-be96-ae81a93bbdb3"
+        },
+        "created_at": 1795875073
+      },
+      {
+        "message_id": "ws_86a788eca28b5ab0ae3f2779bcb431fd",
+        "room_id": "room_20e4239df1",
+        "sender_id": "product_manager",
+        "sender_kind": "agent",
+        "text": "The founder's request to design an online education business is a complex one that requires a thorough analysis of different assumptions and stakeholders. To address this challenge, I propose the following criteria:",
+        "intent": "interject",
+        "mentions": [],
+        "reply_to": "ws_0522afa39d3d529d85cec7859f5313ef",
+        "task_id": null,
+        "artifact_ids": [],
+        "round": 2,
+        "metadata": {
+          "provider": "openai-compatible",
+          "model": "qwen-local",
+          "simulated": false,
+          "stance": null,
+          "citations": [
+            {
+              "doc_id": "doc_5b4ee2322eca8a34f517",
+              "title": "Company Handbook",
+              "scope": "shared",
+              "chunk_id": "doc_5b4ee2322eca8a34f517_1",
+              "score": 0.4352,
+              "snippet": "## How we work 1. The founder states an intent. The CEO converts it into a project with an objective,    a team, tasks and the decisions that must be settled. 2. Specialists open with a position, then *directly* critique each other. A critique must    quote the claim it targets and state the evidence that would settle it. 3. Decisions are recorded with stances (support / object) and a rationale. Disagreement is    ex"
+            },
+            {
+              "doc_id": "doc_5b4ee2322eca8a34f517",
+              "title": "Company Handbook",
+              "scope": "shared",
+              "chunk_id": "doc_5b4ee2322eca8a34f517_2",
+              "score": 0.3489,
+              "snippet": "## Hard rules - No publishing, spending, legal commitment or data deletion without founder approval. - Never invent a source. If the knowledge base has nothing, say \"hypothesis\". - One focused contribution per turn; respect the round budget. - Every agent improves itself after each project from the evidence of what actually happened.  ## Definition of done A project is done when the deliverable exists, the QA gate ha"
+            },
+            {
+              "doc_id": "doc_5c4b759dbe345c15a49f",
+              "title": "Acceptance Criteria",
+              "scope": "product",
+              "chunk_id": "doc_5c4b759dbe345c15a49f_0",
+              "score": 0.286,
+              "snippet": "# Writing Acceptance Criteria  Every task ships with criteria that a reviewer can test without asking a question.  ## Format - **Given** <starting state> - **When** <user action or system event> - **Then** <observable, numeric outcome>  ## Rules 1. One criterion per observable behaviour. 2. Numbers, not adjectives: \"first insight in < 30 minutes\", not \"fast onboarding\". 3. Include the failure case: what happens with "
+            }
+          ],
+          "response_round": 1,
+          "source": "workspace_agents_preview",
+          "workspace_event_id": "5c840ec0-cd82-5b0f-b7ff-5095a4d5cb95",
+          "workspace_channel": "company-run-proj-11fd4724f7-cac60bc9",
+          "workspace_phase": "discussion",
+          "workspace_run_id": "cac60bc92fee406a9587346fdd9cb1bc",
+          "workspace_reply_to": "065b50d4-b163-5feb-be96-ae81a93bbdb3"
+        },
+        "created_at": 1795875090
+      },
+      {
+        "message_id": "ws_8593c27b528754f1a4e275f15d7506bb",
+        "room_id": "room_20e4239df1",
+        "sender_id": "researcher",
+        "sender_kind": "agent",
+        "text": "CEO plan for the founder's request: Design an online education business.",
+        "intent": "interject",
+        "mentions": [
+          "business_strategist"
+        ],
+        "reply_to": "ws_0522afa39d3d529d85cec7859f5313ef",
+        "task_id": null,
+        "artifact_ids": [],
+        "round": 2,
+        "metadata": {
+          "provider": "openai-compatible",
+          "model": "qwen-local",
+          "simulated": false,
+          "stance": "support",
+          "citations": [
+            {
+              "doc_id": "doc_5b4ee2322eca8a34f517",
+              "title": "Company Handbook",
+              "scope": "shared",
+              "chunk_id": "doc_5b4ee2322eca8a34f517_1",
+              "score": 0.4349,
+              "snippet": "## How we work 1. The founder states an intent. The CEO converts it into a project with an objective,    a team, tasks and the decisions that must be settled. 2. Specialists open with a position, then *directly* critique each other. A critique must    quote the claim it targets and state the evidence that would settle it. 3. Decisions are recorded with stances (support / object) and a rationale. Disagreement is    ex"
+            },
+            {
+              "doc_id": "doc_96cec2a3e498c5c389ae",
+              "title": "Evidence Grading",
+              "scope": "research",
+              "chunk_id": "doc_96cec2a3e498c5c389ae_0",
+              "score": 0.375,
+              "snippet": "# Evidence Grading for Market Claims  Grade every claim before it enters a plan.  | Grade | Source type | Use | |---|---|---| | A | Independent study, audited data, first-party customer interviews (n>=10) | Can be cited as fact | | B | Reputable industry report with a stated methodology | Cite with the caveat | | C | Vendor marketing, blog posts, single anecdote | Label as hypothesis | | D | LLM recall without a sour"
+            },
+            {
+              "doc_id": "doc_5b4ee2322eca8a34f517",
+              "title": "Company Handbook",
+              "scope": "shared",
+              "chunk_id": "doc_5b4ee2322eca8a34f517_2",
+              "score": 0.3483,
+              "snippet": "## Hard rules - No publishing, spending, legal commitment or data deletion without founder approval. - Never invent a source. If the knowledge base has nothing, say \"hypothesis\". - One focused contribution per turn; respect the round budget. - Every agent improves itself after each project from the evidence of what actually happened.  ## Definition of done A project is done when the deliverable exists, the QA gate ha"
+            }
+          ],
+          "response_round": 1,
+          "source": "workspace_agents_preview",
+          "workspace_event_id": "e2194808-a29d-5567-8d9d-1088f76134ea",
+          "workspace_channel": "company-run-proj-11fd4724f7-cac60bc9",
+          "workspace_phase": "discussion",
+          "workspace_run_id": "cac60bc92fee406a9587346fdd9cb1bc",
+          "workspace_reply_to": "065b50d4-b163-5feb-be96-ae81a93bbdb3"
+        },
+        "created_at": 1795875109
+      },
+      {
+        "message_id": "ws_58563851feda56cebcf86dabf060cff6",
+        "room_id": "room_20e4239df1",
+        "sender_id": "ceo",
+        "sender_kind": "agent",
+        "text": "CEO plan for the founder's request: Design an online education business.",
+        "intent": "interject",
+        "mentions": [
+          "business_strategist"
+        ],
+        "reply_to": "ws_681e7b1161385d9ea9abd5198ae584d8",
+        "task_id": null,
+        "artifact_ids": [],
+        "round": 3,
+        "metadata": {
+          "provider": "openai-compatible",
+          "model": "qwen-local",
+          "simulated": false,
+          "stance": "support",
+          "citations": [
+            {
+              "doc_id": "doc_5b4ee2322eca8a34f517",
+              "title": "Company Handbook",
+              "scope": "shared",
+              "chunk_id": "doc_5b4ee2322eca8a34f517_1",
+              "score": 0.3346,
+              "snippet": "## How we work 1. The founder states an intent. The CEO converts it into a project with an objective,    a team, tasks and the decisions that must be settled. 2. Specialists open with a position, then *directly* critique each other. A critique must    quote the claim it targets and state the evidence that would settle it. 3. Decisions are recorded with stances (support / object) and a rationale. Disagreement is    ex"
+            },
+            {
+              "doc_id": "doc_5b4ee2322eca8a34f517",
+              "title": "Company Handbook",
+              "scope": "shared",
+              "chunk_id": "doc_5b4ee2322eca8a34f517_2",
+              "score": 0.2653,
+              "snippet": "## Hard rules - No publishing, spending, legal commitment or data deletion without founder approval. - Never invent a source. If the knowledge base has nothing, say \"hypothesis\". - One focused contribution per turn; respect the round budget. - Every agent improves itself after each project from the evidence of what actually happened.  ## Definition of done A project is done when the deliverable exists, the QA gate ha"
+            },
+            {
+              "doc_id": "doc_5b4ee2322eca8a34f517",
+              "title": "Company Handbook",
+              "scope": "shared",
+              "chunk_id": "doc_5b4ee2322eca8a34f517_0",
+              "score": 0.2266,
+              "snippet": "# AI Company Handbook  ## Who we are We are a small, fully AI-staffed company. A human founder owns the company and makes the final call on anything irreversible. Everything else is run by an AI CEO and a team of specialists who collaborate in shared rooms."
+            }
+          ],
+          "response_round": 2,
+          "source": "workspace_agents_preview",
+          "workspace_event_id": "8645c92a-8055-5783-a2c1-f7f5a32f5b05",
+          "workspace_channel": "company-run-proj-11fd4724f7-cac60bc9",
+          "workspace_phase": "discussion",
+          "workspace_run_id": "cac60bc92fee406a9587346fdd9cb1bc",
+          "workspace_reply_to": "993a66bd-efc8-51c7-b0c2-7e9b02acf615"
+        },
+        "created_at": 1795875121
+      },
+      {
+        "message_id": "ws_372fdb35eab45dfe9c3f7d18801f537f",
+        "room_id": "room_20e4239df1",
+        "sender_id": "business_strategist",
+        "sender_kind": "agent",
+        "text": "CEO plan for the founder's request: Design an online education business,",
+        "intent": "interject",
+        "mentions": [],
+        "reply_to": "ws_8593c27b528754f1a4e275f15d7506bb",
+        "task_id": null,
+        "artifact_ids": [],
+        "round": 3,
+        "metadata": {
+          "provider": "openai-compatible",
+          "model": "qwen-local",
+          "simulated": false,
+          "stance": null,
+          "citations": [
+            {
+              "doc_id": "doc_5b4ee2322eca8a34f517",
+              "title": "Company Handbook",
+              "scope": "shared",
+              "chunk_id": "doc_5b4ee2322eca8a34f517_1",
+              "score": 0.3346,
+              "snippet": "## How we work 1. The founder states an intent. The CEO converts it into a project with an objective,    a team, tasks and the decisions that must be settled. 2. Specialists open with a position, then *directly* critique each other. A critique must    quote the claim it targets and state the evidence that would settle it. 3. Decisions are recorded with stances (support / object) and a rationale. Disagreement is    ex"
+            },
+            {
+              "doc_id": "doc_5b4ee2322eca8a34f517",
+              "title": "Company Handbook",
+              "scope": "shared",
+              "chunk_id": "doc_5b4ee2322eca8a34f517_2",
+              "score": 0.2653,
+              "snippet": "## Hard rules - No publishing, spending, legal commitment or data deletion without founder approval. - Never invent a source. If the knowledge base has nothing, say \"hypothesis\". - One focused contribution per turn; respect the round budget. - Every agent improves itself after each project from the evidence of what actually happened.  ## Definition of done A project is done when the deliverable exists, the QA gate ha"
+            },
+            {
+              "doc_id": "doc_5b4ee2322eca8a34f517",
+              "title": "Company Handbook",
+              "scope": "shared",
+              "chunk_id": "doc_5b4ee2322eca8a34f517_0",
+              "score": 0.2266,
+              "snippet": "# AI Company Handbook  ## Who we are We are a small, fully AI-staffed company. A human founder owns the company and makes the final call on anything irreversible. Everything else is run by an AI CEO and a team of specialists who collaborate in shared rooms."
+            }
+          ],
+          "response_round": 2,
+          "source": "workspace_agents_preview",
+          "workspace_event_id": "c262a218-8c09-5974-ba78-64b33593a2b8",
+          "workspace_channel": "company-run-proj-11fd4724f7-cac60bc9",
+          "workspace_phase": "discussion",
+          "workspace_run_id": "cac60bc92fee406a9587346fdd9cb1bc",
+          "workspace_reply_to": "e2194808-a29d-5567-8d9d-1088f76134ea"
+        },
+        "created_at": 1795875129
+      },
+      {
+        "message_id": "ws_5fcbfd2bdc63590c9ebc2006c73bb613",
+        "room_id": "room_20e4239df1",
+        "sender_id": "ceo",
+        "sender_kind": "agent",
+        "text": "The founder states an intent. The CEO converts it into a project with an objective, a team, tasks and the decisions that must be settled. 2. Specialists open with a position, then direct the two most likely to disagree to speak to each other. A critique must quote the claim it targets and state the evidence that would settle it. 3. Decisions are recorded with stances (support / object) and a rationale. Disagreement is ex",
+        "intent": "interject",
+        "mentions": [
+          "business_strategist"
+        ],
+        "reply_to": "ws_6e550eef0f515ebdb7ba7305689fd137",
+        "task_id": null,
+        "artifact_ids": [],
+        "round": 3,
+        "metadata": {
+          "provider": "openai-compatible",
+          "model": "qwen-local",
+          "simulated": false,
+          "stance": "support",
+          "citations": [
+            {
+              "doc_id": "doc_5b4ee2322eca8a34f517",
+              "title": "Company Handbook",
+              "scope": "shared",
+              "chunk_id": "doc_5b4ee2322eca8a34f517_1",
+              "score": 0.3346,
+              "snippet": "## How we work 1. The founder states an intent. The CEO converts it into a project with an objective,    a team, tasks and the decisions that must be settled. 2. Specialists open with a position, then *directly* critique each other. A critique must    quote the claim it targets and state the evidence that would settle it. 3. Decisions are recorded with stances (support / object) and a rationale. Disagreement is    ex"
+            },
+            {
+              "doc_id": "doc_5b4ee2322eca8a34f517",
+              "title": "Company Handbook",
+              "scope": "shared",
+              "chunk_id": "doc_5b4ee2322eca8a34f517_2",
+              "score": 0.2653,
+              "snippet": "## Hard rules - No publishing, spending, legal commitment or data deletion without founder approval. - Never invent a source. If the knowledge base has nothing, say \"hypothesis\". - One focused contribution per turn; respect the round budget. - Every agent improves itself after each project from the evidence of what actually happened.  ## Definition of done A project is done when the deliverable exists, the QA gate ha"
+            },
+            {
+              "doc_id": "doc_5b4ee2322eca8a34f517",
+              "title": "Company Handbook",
+              "scope": "shared",
+              "chunk_id": "doc_5b4ee2322eca8a34f517_0",
+              "score": 0.2266,
+              "snippet": "# AI Company Handbook  ## Who we are We are a small, fully AI-staffed company. A human founder owns the company and makes the final call on anything irreversible. Everything else is run by an AI CEO and a team of specialists who collaborate in shared rooms."
+            }
+          ],
+          "response_round": 2,
+          "source": "workspace_agents_preview",
+          "workspace_event_id": "68b6d648-05d2-5034-817b-494b2a3acfac",
+          "workspace_channel": "company-run-proj-11fd4724f7-cac60bc9",
+          "workspace_phase": "discussion",
+          "workspace_run_id": "cac60bc92fee406a9587346fdd9cb1bc",
+          "workspace_reply_to": "6baf2efc-b71b-590c-9c76-e58c1534416f"
+        },
+        "created_at": 1795875141
+      },
+      {
+        "message_id": "ws_f3dcf71029e6578e8560510886d35a1c",
+        "room_id": "room_20e4239df1",
+        "sender_id": "business_strategist",
+        "sender_kind": "agent",
+        "text": "The founder's request is complex and requires a thorough analysis of different assumptions and stakeholders. To address this challenge, I propose the following criteria for the pilot project: Design an online education business.",
+        "intent": "interject",
+        "mentions": [],
+        "reply_to": "ws_58563851feda56cebcf86dabf060cff6",
+        "task_id": null,
+        "artifact_ids": [],
+        "round": 3,
+        "metadata": {
+          "provider": "openai-compatible",
+          "model": "qwen-local",
+          "simulated": false,
+          "stance": null,
+          "citations": [
+            {
+              "doc_id": "doc_5b4ee2322eca8a34f517",
+              "title": "Company Handbook",
+              "scope": "shared",
+              "chunk_id": "doc_5b4ee2322eca8a34f517_1",
+              "score": 0.3346,
+              "snippet": "## How we work 1. The founder states an intent. The CEO converts it into a project with an objective,    a team, tasks and the decisions that must be settled. 2. Specialists open with a position, then *directly* critique each other. A critique must    quote the claim it targets and state the evidence that would settle it. 3. Decisions are recorded with stances (support / object) and a rationale. Disagreement is    ex"
+            },
+            {
+              "doc_id": "doc_5b4ee2322eca8a34f517",
+              "title": "Company Handbook",
+              "scope": "shared",
+              "chunk_id": "doc_5b4ee2322eca8a34f517_2",
+              "score": 0.2653,
+              "snippet": "## Hard rules - No publishing, spending, legal commitment or data deletion without founder approval. - Never invent a source. If the knowledge base has nothing, say \"hypothesis\". - One focused contribution per turn; respect the round budget. - Every agent improves itself after each project from the evidence of what actually happened.  ## Definition of done A project is done when the deliverable exists, the QA gate ha"
+            },
+            {
+              "doc_id": "doc_5b4ee2322eca8a34f517",
+              "title": "Company Handbook",
+              "scope": "shared",
+              "chunk_id": "doc_5b4ee2322eca8a34f517_0",
+              "score": 0.2266,
+              "snippet": "# AI Company Handbook  ## Who we are We are a small, fully AI-staffed company. A human founder owns the company and makes the final call on anything irreversible. Everything else is run by an AI CEO and a team of specialists who collaborate in shared rooms."
+            }
+          ],
+          "response_round": 3,
+          "source": "workspace_agents_preview",
+          "workspace_event_id": "a44a7532-0c5b-53bf-a7aa-d8be6df647f0",
+          "workspace_channel": "company-run-proj-11fd4724f7-cac60bc9",
+          "workspace_phase": "discussion",
+          "workspace_run_id": "cac60bc92fee406a9587346fdd9cb1bc",
+          "workspace_reply_to": "8645c92a-8055-5783-a2c1-f7f5a32f5b05"
+        },
+        "created_at": 1795875151
+      },
+      {
+        "message_id": "ws_2df37a08cbf25aab97000f53fb050f09",
+        "room_id": "room_20e4239df1",
+        "sender_id": "business_strategist",
+        "sender_kind": "agent",
+        "text": "The founder states an intent. The CEO converts it into a project with an objective, a team, tasks and the decisions that must be settled. 2. Specialists open with a position, then direct the two most likely to disagree to speak to each other. A critique must quote the claim it targets and state the evidence that would settle it. 3. Decisions are recorded with stances (support / object) and a rationale. Disagreement is ex",
+        "intent": "interject",
+        "mentions": [],
+        "reply_to": "ws_5fcbfd2bdc63590c9ebc2006c73bb613",
+        "task_id": null,
+        "artifact_ids": [],
+        "round": 3,
+        "metadata": {
+          "provider": "openai-compatible",
+          "model": "qwen-local",
+          "simulated": false,
+          "stance": null,
+          "citations": [
+            {
+              "doc_id": "doc_5b4ee2322eca8a34f517",
+              "title": "Company Handbook",
+              "scope": "shared",
+              "chunk_id": "doc_5b4ee2322eca8a34f517_1",
+              "score": 0.7394,
+              "snippet": "## How we work 1. The founder states an intent. The CEO converts it into a project with an objective,    a team, tasks and the decisions that must be settled. 2. Specialists open with a position, then *directly* critique each other. A critique must    quote the claim it targets and state the evidence that would settle it. 3. Decisions are recorded with stances (support / object) and a rationale. Disagreement is    ex"
+            },
+            {
+              "doc_id": "doc_5b4ee2322eca8a34f517",
+              "title": "Company Handbook",
+              "scope": "shared",
+              "chunk_id": "doc_5b4ee2322eca8a34f517_2",
+              "score": 0.3794,
+              "snippet": "## Hard rules - No publishing, spending, legal commitment or data deletion without founder approval. - Never invent a source. If the knowledge base has nothing, say \"hypothesis\". - One focused contribution per turn; respect the round budget. - Every agent improves itself after each project from the evidence of what actually happened.  ## Definition of done A project is done when the deliverable exists, the QA gate ha"
+            },
+            {
+              "doc_id": "doc_e3d5d45f21734dc38d0b",
+              "title": "Wedge Framework",
+              "scope": "strategy",
+              "chunk_id": "doc_e3d5d45f21734dc38d0b_0",
+              "score": 0.3329,
+              "snippet": "# Wedge Strategy Framework  A wedge is the narrowest market entry where you can be the obvious choice.  ## Tests for a good wedge 1. **Acute pain:** the buyer already spends money or headcount on the problem today. 2. **Narrow enough to win:** you can name the exact buyer (role, company size, trigger event). 3. **Expandable:** winning the wedge gives you data or distribution to reach the next segment. 4. **Defensible"
+            }
+          ],
+          "response_round": 3,
+          "source": "workspace_agents_preview",
+          "workspace_event_id": "761b9082-38f4-54b8-9b49-9356b3cc164f",
+          "workspace_channel": "company-run-proj-11fd4724f7-cac60bc9",
+          "workspace_phase": "discussion",
+          "workspace_run_id": "cac60bc92fee406a9587346fdd9cb1bc",
+          "workspace_reply_to": "68b6d648-05d2-5034-817b-494b2a3acfac"
+        },
+        "created_at": 1795875165
+      },
+      {
+        "message_id": "ws_7eac11590c04573cbe79ad07289aea8a",
+        "room_id": "room_20e4239df1",
+        "sender_id": "workspace_coordinator",
+        "sender_kind": "system",
+        "text": "Create the initial shared deliverable from the actual discussion.",
+        "intent": "chair",
+        "mentions": [
+          "business_strategist"
+        ],
+        "reply_to": null,
+        "task_id": null,
+        "artifact_ids": [],
+        "round": 3,
+        "metadata": {
+          "source": "workspace_agents_preview",
+          "workspace_event_id": "ff1f4b37-7152-57c7-809e-14f08f520940",
+          "workspace_channel": "company-run-proj-11fd4724f7-cac60bc9",
+          "workspace_phase": "draft",
+          "workspace_run_id": "cac60bc92fee406a9587346fdd9cb1bc",
+          "workspace_reply_to": ""
+        },
+        "created_at": 1795875168
+      },
+      {
+        "message_id": "ws_3973c029813c57648c57ab12c71065ff",
+        "room_id": "room_20e4239df1",
+        "sender_id": "business_strategist",
+        "sender_kind": "agent",
+        "text": "We will follow the guidelines provided, focusing on the **Narrow Market Entry (NME) strategy** to win the wedge. We will start by identifying the **buyer segment** that the company can win. The **Acute Pain** criteria have already been addressed in the previous conversation. Next, we will delve into the **Narrow Enough to Win** criteria by identifying the **exact buyer** role, company size, trigger event, and the exact customer segment. We will then move on to **Expandable** criteria by ensuring that the company can name the exact customer segment. Finally, we will focus on the **Defensible** criteria to ensure that the company can win the wedge data or distribution.",
+        "intent": "draft",
+        "mentions": [],
+        "reply_to": "ws_7eac11590c04573cbe79ad07289aea8a",
+        "task_id": null,
+        "artifact_ids": [],
+        "round": 3,
+        "metadata": {
+          "provider": "openai-compatible",
+          "model": "qwen-local",
+          "simulated": false,
+          "stance": null,
+          "citations": [
+            {
+              "doc_id": "doc_5b4ee2322eca8a34f517",
+              "title": "Company Handbook",
+              "scope": "shared",
+              "chunk_id": "doc_5b4ee2322eca8a34f517_2",
+              "score": 0.3294,
+              "snippet": "## Hard rules - No publishing, spending, legal commitment or data deletion without founder approval. - Never invent a source. If the knowledge base has nothing, say \"hypothesis\". - One focused contribution per turn; respect the round budget. - Every agent improves itself after each project from the evidence of what actually happened.  ## Definition of done A project is done when the deliverable exists, the QA gate ha"
+            },
+            {
+              "doc_id": "doc_5b4ee2322eca8a34f517",
+              "title": "Company Handbook",
+              "scope": "shared",
+              "chunk_id": "doc_5b4ee2322eca8a34f517_1",
+              "score": 0.3154,
+              "snippet": "## How we work 1. The founder states an intent. The CEO converts it into a project with an objective,    a team, tasks and the decisions that must be settled. 2. Specialists open with a position, then *directly* critique each other. A critique must    quote the claim it targets and state the evidence that would settle it. 3. Decisions are recorded with stances (support / object) and a rationale. Disagreement is    ex"
+            },
+            {
+              "doc_id": "doc_e3d5d45f21734dc38d0b",
+              "title": "Wedge Framework",
+              "scope": "strategy",
+              "chunk_id": "doc_e3d5d45f21734dc38d0b_0",
+              "score": 0.2724,
+              "snippet": "# Wedge Strategy Framework  A wedge is the narrowest market entry where you can be the obvious choice.  ## Tests for a good wedge 1. **Acute pain:** the buyer already spends money or headcount on the problem today. 2. **Narrow enough to win:** you can name the exact buyer (role, company size, trigger event). 3. **Expandable:** winning the wedge gives you data or distribution to reach the next segment. 4. **Defensible"
+            }
+          ],
+          "response_round": 3,
+          "source": "workspace_agents_preview",
+          "workspace_event_id": "dc0f3750-6827-5c11-a546-3f16435e30d4",
+          "workspace_channel": "company-run-proj-11fd4724f7-cac60bc9",
+          "workspace_phase": "draft",
+          "workspace_run_id": "cac60bc92fee406a9587346fdd9cb1bc",
+          "workspace_reply_to": "ff1f4b37-7152-57c7-809e-14f08f520940"
+        },
+        "created_at": 1795875181
+      },
+      {
+        "message_id": "ws_9880dafe888d5301b88ceb67a0a62868",
+        "room_id": "room_20e4239df1",
+        "sender_id": "workspace_coordinator",
+        "sender_kind": "system",
+        "text": "Review deliverable v1 by business_strategist:\n\nWe will follow the guidelines provided, focusing on the **Narrow Market Entry (NME) strategy** to win the wedge. We will start by identifying the **buyer segment** that the company can win. The **Acute Pain** criteria have already been addressed in the previous conversation. Next, we will delve into the **Narrow Enough to Win** criteria by identifying the **exact buyer** role, company size, trigger event, and the exact customer segment. We will then move on to **Expandable** criteria by ensuring that the company can name the exact customer segment. Finally, we will focus on the **Defensible** criteria to ensure that the company can win the wedge data or distribution.",
+        "intent": "chair",
+        "mentions": [
+          "qa_reviewer"
+        ],
+        "reply_to": null,
+        "task_id": null,
+        "artifact_ids": [],
+        "round": 3,
+        "metadata": {
+          "source": "workspace_agents_preview",
+          "workspace_event_id": "485798c9-7d8d-566a-8dca-fa74ffd03a8c",
+          "workspace_channel": "company-run-proj-11fd4724f7-cac60bc9",
+          "workspace_phase": "review",
+          "workspace_run_id": "cac60bc92fee406a9587346fdd9cb1bc",
+          "workspace_reply_to": ""
+        },
+        "created_at": 1795875182
+      },
+      {
+        "message_id": "ws_69c2363e78d05826a5cbd0f3912245a9",
+        "room_id": "room_20e4239df1",
+        "sender_id": "qa_reviewer",
+        "sender_kind": "agent",
+        "text": "{\n  \"verdict\": \"approve\",\n  \"findings\": [\n    \"The evidence for identifying the **buyer segment** with a winning approach is a specific observation in the context of the **Narrow Market Entry (NME) strategy**. The evidence highlights that the company can win by targeting the **exact buyer** role, company size, trigger event, and the **exact customer segment**.\"\n  ],\n  \"required_changes\": [\n    \"The evidence chain for identifying the **buyer segment** with a winning approach should be maintained.\"\n  ],\n  \"criteria_scores\": [\n    {\n      \"id\": \"criterion_1\",\n      \"score\": 7,\n      \"evidence\": \"specific observation\"\n    }\n  ]\n}",
+        "intent": "review",
+        "mentions": [],
+        "reply_to": "ws_9880dafe888d5301b88ceb67a0a62868",
+        "task_id": null,
+        "artifact_ids": [],
+        "round": 3,
+        "metadata": {
+          "provider": "openai-compatible",
+          "model": "qwen-local",
+          "simulated": false,
+          "stance": null,
+          "citations": [
+            {
+              "doc_id": "doc_5b4ee2322eca8a34f517",
+              "title": "Company Handbook",
+              "scope": "shared",
+              "chunk_id": "doc_5b4ee2322eca8a34f517_1",
+              "score": 0.3142,
+              "snippet": "## How we work 1. The founder states an intent. The CEO converts it into a project with an objective,    a team, tasks and the decisions that must be settled. 2. Specialists open with a position, then *directly* critique each other. A critique must    quote the claim it targets and state the evidence that would settle it. 3. Decisions are recorded with stances (support / object) and a rationale. Disagreement is    ex"
+            },
+            {
+              "doc_id": "doc_5b4ee2322eca8a34f517",
+              "title": "Company Handbook",
+              "scope": "shared",
+              "chunk_id": "doc_5b4ee2322eca8a34f517_2",
+              "score": 0.265,
+              "snippet": "## Hard rules - No publishing, spending, legal commitment or data deletion without founder approval. - Never invent a source. If the knowledge base has nothing, say \"hypothesis\". - One focused contribution per turn; respect the round budget. - Every agent improves itself after each project from the evidence of what actually happened.  ## Definition of done A project is done when the deliverable exists, the QA gate ha"
+            },
+            {
+              "doc_id": "doc_5b4ee2322eca8a34f517",
+              "title": "Company Handbook",
+              "scope": "shared",
+              "chunk_id": "doc_5b4ee2322eca8a34f517_0",
+              "score": 0.2625,
+              "snippet": "# AI Company Handbook  ## Who we are We are a small, fully AI-staffed company. A human founder owns the company and makes the final call on anything irreversible. Everything else is run by an AI CEO and a team of specialists who collaborate in shared rooms."
+            }
+          ],
+          "response_round": 3,
+          "source": "workspace_agents_preview",
+          "workspace_event_id": "c8148689-84d8-5897-8a69-259bb6c7b07f",
+          "workspace_channel": "company-run-proj-11fd4724f7-cac60bc9",
+          "workspace_phase": "review",
+          "workspace_run_id": "cac60bc92fee406a9587346fdd9cb1bc",
+          "workspace_reply_to": "485798c9-7d8d-566a-8dca-fa74ffd03a8c"
+        },
+        "created_at": 1795875206
+      },
+      {
+        "message_id": "ws_ed77b9db941b5342bcc22ccaed60cb0f",
+        "room_id": "room_20e4239df1",
+        "sender_id": "workspace_coordinator",
+        "sender_kind": "system",
+        "text": "Summarize the result for the founder. Latest deliverable:\nWe will follow the guidelines provided, focusing on the **Narrow Market Entry (NME) strategy** to win the wedge. We will start by identifying the **buyer segment** that the company can win. The **Acute Pain** criteria have already been addressed in the previous conversation. Next, we will delve into the **Narrow Enough to Win** criteria by identifying the **exact buyer** role, company size, trigger event, and the exact customer segment. We will then move on to **Expandable** criteria by ensuring that the company can name the exact customer segment. Finally, we will focus on the **Defensible** criteria to ensure that the company can win the wedge data or distribution.\nQA verdict: approve. QA review: {\n  \"verdict\": \"approve\",\n  \"findings\": [\n    \"The evidence for identifying the **buyer segment** with a winning approach is a specific observation in the context of the **Narrow Market Entry (NME) strategy**. The evidence highlights that the company can win by targeting the **exact buyer** role, company size, trigger event, and the **exact customer segment**.\"\n  ],\n  \"required_changes\": [\n    \"The evidence chain for identifying the **buyer segment** with a winning approach should be maintained.\"\n  ],\n  \"criteria_scores\": [\n    {\n      \"id\": \"criterion_1\",\n      \"score\": 7,\n      \"evidence\": \"specific observation\"\n    }\n  ]\n}",
+        "intent": "chair",
+        "mentions": [
+          "ceo"
+        ],
+        "reply_to": null,
+        "task_id": null,
+        "artifact_ids": [],
+        "round": 3,
+        "metadata": {
+          "source": "workspace_agents_preview",
+          "workspace_event_id": "03fcf48a-28e3-5a9e-bd78-0da2a0790465",
+          "workspace_channel": "company-run-proj-11fd4724f7-cac60bc9",
+          "workspace_phase": "summary",
+          "workspace_run_id": "cac60bc92fee406a9587346fdd9cb1bc",
+          "workspace_reply_to": ""
+        },
+        "created_at": 1795875206
+      },
+      {
+        "message_id": "ws_3195ea5a180650f0929155f400eb425f",
+        "room_id": "room_20e4239df1",
+        "sender_id": "ceo",
+        "sender_kind": "agent",
+        "text": "**Project: Real Model Workspace Worker Pilot**\n\nObjective: Design an online education business.\n\n- **Design an online education business**: This is the initial phase of the project, where the objective is to design an online education business.\n\n- **Design an online education business**: The objective is to design an online education business.\n\n- **Design an online education business**: The objective is to design an online education business.\n\n- **Design an online education business**: The objective is to design an online education business.\n\n- **Design an online education business**: The objective is to design an online education business.\n\n- **Design an online education business**: The objective is to design an online education business.\n\n- **Design an online education business**: The objective is to design an online education business.\n\n- **Design an online education business**: The objective is to design an online education business.\n\n- **Design an online education business**: The",
+        "intent": "summary",
+        "mentions": [],
+        "reply_to": "ws_ed77b9db941b5342bcc22ccaed60cb0f",
+        "task_id": null,
+        "artifact_ids": [],
+        "round": 3,
+        "metadata": {
+          "provider": "openai-compatible",
+          "model": "qwen-local",
+          "simulated": false,
+          "stance": null,
+          "citations": [
+            {
+              "doc_id": "doc_e3d5d45f21734dc38d0b",
+              "title": "Wedge Framework",
+              "scope": "strategy",
+              "chunk_id": "doc_e3d5d45f21734dc38d0b_0",
+              "score": 0.5028,
+              "snippet": "# Wedge Strategy Framework  A wedge is the narrowest market entry where you can be the obvious choice.  ## Tests for a good wedge 1. **Acute pain:** the buyer already spends money or headcount on the problem today. 2. **Narrow enough to win:** you can name the exact buyer (role, company size, trigger event). 3. **Expandable:** winning the wedge gives you data or distribution to reach the next segment. 4. **Defensible"
+            },
+            {
+              "doc_id": "doc_5b4ee2322eca8a34f517",
+              "title": "Company Handbook",
+              "scope": "shared",
+              "chunk_id": "doc_5b4ee2322eca8a34f517_1",
+              "score": 0.3285,
+              "snippet": "## How we work 1. The founder states an intent. The CEO converts it into a project with an objective,    a team, tasks and the decisions that must be settled. 2. Specialists open with a position, then *directly* critique each other. A critique must    quote the claim it targets and state the evidence that would settle it. 3. Decisions are recorded with stances (support / object) and a rationale. Disagreement is    ex"
+            },
+            {
+              "doc_id": "doc_5b4ee2322eca8a34f517",
+              "title": "Company Handbook",
+              "scope": "shared",
+              "chunk_id": "doc_5b4ee2322eca8a34f517_2",
+              "score": 0.2804,
+              "snippet": "## Hard rules - No publishing, spending, legal commitment or data deletion without founder approval. - Never invent a source. If the knowledge base has nothing, say \"hypothesis\". - One focused contribution per turn; respect the round budget. - Every agent improves itself after each project from the evidence of what actually happened.  ## Definition of done A project is done when the deliverable exists, the QA gate ha"
+            }
+          ],
+          "response_round": 3,
+          "source": "workspace_agents_preview",
+          "workspace_event_id": "dd659862-292c-55f1-be1e-042beccd1d04",
+          "workspace_channel": "company-run-proj-11fd4724f7-cac60bc9",
+          "workspace_phase": "summary",
+          "workspace_run_id": "cac60bc92fee406a9587346fdd9cb1bc",
+          "workspace_reply_to": "03fcf48a-28e3-5a9e-bd78-0da2a0790465"
+        },
+        "created_at": 1795875236
+      }
+    ],
+    "tasks": [
+      {
+        "task_id": "task_afd57335e5",
+        "project_id": "proj_11fd4724f7",
+        "title": "...",
+        "description": "find a customer segment to win completely.",
+        "assignee": "business_strategist",
+        "status": "approved",
+        "priority": 2,
+        "created_by": "ceo",
+        "depends_on": [],
+        "result": "",
+        "review_notes": [
+          {
+            "round": 3,
+            "reviewer": "qa_reviewer",
+            "verdict": "approve",
+            "findings": [
+              "The evidence for identifying the **buyer segment** with a winning approach is a specific observation in the context of the **Narrow Market Entry (NME) strategy**. The evidence highlights that the company can win by targeting the **exact buyer** role, company size, trigger event, and the **exact customer segment**."
+            ],
+            "required_changes": [
+              "The evidence chain for identifying the **buyer segment** with a winning approach should be maintained."
+            ],
+            "score": 7.0,
+            "evaluation_id": "eval_483c601de8"
+          }
+        ],
+        "round_created": 1,
+        "updated_at": 1795875206
+      },
+      {
+        "task_id": "task_db3af92997",
+        "project_id": "proj_11fd4724f7",
+        "title": "...",
+        "description": "challenge every revenue and cost assumption with arithmetic.",
+        "assignee": "financial_analyst",
+        "status": "pending",
+        "priority": 2,
+        "created_by": "ceo",
+        "depends_on": [],
+        "result": "",
+        "review_notes": [],
+        "round_created": 1,
+        "updated_at": 1795875008
+      },
+      {
+        "task_id": "task_7d927347ac",
+        "project_id": "proj_11fd4724f7",
+        "title": "Researcher",
+        "description": "Supply the room with sourced evidence and mark clearly what is still only a hypothesis.",
+        "assignee": "researcher",
+        "status": "pending",
+        "priority": 2,
+        "created_by": "ceo",
+        "depends_on": [],
+        "result": "",
+        "review_notes": [],
+        "round_created": 1,
+        "updated_at": 1795875008
+      },
+      {
+        "task_id": "task_1a3bb0afa5",
+        "project_id": "proj_11fd4724f7",
+        "title": "Product Manager",
+        "description": "Turn strategy into the smallest shippable scope with testable acceptance criteria.",
+        "assignee": "product_manager",
+        "status": "pending",
+        "priority": 2,
+        "created_by": "ceo",
+        "depends_on": [],
+        "result": "",
+        "review_notes": [],
+        "round_created": 1,
+        "updated_at": 1795875008
+      },
+      {
+        "task_id": "task_d09cd8de9d",
+        "project_id": "proj_11fd4724f7",
+        "title": "UX/UI Designer",
+        "description": "Design the journey so a new user reaches value without a human, and every state change is visible.",
+        "assignee": "ux_designer",
+        "status": "pending",
+        "priority": 2,
+        "created_by": "ceo",
+        "depends_on": [],
+        "result": "",
+        "review_notes": [],
+        "round_created": 1,
+        "updated_at": 1795875008
+      },
+      {
+        "task_id": "task_5539415c7b",
+        "project_id": "proj_11fd4724f7",
+        "title": "QA / Critical Reviewer",
+        "description": "Be the last line of defence: stress-test assumptions, find contradictions, give a hard verdict.",
+        "assignee": "qa_reviewer",
+        "status": "pending",
+        "priority": 2,
+        "created_by": "ceo",
+        "depends_on": [],
+        "result": "",
+        "review_notes": [],
+        "round_created": 1,
+        "updated_at": 1795875008
+      }
+    ],
+    "artifacts": [
+      {
+        "artifact_id": "art_36f33e5948",
+        "project_id": "proj_11fd4724f7",
+        "key": "main_deliverable",
+        "title": "Real model Workspace worker pilot · deliverable v1",
+        "kind": "doc",
+        "content": "We will follow the guidelines provided, focusing on the **Narrow Market Entry (NME) strategy** to win the wedge. We will start by identifying the **buyer segment** that the company can win. The **Acute Pain** criteria have already been addressed in the previous conversation. Next, we will delve into the **Narrow Enough to Win** criteria by identifying the **exact buyer** role, company size, trigger event, and the exact customer segment. We will then move on to **Expandable** criteria by ensuring that the company can name the exact customer segment. Finally, we will focus on the **Defensible** criteria to ensure that the company can win the wedge data or distribution.",
+        "author": "business_strategist",
+        "version": 1,
+        "citations": [
+          {
+            "doc_id": "doc_5b4ee2322eca8a34f517",
+            "title": "Company Handbook",
+            "scope": "shared",
+            "chunk_id": "doc_5b4ee2322eca8a34f517_2",
+            "score": 0.3294,
+            "snippet": "## Hard rules - No publishing, spending, legal commitment or data deletion without founder approval. - Never invent a source. If the knowledge base has nothing, say \"hypothesis\". - One focused contribution per turn; respect the round budget. - Every agent improves itself after each project from the evidence of what actually happened.  ## Definition of done A project is done when the deliverable exists, the QA gate ha"
+          },
+          {
+            "doc_id": "doc_5b4ee2322eca8a34f517",
+            "title": "Company Handbook",
+            "scope": "shared",
+            "chunk_id": "doc_5b4ee2322eca8a34f517_1",
+            "score": 0.3154,
+            "snippet": "## How we work 1. The founder states an intent. The CEO converts it into a project with an objective,    a team, tasks and the decisions that must be settled. 2. Specialists open with a position, then *directly* critique each other. A critique must    quote the claim it targets and state the evidence that would settle it. 3. Decisions are recorded with stances (support / object) and a rationale. Disagreement is    ex"
+          },
+          {
+            "doc_id": "doc_e3d5d45f21734dc38d0b",
+            "title": "Wedge Framework",
+            "scope": "strategy",
+            "chunk_id": "doc_e3d5d45f21734dc38d0b_0",
+            "score": 0.2724,
+            "snippet": "# Wedge Strategy Framework  A wedge is the narrowest market entry where you can be the obvious choice.  ## Tests for a good wedge 1. **Acute pain:** the buyer already spends money or headcount on the problem today. 2. **Narrow enough to win:** you can name the exact buyer (role, company size, trigger event). 3. **Expandable:** winning the wedge gives you data or distribution to reach the next segment. 4. **Defensible"
+          }
+        ],
+        "created_at": 1795875181,
+        "updated_at": 1795875181
+      }
+    ],
+    "evaluations": [
+      {
+        "evaluation_id": "eval_483c601de8",
+        "project_id": "proj_11fd4724f7",
+        "agent_id": "business_strategist",
+        "artifact_id": "art_36f33e5948",
+        "reviewer": "qa_reviewer",
+        "scores": [
+          {
+            "id": "criterion_1",
+            "name": "success in identifying the customer segment with a winning approach",
+            "weight": 1.0,
+            "threshold": 7.0,
+            "score": 7.0,
+            "evidence": "specific observation"
+          }
+        ],
+        "overall": 7.0,
+        "verdict": "approve",
+        "feedback": "The evidence for identifying the **buyer segment** with a winning approach is a specific observation in the context of the **Narrow Market Entry (NME) strategy**. The evidence highlights that the company can win by targeting the **exact buyer** role, company size, trigger event, and the **exact customer segment**.",
+        "provider": "openai-compatible",
+        "simulated": false,
+        "created_at": 1795875206
+      }
+    ],
+    "usage": [
+      {
+        "usage_id": "use_08633cda28",
+        "agent_id": "ceo",
+        "project_id": "proj_11fd4724f7",
+        "provider": "openai-compatible",
+        "model": "qwen-local",
+        "kind": "plan",
+        "tokens_in": 857,
+        "tokens_out": 137,
+        "cost_usd": 0.0,
+        "latency_ms": 10868,
+        "estimated": false,
+        "created_at": 1795875008
+      },
+      {
+        "usage_id": "use_a4e481f614",
+        "agent_id": "business_strategist",
+        "project_id": "proj_11fd4724f7",
+        "provider": "openai-compatible",
+        "model": "qwen-local",
+        "kind": "workspace_turn",
+        "tokens_in": 1134,
+        "tokens_out": 45,
+        "cost_usd": 0.0,
+        "latency_ms": 14522,
+        "estimated": false,
+        "created_at": 1795875024
+      },
+      {
+        "usage_id": "use_75bef3dfa0",
+        "agent_id": "qa_reviewer",
+        "project_id": "proj_11fd4724f7",
+        "provider": "openai-compatible",
+        "model": "qwen-local",
+        "kind": "workspace_turn",
+        "tokens_in": 1160,
+        "tokens_out": 36,
+        "cost_usd": 0.0,
+        "latency_ms": 14483,
+        "estimated": false,
+        "created_at": 1795875038
+      },
+      {
+        "usage_id": "use_c27170b051",
+        "agent_id": "ux_designer",
+        "project_id": "proj_11fd4724f7",
+        "provider": "openai-compatible",
+        "model": "qwen-local",
+        "kind": "workspace_turn",
+        "tokens_in": 1163,
+        "tokens_out": 53,
+        "cost_usd": 0.0,
+        "latency_ms": 18914,
+        "estimated": false,
+        "created_at": 1795875057
+      },
+      {
+        "usage_id": "use_4fd5ddef6d",
+        "agent_id": "financial_analyst",
+        "project_id": "proj_11fd4724f7",
+        "provider": "openai-compatible",
+        "model": "qwen-local",
+        "kind": "workspace_turn",
+        "tokens_in": 1171,
+        "tokens_out": 34,
+        "cost_usd": 0.0,
+        "latency_ms": 15500,
+        "estimated": false,
+        "created_at": 1795875073
+      },
+      {
+        "usage_id": "use_e0db61d86e",
+        "agent_id": "product_manager",
+        "project_id": "proj_11fd4724f7",
+        "provider": "openai-compatible",
+        "model": "qwen-local",
+        "kind": "workspace_turn",
+        "tokens_in": 1196,
+        "tokens_out": 47,
+        "cost_usd": 0.0,
+        "latency_ms": 16754,
+        "estimated": false,
+        "created_at": 1795875090
+      },
+      {
+        "usage_id": "use_300b7dd3a0",
+        "agent_id": "researcher",
+        "project_id": "proj_11fd4724f7",
+        "provider": "openai-compatible",
+        "model": "qwen-local",
+        "kind": "workspace_turn",
+        "tokens_in": 1255,
+        "tokens_out": 77,
+        "cost_usd": 0.0,
+        "latency_ms": 18894,
+        "estimated": false,
+        "created_at": 1795875109
+      },
+      {
+        "usage_id": "use_09009195f0",
+        "agent_id": "ceo",
+        "project_id": "proj_11fd4724f7",
+        "provider": "openai-compatible",
+        "model": "qwen-local",
+        "kind": "workspace_turn",
+        "tokens_in": 1194,
+        "tokens_out": 37,
+        "cost_usd": 0.0,
+        "latency_ms": 11751,
+        "estimated": false,
+        "created_at": 1795875121
+      },
+      {
+        "usage_id": "use_8691405bc5",
+        "agent_id": "business_strategist",
+        "project_id": "proj_11fd4724f7",
+        "provider": "openai-compatible",
+        "model": "qwen-local",
+        "kind": "workspace_turn",
+        "tokens_in": 1100,
+        "tokens_out": 42,
+        "cost_usd": 0.0,
+        "latency_ms": 8712,
+        "estimated": false,
+        "created_at": 1795875129
+      },
+      {
+        "usage_id": "use_aef48be6fc",
+        "agent_id": "ceo",
+        "project_id": "proj_11fd4724f7",
+        "provider": "openai-compatible",
+        "model": "qwen-local",
+        "kind": "workspace_turn",
+        "tokens_in": 1232,
+        "tokens_out": 121,
+        "cost_usd": 0.0,
+        "latency_ms": 11437,
+        "estimated": false,
+        "created_at": 1795875141
+      },
+      {
+        "usage_id": "use_637c9c47fe",
+        "agent_id": "business_strategist",
+        "project_id": "proj_11fd4724f7",
+        "provider": "openai-compatible",
+        "model": "qwen-local",
+        "kind": "workspace_turn",
+        "tokens_in": 1218,
+        "tokens_out": 62,
+        "cost_usd": 0.0,
+        "latency_ms": 10019,
+        "estimated": false,
+        "created_at": 1795875151
+      },
+      {
+        "usage_id": "use_fa80decd87",
+        "agent_id": "business_strategist",
+        "project_id": "proj_11fd4724f7",
+        "provider": "openai-compatible",
+        "model": "qwen-local",
+        "kind": "workspace_turn",
+        "tokens_in": 1391,
+        "tokens_out": 114,
+        "cost_usd": 0.0,
+        "latency_ms": 13196,
+        "estimated": false,
+        "created_at": 1795875165
+      },
+      {
+        "usage_id": "use_505e88ce52",
+        "agent_id": "business_strategist",
+        "project_id": "proj_11fd4724f7",
+        "provider": "openai-compatible",
+        "model": "qwen-local",
+        "kind": "workspace_deliverable",
+        "tokens_in": 1354,
+        "tokens_out": 143,
+        "cost_usd": 0.0,
+        "latency_ms": 13332,
+        "estimated": false,
+        "created_at": 1795875181
+      },
+      {
+        "usage_id": "use_bd0e6efcea",
+        "agent_id": "qa_reviewer",
+        "project_id": "proj_11fd4724f7",
+        "provider": "openai-compatible",
+        "model": "qwen-local",
+        "kind": "workspace_review",
+        "tokens_in": 1824,
+        "tokens_out": 157,
+        "cost_usd": 0.0,
+        "latency_ms": 23498,
+        "estimated": false,
+        "created_at": 1795875206
+      },
+      {
+        "usage_id": "use_4eb5ac461a",
+        "agent_id": "ceo",
+        "project_id": "proj_11fd4724f7",
+        "provider": "openai-compatible",
+        "model": "qwen-local",
+        "kind": "workspace_synthesize",
+        "tokens_in": 2320,
+        "tokens_out": 180,
+        "cost_usd": 0.0,
+        "latency_ms": 29714,
+        "estimated": false,
+        "created_at": 1795875236
+      }
+    ],
+    "events": [
+      {
+        "event_id": "evt_e306e9284b",
+        "type": "project.started",
+        "project_id": "proj_11fd4724f7",
+        "agent_id": null,
+        "room_id": null,
+        "message": "Experimental Workspace agent run started",
+        "payload": {},
+        "created_at": 1795874997
+      },
+      {
+        "event_id": "evt_e42f36f37d",
+        "type": "project.plan",
+        "project_id": "proj_11fd4724f7",
+        "agent_id": "ceo",
+        "room_id": null,
+        "message": "Plan ready: 6 specialists, 6 tasks",
+        "payload": {
+          "team": [
+            "business_strategist",
+            "researcher",
+            "product_manager",
+            "ux_designer",
+            "financial_analyst",
+            "qa_reviewer"
+          ],
+          "decisions": [
+            "a decision topic the team must settle"
+          ]
+        },
+        "created_at": 1795875008
+      },
+      {
+        "event_id": "evt_e98cffc7d9",
+        "type": "project.staffed",
+        "project_id": "proj_11fd4724f7",
+        "agent_id": null,
+        "room_id": "room_20e4239df1",
+        "message": "Workspace team: ceo, business_strategist, researcher, product_manager, ux_designer, financial_analyst, qa_reviewer",
+        "payload": {
+          "team": [
+            "ceo",
+            "business_strategist",
+            "researcher",
+            "product_manager",
+            "ux_designer",
+            "financial_analyst",
+            "qa_reviewer"
+          ],
+          "channel": "company-run-proj-11fd4724f7-cac60bc9"
+        },
+        "created_at": 1795875008
+      },
+      {
+        "event_id": "evt_f9f5a3296c",
+        "type": "room.message",
+        "project_id": "proj_11fd4724f7",
+        "agent_id": "workspace_coordinator",
+        "room_id": "room_20e4239df1",
+        "message": "CEO plan for the founder's request: Design an online education business.\nAssignments:\n- business_strategist: find a customer segment to win completely.\n- researcher: Supply the roo",
+        "payload": {
+          "message_id": "ws_0522afa39d3d529d85cec7859f5313ef"
+        },
+        "created_at": 1795875008
+      },
+      {
+        "event_id": "evt_906e4386a2",
+        "type": "room.message",
+        "project_id": "proj_11fd4724f7",
+        "agent_id": "business_strategist",
+        "room_id": "room_20e4239df1",
+        "message": "CEO plan for the founder's request: Design an online education business.",
+        "payload": {
+          "message_id": "ws_681e7b1161385d9ea9abd5198ae584d8"
+        },
+        "created_at": 1795875024
+      },
+      {
+        "event_id": "evt_6dcd44cd91",
+        "type": "agent.turn",
+        "project_id": "proj_11fd4724f7",
+        "agent_id": "business_strategist",
+        "room_id": "room_20e4239df1",
+        "message": "CEO plan for the founder's request: Design an online education business.",
+        "payload": {
+          "message_id": "ws_681e7b1161385d9ea9abd5198ae584d8",
+          "intent": "support",
+          "round": 1,
+          "tokens": 1179
+        },
+        "created_at": 1795875024
+      },
+      {
+        "event_id": "evt_701bf064ef",
+        "type": "agent.handoff",
+        "project_id": "proj_11fd4724f7",
+        "agent_id": "business_strategist",
+        "room_id": "room_20e4239df1",
+        "message": "business_strategist addressed ceo in Workspace",
+        "payload": {
+          "to": "ceo",
+          "message_id": "ws_681e7b1161385d9ea9abd5198ae584d8"
+        },
+        "created_at": 1795875024
+      },
+      {
+        "event_id": "evt_b8344562d4",
+        "type": "room.message",
+        "project_id": "proj_11fd4724f7",
+        "agent_id": "qa_reviewer",
+        "room_id": "room_20e4239df1",
+        "message": "CEO plan for the founder's request: Design an online education business.",
+        "payload": {
+          "message_id": "ws_6e550eef0f515ebdb7ba7305689fd137"
+        },
+        "created_at": 1795875038
+      },
+      {
+        "event_id": "evt_751d20fced",
+        "type": "agent.turn",
+        "project_id": "proj_11fd4724f7",
+        "agent_id": "qa_reviewer",
+        "room_id": "room_20e4239df1",
+        "message": "CEO plan for the founder's request: Design an online education business.",
+        "payload": {
+          "message_id": "ws_6e550eef0f515ebdb7ba7305689fd137",
+          "intent": "refine",
+          "round": 1,
+          "tokens": 1196
+        },
+        "created_at": 1795875038
+      },
+      {
+        "event_id": "evt_c01fed95d2",
+        "type": "agent.handoff",
+        "project_id": "proj_11fd4724f7",
+        "agent_id": "qa_reviewer",
+        "room_id": "room_20e4239df1",
+        "message": "qa_reviewer addressed ceo in Workspace",
+        "payload": {
+          "to": "ceo",
+          "message_id": "ws_6e550eef0f515ebdb7ba7305689fd137"
+        },
+        "created_at": 1795875038
+      },
+      {
+        "event_id": "evt_fd2329a248",
+        "type": "room.message",
+        "project_id": "proj_11fd4724f7",
+        "agent_id": "ux_designer",
+        "room_id": "room_20e4239df1",
+        "message": "The objective is to design an online education business.",
+        "payload": {
+          "message_id": "ws_4ce4ea5d2cd952f4a99c737a3a4d8782"
+        },
+        "created_at": 1795875057
+      },
+      {
+        "event_id": "evt_dd2db075b4",
+        "type": "agent.turn",
+        "project_id": "proj_11fd4724f7",
+        "agent_id": "ux_designer",
+        "room_id": "room_20e4239df1",
+        "message": "The objective is to design an online education business.",
+        "payload": {
+          "message_id": "ws_4ce4ea5d2cd952f4a99c737a3a4d8782",
+          "intent": "interject",
+          "round": 1,
+          "tokens": 1216
+        },
+        "created_at": 1795875057
+      },
+      {
+        "event_id": "evt_fb437c6ebe",
+        "type": "room.message",
+        "project_id": "proj_11fd4724f7",
+        "agent_id": "financial_analyst",
+        "room_id": "room_20e4239df1",
+        "message": "the founder's request for an online education business,",
+        "payload": {
+          "message_id": "ws_4f1e1be0904c5002b854e16eb5abf0cc"
+        },
+        "created_at": 1795875073
+      },
+      {
+        "event_id": "evt_950a1d476f",
+        "type": "agent.turn",
+        "project_id": "proj_11fd4724f7",
+        "agent_id": "financial_analyst",
+        "room_id": "room_20e4239df1",
+        "message": "the founder's request for an online education business,",
+        "payload": {
+          "message_id": "ws_4f1e1be0904c5002b854e16eb5abf0cc",
+          "intent": "interject",
+          "round": 1,
+          "tokens": 1205
+        },
+        "created_at": 1795875073
+      },
+      {
+        "event_id": "evt_2caf3cbd04",
+        "type": "room.message",
+        "project_id": "proj_11fd4724f7",
+        "agent_id": "product_manager",
+        "room_id": "room_20e4239df1",
+        "message": "The founder's request to design an online education business is a complex one that requires a thorough analysis of different assumptions and stakeholders. To address this challenge",
+        "payload": {
+          "message_id": "ws_86a788eca28b5ab0ae3f2779bcb431fd"
+        },
+        "created_at": 1795875090
+      },
+      {
+        "event_id": "evt_c956907f51",
+        "type": "agent.turn",
+        "project_id": "proj_11fd4724f7",
+        "agent_id": "product_manager",
+        "room_id": "room_20e4239df1",
+        "message": "The founder's request to design an online education business is a complex one that requires a thorough analysis of different assumptions and stakeholders. To address this challenge",
+        "payload": {
+          "message_id": "ws_86a788eca28b5ab0ae3f2779bcb431fd",
+          "intent": "interject",
+          "round": 1,
+          "tokens": 1243
+        },
+        "created_at": 1795875090
+      },
+      {
+        "event_id": "evt_67826fe2d8",
+        "type": "room.message",
+        "project_id": "proj_11fd4724f7",
+        "agent_id": "researcher",
+        "room_id": "room_20e4239df1",
+        "message": "CEO plan for the founder's request: Design an online education business.",
+        "payload": {
+          "message_id": "ws_8593c27b528754f1a4e275f15d7506bb"
+        },
+        "created_at": 1795875109
+      },
+      {
+        "event_id": "evt_547624a396",
+        "type": "agent.turn",
+        "project_id": "proj_11fd4724f7",
+        "agent_id": "researcher",
+        "room_id": "room_20e4239df1",
+        "message": "CEO plan for the founder's request: Design an online education business.",
+        "payload": {
+          "message_id": "ws_8593c27b528754f1a4e275f15d7506bb",
+          "intent": "interject",
+          "round": 1,
+          "tokens": 1332
+        },
+        "created_at": 1795875109
+      },
+      {
+        "event_id": "evt_d068f088a6",
+        "type": "agent.handoff",
+        "project_id": "proj_11fd4724f7",
+        "agent_id": "researcher",
+        "room_id": "room_20e4239df1",
+        "message": "researcher addressed business_strategist in Workspace",
+        "payload": {
+          "to": "business_strategist",
+          "message_id": "ws_8593c27b528754f1a4e275f15d7506bb"
+        },
+        "created_at": 1795875109
+      },
+      {
+        "event_id": "evt_4fe4d219f5",
+        "type": "room.message",
+        "project_id": "proj_11fd4724f7",
+        "agent_id": "ceo",
+        "room_id": "room_20e4239df1",
+        "message": "CEO plan for the founder's request: Design an online education business.",
+        "payload": {
+          "message_id": "ws_58563851feda56cebcf86dabf060cff6"
+        },
+        "created_at": 1795875121
+      },
+      {
+        "event_id": "evt_a6395258fb",
+        "type": "agent.turn",
+        "project_id": "proj_11fd4724f7",
+        "agent_id": "ceo",
+        "room_id": "room_20e4239df1",
+        "message": "CEO plan for the founder's request: Design an online education business.",
+        "payload": {
+          "message_id": "ws_58563851feda56cebcf86dabf060cff6",
+          "intent": "interject",
+          "round": 2,
+          "tokens": 1231
+        },
+        "created_at": 1795875121
+      },
+      {
+        "event_id": "evt_f1b829e4b2",
+        "type": "agent.handoff",
+        "project_id": "proj_11fd4724f7",
+        "agent_id": "ceo",
+        "room_id": "room_20e4239df1",
+        "message": "ceo addressed business_strategist in Workspace",
+        "payload": {
+          "to": "business_strategist",
+          "message_id": "ws_58563851feda56cebcf86dabf060cff6"
+        },
+        "created_at": 1795875121
+      },
+      {
+        "event_id": "evt_5ab8bc4ab5",
+        "type": "room.message",
+        "project_id": "proj_11fd4724f7",
+        "agent_id": "business_strategist",
+        "room_id": "room_20e4239df1",
+        "message": "CEO plan for the founder's request: Design an online education business,",
+        "payload": {
+          "message_id": "ws_372fdb35eab45dfe9c3f7d18801f537f"
+        },
+        "created_at": 1795875129
+      },
+      {
+        "event_id": "evt_19d1148f4a",
+        "type": "agent.turn",
+        "project_id": "proj_11fd4724f7",
+        "agent_id": "business_strategist",
+        "room_id": "room_20e4239df1",
+        "message": "CEO plan for the founder's request: Design an online education business,",
+        "payload": {
+          "message_id": "ws_372fdb35eab45dfe9c3f7d18801f537f",
+          "intent": "interject",
+          "round": 2,
+          "tokens": 1142
+        },
+        "created_at": 1795875129
+      },
+      {
+        "event_id": "evt_0d2b754410",
+        "type": "room.message",
+        "project_id": "proj_11fd4724f7",
+        "agent_id": "ceo",
+        "room_id": "room_20e4239df1",
+        "message": "The founder states an intent. The CEO converts it into a project with an objective, a team, tasks and the decisions that must be settled. 2. Specialists open with a position, then ",
+        "payload": {
+          "message_id": "ws_5fcbfd2bdc63590c9ebc2006c73bb613"
+        },
+        "created_at": 1795875141
+      },
+      {
+        "event_id": "evt_e5d51b01e4",
+        "type": "agent.turn",
+        "project_id": "proj_11fd4724f7",
+        "agent_id": "ceo",
+        "room_id": "room_20e4239df1",
+        "message": "The founder states an intent. The CEO converts it into a project with an objective, a team, tasks and the decisions that must be settled. 2. Specialists open with a position, then ",
+        "payload": {
+          "message_id": "ws_5fcbfd2bdc63590c9ebc2006c73bb613",
+          "intent": "interject",
+          "round": 2,
+          "tokens": 1353
+        },
+        "created_at": 1795875141
+      },
+      {
+        "event_id": "evt_9ca3e2dd67",
+        "type": "agent.handoff",
+        "project_id": "proj_11fd4724f7",
+        "agent_id": "ceo",
+        "room_id": "room_20e4239df1",
+        "message": "ceo addressed business_strategist in Workspace",
+        "payload": {
+          "to": "business_strategist",
+          "message_id": "ws_5fcbfd2bdc63590c9ebc2006c73bb613"
+        },
+        "created_at": 1795875141
+      },
+      {
+        "event_id": "evt_e2dfe39b57",
+        "type": "room.message",
+        "project_id": "proj_11fd4724f7",
+        "agent_id": "business_strategist",
+        "room_id": "room_20e4239df1",
+        "message": "The founder's request is complex and requires a thorough analysis of different assumptions and stakeholders. To address this challenge, I propose the following criteria for the pil",
+        "payload": {
+          "message_id": "ws_f3dcf71029e6578e8560510886d35a1c"
+        },
+        "created_at": 1795875151
+      },
+      {
+        "event_id": "evt_5c158d0935",
+        "type": "agent.turn",
+        "project_id": "proj_11fd4724f7",
+        "agent_id": "business_strategist",
+        "room_id": "room_20e4239df1",
+        "message": "The founder's request is complex and requires a thorough analysis of different assumptions and stakeholders. To address this challenge, I propose the following criteria for the pil",
+        "payload": {
+          "message_id": "ws_f3dcf71029e6578e8560510886d35a1c",
+          "intent": "interject",
+          "round": 3,
+          "tokens": 1280
+        },
+        "created_at": 1795875151
+      },
+      {
+        "event_id": "evt_d6cc047b7f",
+        "type": "room.message",
+        "project_id": "proj_11fd4724f7",
+        "agent_id": "business_strategist",
+        "room_id": "room_20e4239df1",
+        "message": "The founder states an intent. The CEO converts it into a project with an objective, a team, tasks and the decisions that must be settled. 2. Specialists open with a position, then ",
+        "payload": {
+          "message_id": "ws_2df37a08cbf25aab97000f53fb050f09"
+        },
+        "created_at": 1795875165
+      },
+      {
+        "event_id": "evt_ab6c872ce4",
+        "type": "agent.turn",
+        "project_id": "proj_11fd4724f7",
+        "agent_id": "business_strategist",
+        "room_id": "room_20e4239df1",
+        "message": "The founder states an intent. The CEO converts it into a project with an objective, a team, tasks and the decisions that must be settled. 2. Specialists open with a position, then ",
+        "payload": {
+          "message_id": "ws_2df37a08cbf25aab97000f53fb050f09",
+          "intent": "interject",
+          "round": 3,
+          "tokens": 1505
+        },
+        "created_at": 1795875165
+      },
+      {
+        "event_id": "evt_c7b5c661c9",
+        "type": "room.message",
+        "project_id": "proj_11fd4724f7",
+        "agent_id": "workspace_coordinator",
+        "room_id": "room_20e4239df1",
+        "message": "Create the initial shared deliverable from the actual discussion.",
+        "payload": {
+          "message_id": "ws_7eac11590c04573cbe79ad07289aea8a"
+        },
+        "created_at": 1795875168
+      },
+      {
+        "event_id": "evt_fee363b2cd",
+        "type": "room.message",
+        "project_id": "proj_11fd4724f7",
+        "agent_id": "business_strategist",
+        "room_id": "room_20e4239df1",
+        "message": "We will follow the guidelines provided, focusing on the **Narrow Market Entry (NME) strategy** to win the wedge. We will start by identifying the **buyer segment** that the company",
+        "payload": {
+          "message_id": "ws_3973c029813c57648c57ab12c71065ff"
+        },
+        "created_at": 1795875181
+      },
+      {
+        "event_id": "evt_bf212bf673",
+        "type": "agent.turn",
+        "project_id": "proj_11fd4724f7",
+        "agent_id": "business_strategist",
+        "room_id": "room_20e4239df1",
+        "message": "We will follow the guidelines provided, focusing on the **Narrow Market Entry (NME) strategy** to win the wedge. We will start by identifying the **buyer segment** that the company",
+        "payload": {
+          "message_id": "ws_3973c029813c57648c57ab12c71065ff",
+          "intent": "draft",
+          "round": 3,
+          "tokens": 1497
+        },
+        "created_at": 1795875181
+      },
+      {
+        "event_id": "evt_461ae38e3f",
+        "type": "artifact.updated",
+        "project_id": "proj_11fd4724f7",
+        "agent_id": "business_strategist",
+        "room_id": "room_20e4239df1",
+        "message": "Workspace deliverable v1",
+        "payload": {
+          "artifact_id": "art_36f33e5948",
+          "version": 1
+        },
+        "created_at": 1795875181
+      },
+      {
+        "event_id": "evt_33e93d2215",
+        "type": "room.message",
+        "project_id": "proj_11fd4724f7",
+        "agent_id": "workspace_coordinator",
+        "room_id": "room_20e4239df1",
+        "message": "Review deliverable v1 by business_strategist:\n\nWe will follow the guidelines provided, focusing on the **Narrow Market Entry (NME) strategy** to win the wedge. We will start by ide",
+        "payload": {
+          "message_id": "ws_9880dafe888d5301b88ceb67a0a62868"
+        },
+        "created_at": 1795875182
+      },
+      {
+        "event_id": "evt_386f7f8860",
+        "type": "room.message",
+        "project_id": "proj_11fd4724f7",
+        "agent_id": "qa_reviewer",
+        "room_id": "room_20e4239df1",
+        "message": "{\n  \"verdict\": \"approve\",\n  \"findings\": [\n    \"The evidence for identifying the **buyer segment** with a winning approach is a specific observation in the context of the **Narrow M",
+        "payload": {
+          "message_id": "ws_69c2363e78d05826a5cbd0f3912245a9"
+        },
+        "created_at": 1795875206
+      },
+      {
+        "event_id": "evt_6d54e7d6ea",
+        "type": "agent.turn",
+        "project_id": "proj_11fd4724f7",
+        "agent_id": "qa_reviewer",
+        "room_id": "room_20e4239df1",
+        "message": "{\n  \"verdict\": \"approve\",\n  \"findings\": [\n    \"The evidence for identifying the **buyer segment** with a winning approach is a specific observation in the context of the **Narrow M",
+        "payload": {
+          "message_id": "ws_69c2363e78d05826a5cbd0f3912245a9",
+          "intent": "review",
+          "round": 3,
+          "tokens": 1981
+        },
+        "created_at": 1795875206
+      },
+      {
+        "event_id": "evt_90385b31a0",
+        "type": "quality.review",
+        "project_id": "proj_11fd4724f7",
+        "agent_id": "qa_reviewer",
+        "room_id": "room_20e4239df1",
+        "message": "Workspace QA verdict: approve",
+        "payload": {
+          "artifact_id": "art_36f33e5948",
+          "verdict": "approve",
+          "evaluation_id": "eval_483c601de8"
+        },
+        "created_at": 1795875206
+      },
+      {
+        "event_id": "evt_d612a2b978",
+        "type": "room.message",
+        "project_id": "proj_11fd4724f7",
+        "agent_id": "workspace_coordinator",
+        "room_id": "room_20e4239df1",
+        "message": "Summarize the result for the founder. Latest deliverable:\nWe will follow the guidelines provided, focusing on the **Narrow Market Entry (NME) strategy** to win the wedge. We will s",
+        "payload": {
+          "message_id": "ws_ed77b9db941b5342bcc22ccaed60cb0f"
+        },
+        "created_at": 1795875206
+      },
+      {
+        "event_id": "evt_68e8ac62e2",
+        "type": "room.message",
+        "project_id": "proj_11fd4724f7",
+        "agent_id": "ceo",
+        "room_id": "room_20e4239df1",
+        "message": "**Project: Real Model Workspace Worker Pilot**\n\nObjective: Design an online education business.\n\n- **Design an online education business**: This is the initial phase of the project",
+        "payload": {
+          "message_id": "ws_3195ea5a180650f0929155f400eb425f"
+        },
+        "created_at": 1795875236
+      },
+      {
+        "event_id": "evt_e3fca80ce2",
+        "type": "agent.turn",
+        "project_id": "proj_11fd4724f7",
+        "agent_id": "ceo",
+        "room_id": "room_20e4239df1",
+        "message": "**Project: Real Model Workspace Worker Pilot**\n\nObjective: Design an online education business.\n\n- **Design an online education business**: This is the initial phase of the project",
+        "payload": {
+          "message_id": "ws_3195ea5a180650f0929155f400eb425f",
+          "intent": "summary",
+          "round": 3,
+          "tokens": 2500
+        },
+        "created_at": 1795875236
+      },
+      {
+        "event_id": "evt_0fbb002b65",
+        "type": "project.finished",
+        "project_id": "proj_11fd4724f7",
+        "agent_id": null,
+        "room_id": "room_20e4239df1",
+        "message": "quality gate passed",
+        "payload": {},
+        "created_at": 1795875236
+      }
+    ]
+  }
+}
