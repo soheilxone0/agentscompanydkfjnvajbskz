@@ -82,7 +82,26 @@ class ReadinessEngine:
             return {"status": "running", "ready": False, "latest": record}
         current = record.get("fingerprint") == self.fingerprint(agent) and self._sources_current(record, agent)
         if not current:
-            return {"status": "stale", "ready": False, "latest": record}
+            # "stale" alone forces the founder to guess. The two reasons are
+            # very different: switching model re-tests this agent against the
+            # new model, while an edited document means the sources it was
+            # tested on no longer exist.
+            reasons = []
+            if record.get("fingerprint") != self.fingerprint(agent):
+                evaluated_with = str(record.get("model") or "an unspecified model")
+                now_model = resolve_model_config(self.settings, agent.model,
+                                                 self.db.get_company()).model
+                if evaluated_with != now_model:
+                    reasons.append(
+                        f"the agent was assessed with {evaluated_with!r} and now uses "
+                        f"{now_model!r}; a model change re-runs the assessment")
+                else:
+                    reasons.append("the agent's role, instructions, tools or scopes changed")
+            if not self._sources_current(record, agent):
+                reasons.append("a knowledge document it was assessed on was edited or removed")
+            return {"status": "stale", "ready": False, "latest": record,
+                    "why": "; ".join(reasons) or "the assessment no longer matches the agent",
+                    "previous_model": record.get("model")}
         ready = record["status"] == "passed" and agent.status == AgentStatus.ACTIVE
         return {"status": record["status"] if agent.status == AgentStatus.ACTIVE else "inactive",
                 "ready": ready, "latest": record}

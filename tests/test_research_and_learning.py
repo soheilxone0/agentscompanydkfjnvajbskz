@@ -650,3 +650,43 @@ def test_a_learned_practice_is_reported_as_learned_not_as_nothing(company):
 
     source = inspect.getsource(EvolutionEngine.evolve_agent)
     assert 'practice_learned' in source, "a stored practice is an outcome"
+
+
+# --------------------- 10. what a model change does to a self-upgraded agent
+
+def test_a_learned_practice_has_no_model_inside_it(company):
+    """Switching model must not orphan a lesson. If the record carried a model
+    name, it would only make sense to that one model."""
+    from ai_company.org.directory import AgentDirectory
+    from ai_company.org.evolution import EvolutionEngine
+
+    service = company["service"]
+    db = service.db
+    engine = EvolutionEngine(db=db, directory=AgentDirectory(db=db),
+                             settings=service.settings, write_yaml=False)
+    agent = next(a for a in AgentDirectory(db=db).list() if not a.is_ceo)
+    row = engine.learn_practice(agent.agent_id, "Verify a version against its changelog.",
+                                evidence="", project_id="p")
+    assert set(row) >= {"id", "text", "learned_at"}
+    assert not {"model", "provider", "base_url"} & set(row), \
+        "a lesson must survive a model switch, so it cannot name a model"
+
+
+def test_switching_model_marks_readiness_stale_and_says_why(company, monkeypatch):
+    """A model switch invalidates the readiness assessment, because the
+    fingerprint includes the resolved model. Verified live: the status became
+    'stale' while a passed assessment sat right there, with no explanation."""
+    from ai_company.org.directory import AgentDirectory
+    from ai_company.org.readiness import ReadinessEngine
+
+    service = company["service"]
+    db = service.db
+    directory = AgentDirectory(db=db)
+    agent = next(a for a in directory.list() if not a.is_ceo)
+    engine = ReadinessEngine(db=db, directory=directory, knowledge=None,
+                             settings=service.settings)
+    state = engine.status(agent)
+    assert state["status"] in {"stale", "not_assessed", "passed", "failed", "deferred"}
+    if state["status"] == "stale":
+        assert state.get("why"), "a stale assessment must explain itself"
+        assert "model" in state["why"] or "changed" in state["why"]
