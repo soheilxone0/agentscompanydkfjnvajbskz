@@ -93,7 +93,8 @@ class DepartmentalRun:
         self.project.workflow = [{k: stage.get(k) for k in (
             "key", "name", "kind", "manager", "manager_assignment", "members", "status", "room_id",
             "artifact_id", "approved_artifact_id", "attempts", "task_id", "reporting_lines",
-            "manager_reports_to", "quality_reviewer", "quality_reviewers", "board_review_assignment")}
+            "manager_reports_to", "quality_reviewer", "quality_reviewers", "board_review_assignment",
+            "unit_reviewer", "squad_line", "squad")}
             for stage in self.state["stages"]]
         self.project.usage = self.budget.snapshot()
         self.project.updated_at = now_ts()
@@ -105,10 +106,35 @@ class DepartmentalRun:
             raise GuardrailError(f"Required departmental participant {agent_id} is unavailable or paused")
         return agent
 
+    def _profiles(self) -> Dict[str, Any]:
+        """The active roster, so unit staffing can read roles without re-fetching."""
+        try:
+            return {a.agent_id: a for a in self.directory.list()}
+        except Exception:
+            return {}
+
+    def _lead_order(self, profiles: Dict[str, Any], team: List[str]) -> List[str]:
+        """Declared managers on the project team, for a unit to borrow a reviewer.
+
+        This must be computed from the team being staffed, not from
+        ``self.state["stages"]``: during ``_stages`` the stages do not exist
+        yet, so reading them returned an empty list and every unit fell back to
+        the quality bench -- where the same QA agent then reviewed the work
+        twice under two labels.
+        """
+        order = []
+        for agent_id in team:
+            if agent_id in order or agent_id not in profiles:
+                continue
+            if is_manager(getattr(profiles[agent_id], "role", "") or ""):
+                order.append(agent_id)
+        return order
+
     def _stages(self, team: List[str], ceo_id: str) -> List[Dict[str, Any]]:
-        profiles = [self._agent(a) for a in team if a != ceo_id and a != "qa_reviewer"]
+        profiles = {a.agent_id: a for a in (self._agent(t) for t in team if t != ceo_id)}
+        working = [a for a in profiles.values() if a.agent_id != "qa_reviewer"]
         groups: Dict[str, List[Any]] = {}
-        for agent in profiles:
+        for agent in working:
             kind = member_kind(agent)
             # Quality specialists review every stage instead of being silently
             # dropped or turned into a synthetic production unit.
@@ -155,7 +181,23 @@ class DepartmentalRun:
                 raise GuardrailError(f"Department {kind} needs a specialist distinct from its manager")
             name = {"strategy": "Strategy", "research": "Research", "content": "Content"}.get(
                 kind, group[0].department if group else kind)
+            # A unit is several agents. Decide the chair, the author and the
+            # unit's own reviewer now, so the review is done by someone inside
+            # the unit's chain rather than only by global QA afterwards.
+            from ..org.units import staff_squad, describe_squad
+            squad = staff_squad(
+                department=name, members=members, profiles=profiles,
+                ceo_id=ceo_id, declared_manager=manager, producer=producer,
+                peer_leads=self._lead_order(profiles, team),
+                # Specialists from other units review next, so a solo unit is
+                # still read by a colleague with a different remit. Quality
+                # control is last resort, not the standard second signature.
+                peers=[t for t in team if t in profiles],
+                bench=[q for q in self.quality_reviewers if q != producer],
+                allow_understaffed=True)
             stages.append({"key": f"stage_{index}", "name": name, "kind": kind, "members": members,
+                           "squad": squad, "unit_reviewer": squad.get("reviewer"),
+                           "squad_line": describe_squad(squad),
                            "manager": manager, "manager_assignment": assignment, "producer": producer,
                            "status": "pending", "room_id": None, "task_id": None, "artifact_id": None,
                            "approved_artifact_id": None, "attempts": 0, "reviews": [], "handoff_from": None,
@@ -198,11 +240,28 @@ class DepartmentalRun:
                 project_id=self.project.project_id)
             if not any(plan.values()):
                 return "", []
-            evidence = await research_loop.gather(plan, db=self.db)
+            evidence = await research_loop.gather(
+                plan, db=self.db, llm=llm, request=self.project.goal,
+                budget=self.budget, agent_id=agent.agent_id,
+                project_id=self.project.project_id)
             block = research_loop.render(evidence)
+            built = evidence.get("built") or {}
+            if built:
+                ok = bool(built.get("built")) and (built.get("build") or {}).get("ok", True)
+                await self.engine._emit(
+                    "build.completed" if ok else "build.failed",
+                    project_id=self.project.project_id,
+                    message=(f"{stage['name']}: پروژه ساخته شد — {built.get('count')} فایل روی دیسک، "
+                             f"اجرا: {'موفق' if (built.get('build') or {}).get('ok') else 'ناموفق'}"
+                             if built.get("built") else
+                             f"{stage['name']}: ساخت انجام نشد — {built.get('reason','')}"),
+                    payload={"stage": stage.get("key"),
+                             "files": [f["path"] for f in built.get("files", [])],
+                             "build": built.get("build"), "inspection": built.get("inspection")})
             self.state.setdefault("research", []).append({
                 "stage": stage.get("key"), "searched": evidence.get("searched"),
                 "read": evidence.get("read"), "software": evidence.get("software_found"),
+                "built": bool(built.get("built")), "build_ok": evidence.get("build_ok"),
                 "errors": evidence.get("errors", [])})
             self.checkpoint()
             await self.engine._emit(
@@ -434,7 +493,18 @@ class DepartmentalRun:
             self.checkpoint()
             truncated = draft.message.metadata.get("output_truncated") is True
             reviews = []
-            for quality_agent in stage["quality_reviewers"]:
+            # The unit reads its own work first. A unit whose only reviewer is
+            # an outside QA bench is not a unit, it is one author and a
+            # proofreader who works elsewhere.
+            unit_reviewer = stage.get("unit_reviewer")
+            unit_blocked = False
+            if unit_reviewer and unit_reviewer != artifact.author:
+                reviews.append(await self._review(unit_reviewer, room, stage, artifact,
+                                                  lane="unit review", output_truncated=truncated))
+                # No point spending QA and board turns on work the unit itself
+                # already rejected; the producer revises first.
+                unit_blocked = reviews[-1]["verdict"] != "approve"
+            for quality_agent in ([] if unit_blocked else stage["quality_reviewers"]):
                 reviews.append(await self._review(quality_agent, room, stage, artifact,
                                                   lane="quality control", output_truncated=truncated))
                 if reviews[-1]["verdict"] != "approve":

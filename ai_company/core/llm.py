@@ -260,6 +260,27 @@ def extract_json(text: str) -> str:
     return ""
 
 
+MIN_REDACTABLE_SECRET = 12
+
+
+def redact_secret(text: str, secret: str) -> str:
+    """Remove a real credential from model output, without mangling prose.
+
+    The bug this fixes: ``text.replace(api_key, "[REDACTED]")`` with a short
+    key corrupts the answer itself. A test key of ``x`` turned the filename
+    ``index.html`` into ``inde[REDACTED].html``, so a generated project could
+    never be built and the cause was invisible.
+
+    A credential is only redacted when it is long enough to be a credential.
+    Shorter values are not secrets in any provider's format, and redacting them
+    destroys content. The Authorization header still carries the real key; this
+    function only ever touches text returned to the caller.
+    """
+    if not secret or len(secret) < MIN_REDACTABLE_SECRET:
+        return text
+    return text.replace(secret, "[REDACTED]")
+
+
 def parse_json(text: str, default: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Lenient JSON parse with a hard default (LLMs are not always compliant)."""
     candidate = extract_json(text)
@@ -1273,8 +1294,8 @@ class OpenAICompatibleLLM:
         except Exception as exc:  # network/parse failures are surfaced, not hidden
             error = f"{type(exc).__name__}: {exc}"
         if self.api_key:
-            error = error.replace(self.api_key, "[REDACTED]")
-            text = text.replace(self.api_key, "[REDACTED]")
+            error = redact_secret(error, self.api_key)
+            text = redact_secret(text, self.api_key)
         usage = (raw.get("usage") or {}) if isinstance(raw, dict) else {}
         return LLMResponse(
             text=text,
@@ -1334,8 +1355,8 @@ class AnthropicLLM:
         except Exception as exc:
             error = f"{type(exc).__name__}: {exc}"
         if self.api_key:
-            error = error.replace(self.api_key, "[REDACTED]")
-            text = text.replace(self.api_key, "[REDACTED]")
+            error = redact_secret(error, self.api_key)
+            text = redact_secret(text, self.api_key)
         if not error and not text:
             error = "The model returned no text"
         usage = raw.get("usage", {}) if isinstance(raw, dict) else {}

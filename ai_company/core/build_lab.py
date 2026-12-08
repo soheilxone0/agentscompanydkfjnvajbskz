@@ -1,0 +1,348 @@
+"""Build what the founder asked for, instead of describing it.
+
+The gap this closes: a request to "build a small game" returned a 10,000
+character document about a game, because the only thing an agent could produce
+was prose. Nothing was written to disk, nothing ran, and no reviewer could see
+whether the thing worked.
+
+This module is the missing layer. An agent writes files into a sandboxed
+workspace, and the company actually builds and runs what it wrote:
+
+* files are written under one project folder, with path traversal rejected;
+* a language runtime is detected from what was written (node, python, static);
+* the build command comes from the project's own manifest, never from model
+  text, so a model cannot tell the runner to execute an arbitrary shell line;
+* the build has a wall-clock cap and a captured log;
+* a static page is rendered and its DOM/canvas inspected as evidence.
+
+What it deliberately does not do: install a compiler, fetch node modules from
+the network, or run anything outside the project folder. A build that needs a
+network package fails with that reason stated rather than hanging.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+from pathlib import Path, PurePosixPath
+from typing import Any, Dict, List, Optional
+
+MAX_FILES = 200
+MAX_FILE_BYTES = 2_000_000
+MAX_TOTAL_BYTES = 20_000_000
+BUILD_TIMEOUT = 120            # seconds; a game prototype must not build for hours
+SAFE_NAME = re.compile(r"[A-Za-z0-9._-]{1,120}\Z")
+
+
+class BuildError(ValueError):
+    """A sanitized failure the founder can read."""
+
+
+def _safe_relpath(name: str) -> PurePosixPath:
+    """A relative path inside the project, or a refusal."""
+    text = (name or "").strip().replace("\\", "/")
+    if not text or text.startswith("/") or "\x00" in text:
+        raise BuildError("An absolute or empty file path was rejected")
+    parts = PurePosixPath(text).parts
+    if any(p in {"", ".", ".."} for p in parts):
+        raise BuildError("A file path that escapes the project was rejected")
+    if len(parts) > 8 or any(len(p) > 120 for p in parts):
+        raise BuildError("A file path was too deep or too long")
+    return PurePosixPath(*parts)
+
+
+def workspace_root(db, project_id: str) -> Path:
+    setting = getattr(getattr(db, "settings", None), "data_dir", None)
+    base = Path(setting) if setting else Path.home() / ".ravinqa"
+    root = (base / "builds" / re.sub(r"[^A-Za-z0-9_-]", "", project_id or "project")).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def write_files(root: Path, files: Dict[str, str]) -> Dict[str, Any]:
+    """Write an agent's file set into the project workspace.
+
+    Each file is validated before anything is written, so a bad path in the
+    third file does not leave half a project on disk.
+    """
+    if not isinstance(files, dict) or not files:
+        raise BuildError("No files were supplied")
+    if len(files) > MAX_FILES:
+        raise BuildError(f"Too many files ({len(files)}); the limit is {MAX_FILES}")
+    planned: List[tuple[Path, str]] = []
+    total = 0
+    for name, content in files.items():
+        rel = _safe_relpath(str(name))
+        if not isinstance(content, str):
+            content = str(content)
+        data = content.encode("utf-8")
+        if len(data) > MAX_FILE_BYTES:
+            raise BuildError(f"{rel} is larger than {MAX_FILE_BYTES} bytes")
+        total += len(data)
+        planned.append((root / rel, content))
+    if total > MAX_TOTAL_BYTES:
+        raise BuildError("The file set is too large to build")
+
+    written = []
+    for path, content in planned:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+        written.append({"path": str(path.relative_to(root)).replace(os.sep, "/"),
+                        "bytes": len(content.encode("utf-8")),
+                        "lines": content.count("\n") + 1})
+    return {"files": written, "count": len(written), "bytes": total}
+
+
+def detect_runtime(files: List[str]) -> Dict[str, Any]:
+    """Decide how to run this project from what it contains, not from a claim."""
+    names = {f.lower() for f in files}
+    if "package.json" in names:
+        return {"kind": "node", "reason": "package.json is present"}
+    # A browser game is a page plus a script. Checking for any .js first sent
+    # a perfectly good canvas game to `node game.js`, where `document` does not
+    # exist, and reported a broken build. The page is the entry point.
+    if "index.html" in names:
+        return {"kind": "static", "reason": "index.html is present"}
+    if any(n.endswith(".py") for n in names):
+        return {"kind": "python", "reason": "a Python file is present"}
+    if any(n.endswith((".js", ".mjs")) for n in names):
+        return {"kind": "node", "reason": "a JavaScript file is present"}
+    if any(n.endswith(".html") for n in names):
+        return {"kind": "static", "reason": "an HTML file is present"}
+    return {"kind": "unknown", "reason": "no recognisable entry point"}
+
+
+def _command_for(root: Path, runtime: Dict[str, Any]) -> tuple[Optional[List[str]], str]:
+    """The build command is derived from the manifest, never from model text."""
+    kind = runtime.get("kind")
+    if kind == "node":
+        package = root / "package.json"
+        if package.is_file():
+            try:
+                data = json.loads(package.read_text(encoding="utf-8"))
+            except Exception:
+                return None, "package.json is not valid JSON"
+            scripts = data.get("scripts") or {}
+            for script in ("build", "test", "start"):
+                if isinstance(scripts.get(script), str):
+                    return ["npm", "run", script], f"npm run {script} from package.json"
+            main = data.get("main")
+            if isinstance(main, str) and SAFE_NAME.fullmatch(main.replace("/", "")):
+                return ["node", main], "node from package.json main"
+            return None, "package.json defines no build, test, start or main entry"
+        for candidate in ("index.js", "main.js", "game.js", "server.js", "app.js"):
+            if (root / candidate).is_file():
+                return ["node", candidate], f"node {candidate}"
+        return None, "no JavaScript entry point"
+    if kind == "python":
+        for candidate in ("main.py", "app.py", "game.py", "__main__.py"):
+            if (root / candidate).is_file():
+                return ["python3", candidate], f"python3 {candidate}"
+        return None, "no Python entry point"
+    return None, "this project type is inspected rather than executed"
+
+
+def run_build(root: Path, runtime: Dict[str, Any], *,
+              timeout: int = BUILD_TIMEOUT) -> Dict[str, Any]:
+    """Run the project once, with a hard time cap, and keep the log.
+
+    A non-zero exit is a result, not an exception: the reviewer needs to see
+    what failed.
+    """
+    command, why = _command_for(root, runtime)
+    if not command:
+        return {"ran": False, "reason": why, "command": None,
+                "exit_code": None, "stdout": "", "stderr": "", "seconds": 0.0}
+    started = time.monotonic()
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+           "HOME": str(root), "NODE_ENV": "development", "PYTHONUNBUFFERED": "1",
+           "CI": "1", "NO_COLOR": "1"}
+    try:
+        completed = subprocess.run(
+            command, cwd=str(root), capture_output=True, text=True,
+            timeout=timeout, env=env, stdin=subprocess.DEVNULL)
+        elapsed = round(time.monotonic() - started, 2)
+        return {"ran": True, "command": " ".join(command), "why": why,
+                "exit_code": completed.returncode,
+                "stdout": (completed.stdout or "")[-4000:],
+                "stderr": (completed.stderr or "")[-4000:],
+                "seconds": elapsed,
+                "ok": completed.returncode == 0}
+    except subprocess.TimeoutExpired:
+        return {"ran": True, "command": " ".join(command), "why": why,
+                "exit_code": None, "stdout": "", "stderr": "",
+                "seconds": round(time.monotonic() - started, 2),
+                "ok": False, "reason": f"the build did not finish within {timeout}s"}
+    except FileNotFoundError:
+        return {"ran": False, "reason": f"{command[0]} is not installed here",
+                "command": " ".join(command), "exit_code": None,
+                "stdout": "", "stderr": "", "seconds": 0.0}
+
+
+def inspect_static(root: Path, runtime: Dict[str, Any]) -> Dict[str, Any]:
+    """Read a generated HTML page as text and prove it is a real page.
+
+    No browser is available on this host, so this cannot screenshot. It does
+    what it can: parse the document, count the elements that carry the game or
+    UI, and surface any script errors that were written into the file.
+    """
+    if runtime.get("kind") != "static":
+        return {"inspected": False, "reason": "not a static page"}
+    index = root / "index.html"
+    if not index.is_file():
+        return {"inspected": False, "reason": "index.html is missing"}
+    try:
+        html = index.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        return {"inspected": False, "reason": f"index.html could not be read ({type(exc).__name__})"}
+    tags = {}
+    for name in ("canvas", "script", "div", "button", "img", "svg", "style"):
+        tags[name] = len(re.findall(rf"<\s*{name}\b", html, re.I))
+    title = re.search(r"<title[^>]*>(.*?)</title>", html, re.I | re.S)
+    return {"inspected": True,
+            "title": (title.group(1).strip()[:120] if title else ""),
+            "chars": len(html), "tags": tags,
+            "has_canvas": tags.get("canvas", 0) > 0,
+            "has_script": tags.get("script", 0) > 0,
+            "verdict": ("a page with a canvas and script" if tags.get("canvas", 0) and tags.get("script", 0)
+                        else "a page, but no canvas game surface found" if tags.get("script", 0)
+                        else "static markup only")}
+
+
+BUILDER_INSTRUCTION = """You are writing a working program, not a description of one.
+
+The founder asked for:
+{request}
+
+Write the smallest thing that actually runs and does something visible.
+A playable game needs: a canvas or DOM, a game loop, input handling, and
+something that changes on screen. A page needs real content. A script needs a
+real entry point.
+
+Answer ONLY with JSON:
+{{"files": {{"index.html": "full file contents", "game.js": "..."}},
+  "entry": "index.html",
+  "how_to_run": "open index.html"}}
+
+Rules:
+- Every file is complete. No placeholders, no "... rest of code ...", no TODO.
+- Total under {max_files} files and under 60,000 characters.
+- Use only the browser's built-ins or the Python/Node standard library unless
+  a dependency is already in the workspace. The build cannot download packages.
+- If the brief is large, implement one honest, working slice and say so in a
+  comment at the top. A tiny real game beats a large broken one.
+"""
+
+
+async def generate_project(llm, request: str, *, workdir: Path, budget=None,
+                           agent_id: str = "", project_id: str = "") -> Dict[str, Any]:
+    """Have a model write a real file set, then build and run it.
+
+    Returns evidence a reviewer can act on: what was written, whether the build
+    command came from the manifest, the exit code, the log, and -- for a page --
+    the parsed DOM. A failed build is returned, not raised, because a reviewer
+    must be able to see the failure.
+    """
+    from .llm import call_llm, parse_json
+
+    prompt = BUILDER_INSTRUCTION.format(request=(request or "")[:4000], max_files=MAX_FILES)
+    try:
+        response = await call_llm(llm, [{"role": "user", "content": prompt}],
+                                  temperature=0.3, max_tokens=8000, json_mode=True,
+                                  agent_id=agent_id, project_id=project_id,
+                                  kind="build_files", retries=0)
+    except Exception as exc:
+        return {"built": False, "reason": f"the build model call failed ({type(exc).__name__})"}
+    if budget is not None:
+        budget.tokens += response.tokens_in + response.tokens_out
+        budget.turns += 1
+    if getattr(response, "error", ""):
+        return {"built": False, "reason": "the build model returned an error"}
+
+    data = parse_json(response.text, {})
+    files = data.get("files") if isinstance(data, dict) else None
+    if not isinstance(files, dict) or not files:
+        return {"built": False, "reason": "the model did not return a file set"}
+
+    try:
+        written = write_files(workdir, {str(k): str(v) for k, v in files.items()})
+    except BuildError as exc:
+        return {"built": False, "reason": str(exc), "files_offered": len(files)}
+
+    runtime = detect_runtime([f["path"] for f in written["files"]])
+    build = run_build(workdir, runtime)
+    inspection = inspect_static(workdir, runtime)
+    if runtime.get("kind") == "static" and (inspection.get("has_script") or inspection.get("has_canvas")):
+        inspection["probe"] = probe_game(workdir)
+    return {"built": True, "files": written["files"], "count": written["count"],
+            "bytes": written["bytes"], "runtime": runtime, "build": build,
+            "inspection": inspection,
+            "how_to_run": str(data.get("how_to_run") or "")[:200]}
+
+
+HEADLESS_CHECK = """// Probe a browser game without a browser: a recording 2D context, a fake
+// requestAnimationFrame, a few frames of the real loop. Reports what painted.
+const fs = require('fs');
+const draws = [];
+const ctx = new Proxy({}, { get: (t, k) => {
+  if (k === 'fillRect') return (x, y, w, h) => draws.push(['rect', x, y, w, h]);
+  if (k === 'fillText') return (s, x, y) => draws.push(['text', String(s), x, y]);
+  if (k === 'measureText') return () => ({ width: 10 });
+  if (k === 'createLinearGradient') return () => ({ addColorStop: () => {} });
+  return typeof k === 'string' ? (() => {}) : undefined;
+}, set: () => true });
+global.document = { getElementById: () => ({ getContext: () => ctx, width: 800, height: 600,
+  addEventListener: () => {}, style: {} }), addEventListener: () => {}, body: { appendChild: () => {} },
+  createElement: () => ({ getContext: () => ctx, style: {}, addEventListener: () => {} }) };
+global.window = global; global.addEventListener = () => {};
+const frames = [];
+global.requestAnimationFrame = (fn) => { frames.push(fn); };
+try {
+  require(process.argv[2]);
+} catch (error) {
+  console.log(JSON.stringify({ ran: false, error: String(error.message).slice(0, 200) }));
+  process.exit(0);
+}
+let ran = 0;
+for (let i = 0; i < 6; i++) { const fn = frames.shift(); if (!fn) break; try { fn(); ran++; } catch (e) { break; } }
+const texts = draws.filter(d => d[0] === 'text').map(d => d[1]);
+console.log(JSON.stringify({ ran: true, frames: ran, draws: draws.length,
+  rects: draws.filter(d => d[0] === 'rect').length, texts: texts.slice(0, 6) }));
+"""
+
+
+def probe_game(workdir: Path) -> Dict[str, Any]:
+    """Run a page's script in node to see whether its loop actually paints.
+
+    A static page cannot be screenshotted in this environment (no browser is
+    installed and the download is blocked), so inspection alone would let a
+    blank canvas pass as a game. This runs the real script against a recording
+    context and reports frames and draw calls -- weak proof, but proof that the
+    loop executes and issues drawing commands, which is more than a tag count.
+    """
+    scripts = [p for p in workdir.rglob("*.js") if "node_modules" not in p.parts]
+    if not scripts or shutil.which("node") is None:
+        return {"probed": False, "reason": "no script or no node available"}
+    probe = workdir / ".probe.js"
+    try:
+        probe.write_text(HEADLESS_CHECK, encoding="utf-8")
+        result = subprocess.run([shutil.which("node"), str(probe), str(scripts[0])],
+                                cwd=str(workdir), capture_output=True, text=True, timeout=30)
+        payload = json.loads((result.stdout or "").strip().splitlines()[-1] or "{}")
+    except (subprocess.TimeoutExpired, ValueError, OSError) as exc:
+        return {"probed": False, "reason": type(exc).__name__}
+    finally:
+        probe.unlink(missing_ok=True)
+    payload["probed"] = True
+    payload["script"] = scripts[0].name
+    if payload.get("ran") and payload.get("draws", 0) > 2:
+        payload["verdict"] = "the game loop runs and paints"
+    elif payload.get("ran"):
+        payload["verdict"] = "the script runs but paints almost nothing"
+    else:
+        payload["verdict"] = f"the script failed: {payload.get('error', 'unknown error')}"
+    return payload

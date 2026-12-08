@@ -29,6 +29,7 @@ MAX_QUERIES = 5          # per research round; bounds cost and wall clock
 MAX_READS = 3            # pages actually opened and quoted
 MAX_SOFTWARE = 3         # software lookups per round
 MAX_INSTALLS = 1         # real installs per round: rare, explicit, and own folder
+MAX_BUILDS = 1           # one real build attempt per round
 EVIDENCE_CHARS = 1400    # per quoted source, enough to be useful, bounded
 
 PLANNER_INSTRUCTION = """You are about to write the {unit} deliverable.
@@ -42,7 +43,11 @@ Answer ONLY with JSON:
 {{"queries":["one focused web search query"],
  "pages":["https://a.url/you/already/know/is/relevant"],
  "software":["name of an application or library you would need"],
- "install":["exact PyPI package name you must actually have to verify your work"]}}
+ "install":["exact PyPI package name you must actually have to verify your work"],
+ "build":false}}
+
+Set "build" to true ONLY when the deliverable is software: a game, a page, an
+app, a script. A document, a plan or a strategy is not a build.
 
 Rules:
 - Leave any list empty when the work does not need it. An empty answer is normal.
@@ -93,23 +98,25 @@ async def plan_research(llm, *, unit: str, context: str, budget=None,
                                   kind="research_plan", retries=0)
     except Exception as exc:
         logger.info("Research planning failed (%s); continuing without it", type(exc).__name__)
-        return {"queries": [], "pages": [], "software": [], "install": []}
+        return {"queries": [], "pages": [], "software": [], "install": [], "build": False}
     if budget is not None:
         budget.tokens += response.tokens_in + response.tokens_out
         budget.turns += 1
     if response.error:
         logger.info("Research planning returned an error (%s)", safe_model_error(response.error))
-        return {"queries": [], "pages": [], "software": [], "install": []}
+        return {"queries": [], "pages": [], "software": [], "install": [], "build": False}
     data = parse_json(response.text, {})
     return {
         "queries": _clean_list(data, "queries", MAX_QUERIES),
         "pages": _clean_list(data, "pages", MAX_READS, max_len=500),
         "software": _clean_list(data, "software", MAX_SOFTWARE),
         "install": _clean_list(data, "install", MAX_INSTALLS, max_len=100),
+        "build": bool(data.get("build")) if isinstance(data, dict) else False,
     }
 
 
-async def gather(plan: Dict[str, List[str]], *, db=None) -> Dict[str, Any]:
+async def gather(plan: Dict[str, List[str]], *, db=None, llm=None, request: str = "",
+                 budget=None, agent_id: str = "", project_id: str = "") -> Dict[str, Any]:
     """Run the plan for real. Every failure is skipped, never fatal."""
     evidence: List[Dict[str, Any]] = []
     sources: List[Dict[str, Any]] = []
@@ -177,11 +184,29 @@ async def gather(plan: Dict[str, List[str]], *, db=None) -> Dict[str, Any]:
         else:
             installed.append(record)
 
+    built: Optional[Dict[str, Any]] = None
+    if plan.get("build"):
+        # The founder asked for software, not a document about software.
+        # Generate a real file set and run it, so the reviewer sees a build
+        # result instead of prose claiming the software exists.
+        try:
+            from .build_lab import generate_project, workspace_root
+            if llm is None:
+                built = {"built": False, "reason": "no model was supplied to build with"}
+            else:
+                built = await generate_project(
+                    llm, request, workdir=workspace_root(db, project_id),
+                    budget=budget, agent_id=agent_id, project_id=project_id)
+        except Exception as exc:
+            built = {"built": False, "reason": f"{type(exc).__name__}"}
+            errors.append(f"build:{type(exc).__name__}")
+
     return {"sources": sources, "evidence": evidence, "software": software, "versions": versions,
-            "installed": installed,
+            "installed": installed, "built": built,
             "errors": errors, "searched": len(plan.get("queries") or []),
             "read": len(evidence), "software_found": len(software),
-            "installed_count": len(installed)}
+            "installed_count": len(installed),
+            "build_ok": bool(built and built.get("built") and (built.get("build") or {}).get("ok", True))}
 
 
 def render(evidence: Dict[str, Any]) -> str:
@@ -197,6 +222,31 @@ def render(evidence: Dict[str, Any]) -> str:
             f"this process, NOT on PATH, and no script was run. Do not tell the founder that "
             f"you ran it. Cite its official documentation for behaviour; having the source on "
             f"disk is evidence about the version, not proof it works in their setup.")
+    built = evidence.get("built")
+    if built:
+        if not built.get("built"):
+            parts.append(f"[B] SOFTWARE BUILD FAILED: {built.get('reason','unknown reason')}. "
+                         "Nothing was produced. Do not describe software as delivered.")
+        else:
+            build = built.get("build") or {}
+            run_line = ("it ran and exited 0" if build.get("ok") else
+                        f"it exited {build.get('exit_code')}" if build.get("ran") else
+                        "a page is inspected and probed rather than built"
+                        if built.get("runtime", {}).get("kind") == "static" else
+                        f"it was not executed ({build.get('reason','no runtime')})")
+            files = ", ".join(f["path"] for f in (built.get("files") or [])[:12])
+            parts.append(
+                f"[B] REAL BUILD: {built.get('count')} files written ({files}). "
+                f"Runtime {built.get('runtime',{}).get('kind')}: {run_line}.\n"
+                f"Run log:\n{(build.get('stdout') or '')[-800:]}\n{(build.get('stderr') or '')[-500:]}\n"
+                f"Page inspection: {built.get('inspection',{}).get('verdict','not inspected')}"
+                + (f" (title: {built['inspection'].get('title')})"
+                   if built.get("inspection",{}).get("title") else "")
+                + (f"\nScript probe: {probe.get('verdict','')} "
+                   f"({probe.get('frames',0)} frames, {probe.get('draws',0)} draw calls, "
+                   f"text on screen: {', '.join(probe.get('texts') or []) or 'none'})"
+                   if (probe := (built.get("inspection") or {}).get("probe") or {}).get("probed") else
+                   "\nScript probe: not run"))
     for row in (evidence.get("sources") or []):
         if row.get("how") == "page":
             continue   # already quoted in full above

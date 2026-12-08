@@ -36,7 +36,7 @@ async def test_an_agent_may_ask_for_nothing(company):
                                tokens_in=5, tokens_out=5)
 
     plan = await research_loop.plan_research(Quiet(), unit="Strategy", context="document")
-    assert plan == {"queries": [], "pages": [], "software": [], "install": []}
+    assert plan == {"queries": [], "pages": [], "software": [], "install": [], "build": False}
 
 
 @pytest.mark.asyncio
@@ -67,7 +67,7 @@ async def test_a_broken_planner_never_fails_the_unit(company):
             raise RuntimeError("provider died")
 
     plan = await research_loop.plan_research(Explodes(), unit="Legal", context="x")
-    assert plan == {"queries": [], "pages": [], "software": [], "install": []}
+    assert plan == {"queries": [], "pages": [], "software": [], "install": [], "build": False}
 
 
 def test_evidence_is_rendered_with_citation_ids_and_a_warning():
