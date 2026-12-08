@@ -272,7 +272,12 @@ class DepartmentalRun:
                 llm, unit=stage["name"],
                 context=f"{self.project.goal}\n\n{previous_text}"[:6000],
                 budget=self.budget, agent_id=agent.agent_id,
-                project_id=self.project.project_id)
+                project_id=self.project.project_id,
+                # The request, not the planner, decides whether software is in
+                # scope. A model answered "build: true" and listed ffmpeg for a
+                # market report on fruit yogurt, and six build attempts later
+                # the project was blocked on a driving game nobody asked for.
+                allow_software_for=self.project.goal)
             if not any(plan.values()):
                 return "", []
             # Building the software is one unit's job, not every unit's. Nine
@@ -684,6 +689,48 @@ class DepartmentalRun:
             last = draft.message.message_id
         return None
 
+    def _assemble_stages(self) -> tuple:
+        """Stitch every approved unit's work into one document.
+
+        A project is done when the founder can read one report, not nine
+        memos in nine rooms. Each section is labelled with the unit that wrote
+        it and the artifact id, so a claim can be traced back to its author.
+        Citations are merged and de-duplicated by URL.
+        """
+        sections, citations, seen = [], [], set()
+        for stage in self.state.get("stages") or []:
+            artifact_id = stage.get("approved_artifact_id") or stage.get("artifact_id")
+            if not artifact_id:
+                continue
+            try:
+                row = self.db.get_artifact(artifact_id) or {}
+            except Exception:
+                row = {}
+            content = str(row.get("content") or "").strip()
+            if not content:
+                continue
+            # Name the people who actually signed it. stage["reviewer"] is
+            # never set, so the first cut printed "approved by the unit" on
+            # every section and hid four real approvals per unit.
+            approvers = [r.get("reviewer") for r in (stage.get("reviews") or [])
+                         if r.get("verdict") == "approve" and r.get("reviewer")]
+            signed = ", ".join(dict.fromkeys(approvers)) or "no named approver"
+            sections.append(f"## {stage.get('name')}\n\n"
+                            f"*Author: {row.get('author') or stage.get('producer')} "
+                            f"· approved by {signed} · artifact {artifact_id}*\n\n{content}")
+            for cite in (row.get("citations") or []):
+                url = str((cite or {}).get("url") or "") if isinstance(cite, dict) else str(cite)
+                if url and url not in seen:
+                    seen.add(url)
+                    citations.append(cite)
+        if not sections:
+            return "", citations
+        head = (f"# {self.project.name}\n\n"
+                f"{self.project.goal}\n\n"
+                f"Assembled from {len(sections)} approved departmental outputs. "
+                f"Each section is reproduced as its unit approved it; nothing was rewritten.")
+        return head + "\n\n---\n\n" + "\n\n---\n\n".join(sections), citations
+
     async def run(self, founder_request: str, plan: Optional[Dict[str, Any]] = None) -> Project:
         self.engine._ensure_project_not_cancelled(self.project.project_id)
         if self.project.status != ProjectStatus.DRAFT:
@@ -781,9 +828,14 @@ class DepartmentalRun:
             self.project.summary = "Work stopped before all departments approved their outputs. Inspect the rooms and reviews."
         else:
             assert previous is not None
+            # The deliverable is the assembled work, not the last unit's memo.
+            # Saving only previous.content shipped a copywriter's wording rule
+            # as "the market research report": nine units had each written a
+            # section and eight of them were thrown away.
+            body, cited = self._assemble_stages()
             main = Artifact(project_id=self.project.project_id, key="main_deliverable",
                 title=f"{self.project.name} · final departmental output", author=previous.author,
-                content=previous.content, citations=previous.citations)
+                content=body, citations=cited)
             if not self.db.save_artifact_if_project_active(main):
                 raise asyncio.CancelledError("Project cancelled before final output could be saved")
             self.state["status"] = "approved"

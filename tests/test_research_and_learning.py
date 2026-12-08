@@ -53,10 +53,21 @@ async def test_the_plan_is_bounded(company):
                 "pages": [f"https://example.com/{i}" for i in range(50)],
                 "software": [f"tool{i}" for i in range(50)]}), tokens_in=5, tokens_out=5)
 
-    plan = await research_loop.plan_research(Greedy(), unit="Research", context="x")
+    # A software brief, so the software list survives the scope gate and the
+    # caps are what this test is actually measuring.
+    plan = await research_loop.plan_research(
+        Greedy(), unit="Research", context="x",
+        allow_software_for="Build an app that tracks yogurt sales")
     assert len(plan["queries"]) == research_loop.MAX_QUERIES
     assert len(plan["pages"]) == research_loop.MAX_READS
     assert len(plan["software"]) == research_loop.MAX_SOFTWARE
+
+    # For a report the same greedy answer must not spend the round on software.
+    document = await research_loop.plan_research(
+        Greedy(), unit="Research", context="x",
+        allow_software_for="Prepare a market research report on fruit yogurt in Iran")
+    assert document["software"] == []
+    assert document["build"] is False
 
 
 @pytest.mark.asyncio

@@ -46,7 +46,14 @@ async def test_department_rooms_review_and_handoff_are_real_and_ordered(company)
             assert any(m["metadata"].get("artifact_id") == prior["artifact_id"] and prior["content"] in m["text"] for m in messages)
     research_reviews = stages[1]["reviews"]
     assert any(r["reviewer"] == stages[0]["manager"] and r["lane"] == "managers board" for r in research_reviews)
-    assert service.db.find_artifact(project.project_id, "main_deliverable")["content"] == service.db.get_artifact(stages[-1]["approved_artifact_id"])["content"]
+    # The deliverable is the assembled report, not the last unit's memo. This
+    # used to assert equality with the final stage, which shipped a copywriter's
+    # wording note as a market report while eight approved sections were dropped.
+    delivered = service.db.find_artifact(project.project_id, "main_deliverable")["content"]
+    for stage in stages:
+        assert service.db.get_artifact(stage["approved_artifact_id"])["content"] in delivered
+        assert f"## {stage['name']}" in delivered
+    assert delivered.startswith("# ")
     assert not state["acceptance_verified"]  # Model approval is not objective proof.
 
 
