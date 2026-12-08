@@ -298,3 +298,93 @@ async def test_a_software_request_builds_files_instead_of_writing_a_document(com
     assert any(e["type"] in {"build.completed", "build.failed"} for e in events), \
         "the build result must be visible in the room, not only in logs"
     assert result.status.value in {"completed", "review"}
+
+
+RICH_GAME = """const cv = document.getElementById('c'), x = cv.getContext('2d');
+const car = {x: 400, y: 520};
+function world() {
+  x.fillStyle = '#2b3a2b'; x.fillRect(0, 0, 800, 600);
+  x.fillStyle = '#3a3a46'; x.fillRect(0, 190, 800, 88);
+  for (let i = 0; i < 800; i += 60) x.fillRect(i, 234, 32, 4);
+  x.fillStyle = '#6b6b78'; x.fillRect(260, 190, 280, 220);
+  for (const [dx, dy] of [[16,16],[146,16],[16,116],[146,116]]) {
+    x.fillStyle = '#8d5a4a'; x.fillRect(260 + dx, 190 + dy, 110, 80);
+    for (let wy = 0; wy < 50; wy += 26) for (let wx = 8; wx < 90; wx += 26)
+      x.fillRect(260 + dx + wx, 190 + dy + 22 + wy, 14, 12);
+  }
+  x.fillStyle = '#b23a48'; x.fillRect(300, 120, 32, 52);
+  x.fillStyle = '#38d66b'; x.fillRect(150, 60, 20, 20);
+}
+function tick() {
+  world();
+  x.fillStyle = '#ff8a00'; x.fillRect(car.x, car.y, 34, 58);
+  x.fillStyle = '#fff'; x.fillText('SCORE', 20, 30);
+  requestAnimationFrame(tick);
+}
+tick();"""
+
+
+def test_a_single_box_on_an_empty_field_is_called_nearly_empty(tmp_path):
+    """The shipped game ran and painted -- one box on nothing. That failed the
+    founder's brief while passing a check that only counted draw calls."""
+    write_files(tmp_path, {"index.html": GAME_HTML,
+                           "game.js": "const c=document.getElementById('c'),x=c.getContext('2d');"
+                                      "function t(){x.fillStyle='#2a2a3a';x.fillRect(0,0,800,600);"
+                                      "x.fillStyle='#f80';x.fillRect(400,300,40,60);"
+                                      "requestAnimationFrame(t);}t();"})
+    probe = probe_game(tmp_path)
+    if not probe.get("probed"):
+        pytest.skip("node is unavailable here")
+    assert probe["ran"] is True
+    assert "nearly empty" in probe["scene"], probe
+    assert probe["rects_per_frame"] < 8
+
+
+def test_a_real_game_world_is_called_populated(tmp_path):
+    write_files(tmp_path, {"index.html": GAME_HTML, "game.js": RICH_GAME})
+    probe = probe_game(tmp_path)
+    if not probe.get("probed"):
+        pytest.skip("node is unavailable here")
+    assert probe["ran"] is True, probe
+    assert "populated" in probe["scene"], probe
+    assert probe["rects_per_frame"] > 30, probe
+
+
+def test_the_probe_works_with_a_relative_working_directory(tmp_path, monkeypatch):
+    """Regression: a relative workdir gave node a relative require() path,
+    which printed nothing and was reported as 'no output'."""
+    write_files(tmp_path, {"index.html": GAME_HTML, "game.js": RICH_GAME})
+    monkeypatch.chdir(tmp_path.parent)
+    probe = probe_game(Path(tmp_path.name))
+    if not probe.get("probed"):
+        pytest.skip("node is unavailable here")
+    assert probe["ran"] is True, probe
+    assert probe["frames"] >= 1
+
+
+def test_a_silent_script_yields_a_verdict_not_a_crash(tmp_path):
+    write_files(tmp_path, {"index.html": GAME_HTML, "game.js": "process.exit(0);"})
+    probe = probe_game(tmp_path)   # must not raise IndexError
+    if not probe.get("probed"):
+        pytest.skip("node is unavailable here")
+    assert probe["ran"] is False
+    assert probe["verdict"]
+
+
+def test_the_reviewer_is_told_when_the_world_is_empty():
+    from ai_company.core import research_loop
+    evidence = {"sources": [], "evidence": [], "software": [], "versions": {},
+                "installed": [], "errors": [], "searched": 0, "read": 0,
+                "software_found": 0, "installed_count": 0, "build_ok": True,
+                "built": {"built": True, "files": [{"path": "game.js", "bytes": 900}],
+                          "count": 1, "runtime": {"kind": "static"},
+                          "build": {"ran": False, "reason": "page"},
+                          "inspection": {"verdict": "a page with a canvas", "probe": {
+                              "probed": True, "ran": True, "frames": 6, "draws": 21,
+                              "rects": 21, "texts": ["Score 0"],
+                              "verdict": "the game loop runs and paints",
+                              "scene": "nearly empty: 3.5 shapes per frame -- "
+                                       "a single object on a blank background, no world around it"}}}}
+    block = research_loop.render(evidence)
+    assert "Scene check: nearly empty" in block
+    assert "no world around it" in block

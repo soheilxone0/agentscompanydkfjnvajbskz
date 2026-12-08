@@ -235,6 +235,10 @@ Rules:
   a dependency is already in the workspace. The build cannot download packages.
 - If the brief is large, implement one honest, working slice and say so in a
   comment at the top. A tiny real game beats a large broken one.
+- But build the WORLD, not just the hero. A driving game with one coloured
+  rectangle on an empty background is not a game world: draw the road surface,
+  lane markings, blocks or buildings, the obstacles to avoid, and the goal.
+  Every element the founder named must appear on screen.
 """
 
 
@@ -324,6 +328,10 @@ def probe_game(workdir: Path) -> Dict[str, Any]:
     context and reports frames and draw calls -- weak proof, but proof that the
     loop executes and issues drawing commands, which is more than a tag count.
     """
+    # Resolve first: a relative workdir produced a relative require() path,
+    # node could not find the script, printed nothing, and the probe reported
+    # "no output" instead of the game's real behaviour.
+    workdir = Path(workdir).resolve()
     scripts = [p for p in workdir.rglob("*.js") if "node_modules" not in p.parts]
     if not scripts or shutil.which("node") is None:
         return {"probed": False, "reason": "no script or no node available"}
@@ -332,17 +340,40 @@ def probe_game(workdir: Path) -> Dict[str, Any]:
         probe.write_text(HEADLESS_CHECK, encoding="utf-8")
         result = subprocess.run([shutil.which("node"), str(probe), str(scripts[0])],
                                 cwd=str(workdir), capture_output=True, text=True, timeout=30)
-        payload = json.loads((result.stdout or "").strip().splitlines()[-1] or "{}")
+        lines = (result.stdout or "").strip().splitlines()
+        if not lines:
+            # A script that prints nothing still has to yield a verdict, not an
+            # IndexError that aborts the whole review.
+            detail = (result.stderr or "").strip().splitlines()
+            return {"probed": True, "ran": False,
+                    "error": (detail[-1] if detail else "the probe printed nothing")[:200],
+                    "verdict": "the script produced no output", "scene": ""}
+        payload = json.loads(lines[-1])
     except (subprocess.TimeoutExpired, ValueError, OSError) as exc:
         return {"probed": False, "reason": type(exc).__name__}
     finally:
         probe.unlink(missing_ok=True)
     payload["probed"] = True
     payload["script"] = scripts[0].name
-    if payload.get("ran") and payload.get("draws", 0) > 2:
-        payload["verdict"] = "the game loop runs and paints"
-    elif payload.get("ran"):
-        payload["verdict"] = "the script runs but paints almost nothing"
-    else:
+    frames = max(1, int(payload.get("frames") or 1))
+    per_frame = round(payload.get("rects", 0) / frames, 1)
+    payload["rects_per_frame"] = per_frame
+    if not payload.get("ran"):
         payload["verdict"] = f"the script failed: {payload.get('error', 'unknown error')}"
+        payload["scene"] = ""
+        return payload
+    if payload.get("draws", 0) <= 2:
+        payload["verdict"] = "the script runs but paints almost nothing"
+        payload["scene"] = "almost nothing is drawn"
+        return payload
+    payload["verdict"] = "the game loop runs and paints"
+    # A blank field with one rectangle is not a game world. Counting shapes per
+    # frame catches "a coloured box on an empty background", which ran and
+    # painted and therefore passed the weaker check while matching nothing the
+    # founder asked for.
+    if per_frame < 8:
+        payload["scene"] = (f"nearly empty: {per_frame} shapes per frame -- "
+                            "a single object on a blank background, no world around it")
+    else:
+        payload["scene"] = f"populated: {per_frame} shapes per frame"
     return payload

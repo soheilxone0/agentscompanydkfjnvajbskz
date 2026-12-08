@@ -244,7 +244,7 @@ def render(evidence: Dict[str, Any]) -> str:
                    if built.get("inspection",{}).get("title") else "")
                 + (f"\nScript probe: {probe.get('verdict','')} "
                    f"({probe.get('frames',0)} frames, {probe.get('draws',0)} draw calls, "
-                   f"text on screen: {', '.join(probe.get('texts') or []) or 'none'})"
+                   f"text on screen: {', '.join(probe.get('texts') or []) or 'none'})" + f"\nScene check: {probe.get('scene','')}"
                    if (probe := (built.get("inspection") or {}).get("probe") or {}).get("probed") else
                    "\nScript probe: not run"))
     for row in (evidence.get("sources") or []):
