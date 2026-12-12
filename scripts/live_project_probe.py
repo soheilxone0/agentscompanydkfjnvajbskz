@@ -86,18 +86,26 @@ async def main() -> int:
         value = metadata.get(key)
         if value:
             summary(f"- {key}: {str(value)[:400]}")
-    # The most recent agent messages often hold the real reason; print only
-    # those that reported an error, and never invent one.
+    # The database holds the company's own account of what it was doing. Read
+    # the last agent and system messages and print the ones that admit a
+    # problem -- never paraphrase, never invent a reason.
     try:
-        rooms = getattr(finished, "metadata", {}).get("rooms") or []
-        for room in rooms[:3]:
-            for message in (room.get("messages") or [])[-6:]:
-                body = str(message.get("content") or "")
-                if any(word in body.lower() for word in
-                       ("error", "fail", "refus", "blocked", "truncat", "exceed")):
-                    summary(f"- said: {body[:400]}")
-    except Exception:
-        pass
+        rows = db.query(
+            "SELECT data FROM messages WHERE project_id=? ORDER BY rowid DESC LIMIT 40",
+            (project.project_id,))
+        said = []
+        for row in rows:
+            data = json.loads(row["data"]) if isinstance(row["data"], str) else row["data"]
+            body = str(data.get("content") or "")
+            who = str(data.get("sender") or data.get("sender_kind") or "?")
+            if body and any(word in body.lower() for word in
+                            ("error", "fail", "refus", "blocked", "truncat",
+                             "exceed", "cannot", "unable", "invalid")):
+                said.append(f"- {who}: {body[:300]}")
+        for line in said[:6]:
+            summary(line)
+    except Exception as exc:
+        summary(f"- (could not read the message log: {type(exc).__name__})")
 
     state = (getattr(finished, "metadata", {}) or {}).get("departmental", {})
     rows = ["| Unit | Status | Attempts | Artifact |", "|---|---|---|---|"]

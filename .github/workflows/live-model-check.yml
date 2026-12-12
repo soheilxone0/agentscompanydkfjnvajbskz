@@ -207,10 +207,17 @@ jobs:
           import pathlib
           text = pathlib.Path("/tmp/project.txt").read_text() if pathlib.Path("/tmp/project.txt").exists() else ""
           def out(kind, title, msg):
-              esc = msg.replace("%", "%25").replace("\r", "").replace("\n", "%0A")[:600]
+              esc = msg.replace("%", "%25").replace("\r", "").replace("\n", "%0A")[:900]
               print(f"::{kind} title={title}::{esc}")
           keep = [l for l in text.splitlines() if l.startswith(("**Status:**", "**Visual match:**", "| "))]
           out("notice", "Project result", " | ".join(l.strip() for l in keep[:10]) or "no output")
+          # Why it failed matters more than that it failed: publish the stage
+          # table and the failure reasons as separate annotations.
+          for line in text.splitlines():
+              low = line.lower()
+              if any(k in low for k in ("error", "failed", "refused", "blocked", "exception", "raise")):
+                  if line.strip():
+                      out("error", "Reason given by the company", line.strip())
           PY
           exit $code
 
