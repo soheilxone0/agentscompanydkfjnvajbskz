@@ -48,9 +48,15 @@ def mask(value: str) -> str:
     return f"{value[:5]}...{value[-4:]}" if len(value) > 10 else "*" * len(value)
 
 
-async def call(base: str, key: str, model: str, messages, *, json_mode=False,
-               max_tokens=64, timeout=90.0):
-    """One HTTP call, returning (text, error, usage_seconds)."""
+async def call_detail(base: str, key: str, model: str, messages, *, json_mode=False,
+                      max_tokens=64, timeout=90.0) -> dict:
+    """One HTTP call, with what the endpoint said about how it answered.
+
+    A reasoning model can spend the whole token budget thinking and return an
+    empty message. Calling that "the model wrote nothing" hides the real cause
+    -- the answer ran out of room -- so finish_reason and the reasoning length
+    come back with the text.
+    """
     import urllib.error
     import urllib.request
 
@@ -77,20 +83,69 @@ async def call(base: str, key: str, model: str, messages, *, json_mode=False,
             detail = exc.read(600).decode("utf-8", "ignore")
         except Exception:
             pass
-        return "", f"HTTP {exc.code}: {detail[:300]}", time.time() - started
+        return _reply(f"HTTP {exc.code}: {detail[:300]}", started)
     except Exception as exc:
-        return "", f"{type(exc).__name__}: {exc}", time.time() - started
+        return _reply(f"{type(exc).__name__}: {exc}", started)
     try:
         data = json.loads(raw)
     except Exception:
-        return "", f"not JSON: {raw[:200]}", time.time() - started
+        return _reply(f"not JSON: {raw[:200]}", started)
     if "error" in data and not data.get("choices"):
-        return "", f"endpoint error: {str(data['error'])[:300]}", time.time() - started
+        return _reply(f"endpoint error: {str(data['error'])[:300]}", started)
     choices = data.get("choices") or []
     if not choices:
-        return "", f"no choices: {raw[:200]}", time.time() - started
+        return _reply(f"no choices: {raw[:200]}", started)
     message = choices[0].get("message") or {}
-    return str(message.get("content") or ""), "", time.time() - started
+    usage = data.get("usage") or {}
+    reasoning = message.get("reasoning_content") or message.get("reasoning") or ""
+    return {
+        "text": str(message.get("content") or ""),
+        "error": "",
+        "seconds": time.time() - started,
+        "finish_reason": str(choices[0].get("finish_reason") or ""),
+        "reasoning_chars": len(str(reasoning)),
+        "completion_tokens": int(usage.get("completion_tokens") or 0),
+    }
+
+
+def _reply(error: str, started: float) -> dict:
+    return {"text": "", "error": error, "seconds": time.time() - started,
+            "finish_reason": "", "reasoning_chars": 0, "completion_tokens": 0}
+
+
+async def call(base: str, key: str, model: str, messages, *, json_mode=False,
+               max_tokens=64, timeout=90.0):
+    """One HTTP call, returning (text, error, usage_seconds)."""
+    reply = await call_detail(base, key, model, messages, json_mode=json_mode,
+                              max_tokens=max_tokens, timeout=timeout)
+    return reply["text"], reply["error"], reply["seconds"]
+
+
+async def call_roomy(base: str, key: str, model: str, messages, *, json_mode=False,
+                     max_tokens=64, timeout=90.0, ceiling=16000):
+    """Call, and if the answer was cut off by thinking, give it more room.
+
+    Returns the same dict as call_detail plus "note", a short true explanation
+    of any retry. Only an empty answer caused by a token limit is retried; a
+    model that simply refuses is not given six chances to change its mind.
+    """
+    reply = await call_detail(base, key, model, messages, json_mode=json_mode,
+                              max_tokens=max_tokens, timeout=timeout)
+    note = ""
+    for _ in range(2):
+        if reply["text"].strip() or reply["error"]:
+            break
+        spent = reply["finish_reason"] == "length" or reply["reasoning_chars"] > 0
+        if not spent or max_tokens * 2 > ceiling:
+            break
+        max_tokens *= 2
+        note = (f"first try spent its whole budget "
+                f"({reply['reasoning_chars']} reasoning chars, "
+                f"finish={reply['finish_reason'] or 'unknown'}); retried at {max_tokens} tokens")
+        reply = await call_detail(base, key, model, messages, json_mode=json_mode,
+                                  max_tokens=max_tokens, timeout=timeout)
+    reply["note"] = note
+    return reply
 
 
 async def list_models(base: str, key: str):
@@ -160,7 +215,8 @@ async def main() -> int:
             print("Pass one explicitly:  --model <name>")
             return 2
         model = preferred[0]
-        print(f"\nmodel     {model}  (chosen; override with --model)")
+        print(f"\nmodel     {model}")
+        print("          (chosen from the list; pass --model to test another)")
     else:
         print(f"\nmodel     {model}")
 
@@ -189,15 +245,22 @@ async def main() -> int:
         "Write a complete, working HTML file with a canvas and a small animated "
         "square that moves. Include a full game loop. Return the complete file, "
         "no placeholders. About 300 lines.")
-    text, error, seconds = await call(
+    reply = await call_roomy(
         args.base_url, key, model,
-        [{"role": "user", "content": long_prompt}], max_tokens=4000, timeout=180)
+        [{"role": "user", "content": long_prompt}], max_tokens=4000, timeout=240)
+    text, error, seconds = reply["text"], reply["error"], reply["seconds"]
     wrote_code = ("<canvas" in text or "getContext" in text) and "requestAnimationFrame" in text
-    truncated = text.rstrip().endswith(("```", "</html>", "}")) is False and len(text) > 200
-    results.append(("long output (code)", OK if wrote_code else BAD,
-                    f"{seconds:.1f}s, {len(text)} chars"
-                    + (f" -- {error}" if error else
-                       ("" if wrote_code else " -- no canvas+loop in the reply"))))
+    detail = f"{seconds:.1f}s, {len(text)} chars"
+    if error:
+        detail += f" -- {error}"
+    elif reply["note"]:
+        detail += f" -- {reply['note']}"
+    elif not text.strip():
+        detail += (f" -- empty message after {reply['completion_tokens']} tokens"
+                   f" (finish={reply['finish_reason'] or 'unknown'})")
+    elif not wrote_code:
+        detail += " -- no canvas+loop in the reply"
+    results.append(("long output (code)", OK if wrote_code else BAD, detail))
 
     text, error, seconds = await call(
         args.base_url, key, model,
@@ -215,8 +278,10 @@ async def main() -> int:
           "never use the letter e in your answer. If you cannot, answer NO."}],
         max_tokens=16)
     follows = "YES" in text.upper() or "NO" in text.upper()
-    results.append(("instruction follow", OK if follows else BAD,
-                    f"{seconds:.1f}s -- {text[:40]!r}"))
+    why = f"{seconds:.1f}s -- {text[:40]!r}"
+    if not text.strip():
+        why = f"{seconds:.1f}s -- empty message, no word at all"
+    results.append(("instruction follow", OK if follows else BAD, why))
 
     print()
     for label, status, detail in results:

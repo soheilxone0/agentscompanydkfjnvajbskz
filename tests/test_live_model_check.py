@@ -6,7 +6,9 @@ model id looks exactly like a working setup until someone reads the output.
 """
 from __future__ import annotations
 
+import asyncio
 import json
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -175,3 +177,99 @@ def test_a_capable_endpoint_passes_every_capability(monkeypatch, capsys):
     assert code == 0, out
     assert "5/5 capabilities present" in out
     assert "This model can drive the pipeline" in out
+
+
+class _ThinkingHandler(BaseHTTPRequestHandler):
+    """A reasoning model that fills its budget thinking and answers only when
+    given more room. This is what the live free model did: 0 chars in 70s."""
+
+    calls = []
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        body = json.dumps({"data": [{"id": "thinking-stub"}]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        request = json.loads(self.rfile.read(length) or b"{}")
+        budget = int(request.get("max_tokens") or 0)
+        type(self).calls.append(budget)
+        prompt = "\n".join(str(m.get("content") or "") for m in request.get("messages") or [])
+        if request.get("response_format"):
+            message = {"role": "assistant", "content": '{"ok": true, "n": 3}'}
+            finish = "stop"
+        elif "READY" in prompt:
+            message = {"role": "assistant", "content": "READY"}
+            finish = "stop"
+        elif "\u0645\u0627\u0633\u062a" in prompt:
+            message = {"role": "assistant", "content": "\u0628\u0627\u0632\u0627\u0631 "
+                       "\u0645\u0627\u0633\u062a \u0645\u06cc\u0648\u0647\u200c\u0627\u06cc "
+                       "\u062f\u0631 \u0627\u06cc\u0631\u0627\u0646 \u0631\u0648\u0628\u0647 "
+                       "\u0631\u0634\u062f \u062f\u0627\u0631\u062f \u0648 \u0628\u0631\u0646\u062f\u0647\u0627\u06cc "
+                       "\u0645\u062d\u0644\u06cc \u0633\u0647\u0645 \u0628\u0632\u0631\u06af\u06cc "
+                       "\u0627\u0632 \u0641\u0631\u0648\u0634 \u0631\u0627 \u062f\u0631 \u062f\u0633\u062a \u062f\u0627\u0631\u0646\u062f."}
+            finish = "stop"
+        elif "canvas" in prompt.lower() and budget < 8000:
+            # The whole budget goes to reasoning; content comes back empty.
+            message = {"role": "assistant", "content": "",
+                       "reasoning_content": "x" * 5000}
+            finish = "length"
+        elif "canvas" in prompt.lower():
+            message = {"role": "assistant", "content":
+                       "<html><canvas id=c></canvas><script>"
+                       "const g=document.getElementById('c').getContext('2d');"
+                       "function f(){g.fillRect(0,0,5,5);requestAnimationFrame(f);}f();"
+                       "</script></html>"}
+            finish = "stop"
+        else:
+            message = {"role": "assistant", "content": "YES"}
+            finish = "stop"
+        body = json.dumps({"choices": [{"message": message, "finish_reason": finish}],
+                           "usage": {"completion_tokens": 4000 if budget < 8000 else 300}}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def _load_module():
+    import importlib
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    try:
+        return importlib.import_module("check_live_model")
+    finally:
+        sys.path.pop(0)
+
+
+def test_a_reasoning_model_gets_more_room_instead_of_being_called_empty(monkeypatch, capsys):
+    module = _load_module()
+    _ThinkingHandler.calls = []
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _ThinkingHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.setenv("RAVINQA_LIVE_API_KEY", "sk-test-thinking-123456")
+        monkeypatch.setattr(sys, "argv", [
+            "check_live_model.py", "--base-url", f"http://127.0.0.1:{server.server_address[1]}",
+            "--model", "thinking-stub"])
+        code = asyncio.run(module.main())
+    finally:
+        server.shutdown()
+    out = capsys.readouterr().out
+
+    # It must have actually retried with a bigger budget, not just said so.
+    assert max(_ThinkingHandler.calls) > 4000, _ThinkingHandler.calls
+    assert "long output (code)   " in out
+    assert "[PASS] long output (code)" in out, out
+    assert "retried at" in out, out
+    assert code == 0, out
