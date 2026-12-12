@@ -135,6 +135,13 @@ jobs:
           verdict = next((l for l in lines if "capabilities present" in l), "")
           total = next((l for l in lines if "available" in l and l.startswith("models")), "")
           out("notice", "Verdict", f"{model} | {total.strip()} | {verdict.strip()}")
+          # What the model actually wrote, so a failed verdict can be judged
+          # by someone who is not inside the runner.
+          reply = pathlib.Path("/tmp/long_reply.txt")
+          if reply.exists():
+              body = reply.read_text(encoding="utf-8", errors="ignore")
+              head = " ".join(body.split())[:500]
+              out("notice", "The reply it actually wrote", head or "(empty)")
           PY
           exit $code
 

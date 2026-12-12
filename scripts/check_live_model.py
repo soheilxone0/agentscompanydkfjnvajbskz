@@ -222,9 +222,11 @@ async def main() -> int:
 
     results = []
 
-    text, error, seconds = await call(
+    first = await call_roomy(
         args.base_url, key, model,
-        [{"role": "user", "content": "Reply with exactly: READY"}], max_tokens=16)
+        [{"role": "user", "content": "Reply with exactly: READY"}], max_tokens=64,
+        ceiling=2048)
+    text, error, seconds = first["text"], first["error"], first["seconds"]
     results.append(("basic completion", OK if "READY" in text else BAD,
                     f"{seconds:.1f}s" + (f" -- {error}" if error else f" -- said {text[:40]!r}")))
 
@@ -250,7 +252,18 @@ async def main() -> int:
         [{"role": "user", "content": long_prompt}], max_tokens=4000, timeout=240)
     text, error, seconds = reply["text"], reply["error"], reply["seconds"]
     wrote_code = ("<canvas" in text or "getContext" in text) and "requestAnimationFrame" in text
+    # Keep the reply: "no canvas+loop" is a claim about someone's output and
+    # must be checkable, not a verdict the reader has to take on faith.
+    try:
+        Path("/tmp/long_reply.txt").write_text(text, encoding="utf-8")
+    except OSError:
+        pass
+    marks = [m for m in ("<canvas", "getContext", "requestAnimationFrame",
+                         "setInterval", "<script", "<!DOCTYPE", "```")
+             if m in text]
     detail = f"{seconds:.1f}s, {len(text)} chars"
+    if text.strip():
+        detail += f" [found: {', '.join(marks) or 'none of the markers'}]"
     if error:
         detail += f" -- {error}"
     elif reply["note"]:
@@ -271,12 +284,13 @@ async def main() -> int:
     results.append(("Persian output", OK if persian >= 40 else BAD,
                     f"{seconds:.1f}s, {persian} Persian characters"))
 
-    text, error, seconds = await call(
+    last = await call_roomy(
         args.base_url, key, model,
         [{"role": "user", "content":
           "Answer with the single word YES if you can follow this instruction: "
           "never use the letter e in your answer. If you cannot, answer NO."}],
-        max_tokens=16)
+        max_tokens=64, ceiling=2048)
+    text, error, seconds = last["text"], last["error"], last["seconds"]
     follows = "YES" in text.upper() or "NO" in text.upper()
     why = f"{seconds:.1f}s -- {text[:40]!r}"
     if not text.strip():
