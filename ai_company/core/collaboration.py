@@ -85,6 +85,16 @@ def _resolve_roster_member(value: Any, roster: Sequence[AgentProfile]) -> Option
                needle in {normalized(a.agent_id), normalized(a.role), normalized(a.name)}}
     return next(iter(matches)) if len(matches) == 1 else None
 
+# Purposes whose answer is written prose, not a JSON envelope. A deliverable is
+# a document; asking a model for a JSON object while it writes one produces a
+# stub -- a live model answered {"queries": []} and its real work was thrown
+# away as "no contribution this round".
+PROSE_PURPOSES = {
+    "deliverable", "department_deliverable", "document", "draft", "writing",
+    "content", "section", "narrative", "answer",
+}
+
+
 
 class GuardrailError(RuntimeError):
     """Raised when a budget or policy stops the run."""
@@ -468,12 +478,21 @@ class CollaborationEngine:
         round_no: int,
         budget: BudgetState,
         purpose: str = "turn",
-        json_mode: bool = True,
+        json_mode: Optional[bool] = None,
         reply_to: Optional[str] = None,
         task_id: Optional[str] = None,
         update_project: bool = True,
     ) -> TurnOutcome:
-        """One focused contribution from one agent, with knowledge + memory."""
+        """One focused contribution from one agent, with knowledge + memory.
+
+        ``json_mode`` defaults to whatever the purpose needs, not to True.
+        Writing a deliverable asks for prose; forcing a JSON envelope there
+        made a live model answer ``{"queries": []}`` and its actual work was
+        discarded as "no contribution this round". Structured purposes --
+        reviews, votes, plans, readiness -- still require JSON.
+        """
+        if json_mode is None:
+            json_mode = purpose not in PROSE_PURPOSES
         tracked_project = self._ensure_project_not_cancelled(project.project_id)
         stop = budget.check()
         if stop:
@@ -758,10 +777,24 @@ Reply in the same language as the founder's request unless the founder requests 
             if structured:
                 content = "\n".join(f"{k.replace('_', ' ')}: {v}" for k, v in structured.items())
             else:
-                clean = response.text.strip()
-                content = clean if clean and not clean.startswith("{") else (
-                    f"{agent.name} has no contribution this round."
-                )
+                # The model wrote prose instead of JSON. That prose IS the
+                # work: a small live model asked to "produce the deliverable"
+                # answers in Markdown, and turning that into "Nadia has no
+                # contribution this round" threw away the only output there
+                # was. Only an empty reply, or one that is nothing but an
+                # unusable object, counts as no contribution.
+                clean = extract_body(response.text or "")
+                # Only a reply that is nothing but a JSON object carries no
+                # deliverable text. Prose stays, however it starts.
+                stripped = clean.strip()
+                if stripped.startswith("{") and stripped.endswith("}"):
+                    try:
+                        json.loads(stripped)
+                    except (ValueError, TypeError):
+                        pass          # not JSON: it is prose in braces, keep it
+                    else:
+                        clean = ""
+                content = clean or f"{agent.name} has no contribution this round."
         if not content:
             content = f"{agent.name} has no contribution this round."
         intent = str(data.get("intent") or self._default_intent(agent)).lower()

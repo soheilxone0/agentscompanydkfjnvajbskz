@@ -286,10 +286,174 @@ async def generate_project(llm, request: str, *, workdir: Path, budget=None,
     inspection = inspect_static(workdir, runtime)
     if runtime.get("kind") == "static" and (inspection.get("has_script") or inspection.get("has_canvas")):
         inspection["probe"] = probe_game(workdir)
-    return {"built": True, "files": written["files"], "count": written["count"],
-            "bytes": written["bytes"], "runtime": runtime, "build": build,
-            "inspection": inspection,
-            "how_to_run": str(data.get("how_to_run") or "")[:200]}
+    result = {"built": True, "files": written["files"], "count": written["count"],
+              "bytes": written["bytes"], "runtime": runtime, "build": build,
+              "inspection": inspection,
+              "how_to_run": str(data.get("how_to_run") or "")[:200]}
+
+    # Repair, rather than asking again with the same words. A real model given
+    # an unchanged prompt returns an unchanged program, so six attempts used to
+    # produce six identical failures; the fault text never reached the model
+    # that could act on it.
+    repairs = []
+    for _ in range(MAX_REPAIRS):
+        if not _needs_repair(result):
+            break
+        faults_before = describe_faults(result)
+        repair_prompt = REPAIR_INSTRUCTION.format(
+            faults=faults_before, files_block=_files_block(workdir))
+        try:
+            reply = await call_llm(llm, [{"role": "user", "content": repair_prompt}],
+                                   temperature=0.2, max_tokens=8000, json_mode=True,
+                                   agent_id=agent_id, project_id=project_id,
+                                   kind="build_repair", retries=0)
+        except Exception as exc:
+            repairs.append({"applied": False, "reason": f"repair call failed ({type(exc).__name__})"})
+            break
+        if budget is not None:
+            budget.tokens += reply.tokens_in + reply.tokens_out
+            budget.turns += 1
+        if getattr(reply, "error", ""):
+            repairs.append({"applied": False, "reason": "the repair model returned an error"})
+            break
+        patch = parse_json(reply.text, {})
+        files = patch.get("files") if isinstance(patch, dict) else None
+        if not isinstance(files, dict) or not files:
+            repairs.append({"applied": False, "reason": "the repair answer carried no file set"})
+            break
+        try:
+            written = write_files(workdir, {str(k): str(v) for k, v in files.items()})
+        except BuildError as exc:
+            repairs.append({"applied": False, "reason": str(exc)})
+            break
+        runtime = detect_runtime([f["path"] for f in written["files"]])
+        build = run_build(workdir, runtime)
+        inspection = inspect_static(workdir, runtime)
+        if runtime.get("kind") == "static" and (inspection.get("has_script") or inspection.get("has_canvas")):
+            inspection["probe"] = probe_game(workdir)
+        result = {"built": True, "files": written["files"], "count": written["count"],
+                  "bytes": written["bytes"], "runtime": runtime, "build": build,
+                  "inspection": inspection,
+                  "how_to_run": str(patch.get("how_to_run") or result["how_to_run"])[:200]}
+        # Record what was wrong *before* the repair. Describing the result
+        # afterwards reported "no specific fault was recorded" on a repair
+        # that turned 0.3 shapes per frame into 747.8.
+        repairs.append({"applied": True, "faults_before": faults_before,
+                        "faults_after": describe_faults(result),
+                        "shapes_per_frame": (inspection.get("probe") or {}).get("rects_per_frame")})
+    if repairs:
+        result["repairs"] = repairs
+    return result
+
+
+def _needs_repair(result: Dict[str, Any]) -> bool:
+    """True when the artifact is written but the world it paints is not there."""
+    if not result.get("built"):
+        return False
+    build = result.get("build") or {}
+    if build.get("ran") and not build.get("ok"):
+        return True
+    inspection = result.get("inspection") or {}
+    if inspection.get("missing_entry"):
+        return True
+    probe = inspection.get("probe") or {}
+    if probe.get("probed"):
+        # Measured, not string-matched. The scene text says "almost nothing is
+        # drawn", which does not contain "empty"; matching words silently
+        # skipped repair on exactly the output that needed it.
+        if float(probe.get("rects_per_frame") or 0) < MIN_SHAPES_PER_FRAME:
+            return True
+        if probe.get("errors"):
+            return True
+    return False
+
+
+REPAIR_INSTRUCTION = """Your program was written to disk and inspected. It is not acceptable yet.
+
+WHAT IS WRONG
+{faults}
+
+YOUR FILES, as they exist right now
+{files_block}
+
+Fix exactly these faults and return the complete corrected file set. Keep what
+already works; do not rewrite from scratch unless the structure is the problem.
+
+Rules that still apply:
+- Every file is complete. No placeholders, no "... rest of code ...", no TODO.
+- Use only browser built-ins or the standard library; nothing can be downloaded.
+- The scene must not be one shape on an empty background. Draw the world the
+  founder described: ground, sky, the objects, and the goal.
+- Text must actually be drawn with fillText so a probe can read it.
+
+Answer ONLY with JSON:
+{{"files": {{"index.html": "full file contents", "game.js": "..."}},
+  "entry": "index.html",
+  "how_to_run": "open index.html"}}
+"""
+
+# One repair attempt is worth more than one fresh attempt: the model already
+# has its own code in front of it. Bounded so a broken model cannot loop.
+MAX_REPAIRS = 2
+# Below this many shapes per frame a scene is decoration, not a world. The same
+# number the probe uses for its "nearly empty" verdict, kept here so the repair
+# decision and the reported verdict cannot drift apart.
+MIN_SHAPES_PER_FRAME = 8.0
+
+
+def describe_faults(result: Dict[str, Any]) -> str:
+    """The specific things wrong with a build, in sentences a model can act on.
+
+    Written because six attempts in a row sent the identical prompt, so a real
+    model would have returned the identical broken program six times. The
+    reviewer event said "nearly empty: 3.5 shapes per frame" and that text
+    never reached the model that could fix it.
+    """
+    faults = []
+    build = result.get("build") or {}
+    if build.get("ran") and not build.get("ok"):
+        faults.append(f"The build command exited {build.get('exit_code')}. "
+                      f"stderr: {(build.get('stderr') or '')[-600:]}")
+    inspection = result.get("inspection") or {}
+    if inspection.get("missing_entry"):
+        faults.append("The entry file named in the answer does not exist on disk.")
+    probe = inspection.get("probe") or {}
+    if probe.get("probed"):
+        shapes = float(probe.get("rects_per_frame") or 0)
+        if shapes < MIN_SHAPES_PER_FRAME:
+            faults.append(
+                f"The page paints almost nothing: {shapes} shapes per frame over "
+                f"{probe.get('frames', 0)} frames. A world needs ground, sky, the "
+                f"objects the founder named, and a HUD.")
+        texts = probe.get("texts") or []
+        if not texts:
+            faults.append("No text was drawn, so a HUD the founder asked for is missing.")
+        if probe.get("errors"):
+            faults.append("The script threw: " + "; ".join(str(e)[:200] for e in probe["errors"][:3]))
+    elif inspection.get("has_canvas"):
+        faults.append("A canvas exists but the script could not be probed at all.")
+    for err in (inspection.get("errors") or [])[:3]:
+        faults.append(str(err)[:300])
+    return "\n".join(f"- {f}" for f in faults) or "- The output did not meet the bar and no specific fault was recorded."
+
+
+def _files_block(workdir: Path, limit: int = 60_000) -> str:
+    """The current source, so the model repairs its own code rather than mine."""
+    parts, spent = [], 0
+    for path in sorted(workdir.rglob("*")):
+        if not path.is_file() or "node_modules" in path.parts or path.name.startswith("."):
+            continue
+        if path.suffix.lower() not in {".html", ".htm", ".js", ".css", ".json", ".py", ".md"}:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        if spent + len(text) > limit:
+            break
+        spent += len(text)
+        parts.append(f"--- {path.relative_to(workdir)} ---\n{text}")
+    return "\n\n".join(parts) or "(no readable files)"
 
 
 HEADLESS_CHECK = """// Probe a browser game without a browser: a recording 2D context, a fake

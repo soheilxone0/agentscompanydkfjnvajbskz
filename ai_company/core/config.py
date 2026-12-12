@@ -21,6 +21,114 @@ def _env_str(name: str, default: str) -> str:
     return value.strip() if value and value.strip() else default
 
 
+def _first_env(names, default: str = "") -> str:
+    """The first of several variable names that is set and non-empty.
+
+    The founder's key arrived as RAVINQA_LIVE_API_KEY while the program only
+    read COMPANY_LLM_API_KEY, so a working credential sat in the environment
+    and the company ran on the offline model without saying why. A credential
+    that exists but is not read looks exactly like setup that was never done,
+    which is the most expensive kind of silence -- so every name a founder is
+    likely to have used is accepted, in a stated order.
+    """
+    for name in names:
+        value = os.getenv(name)
+        if value and value.strip():
+            return value.strip()
+    return default
+
+
+# Names accepted for the model credential, most specific first. COMPANY_* stays
+# the canonical name; the rest are what providers and hosting panels use.
+LLM_KEY_VARS = (
+    "COMPANY_LLM_API_KEY", "RAVINQA_LIVE_API_KEY", "TOKENROUTER_API_KEY",
+    "DEEPSEEK_API_KEY", "OPENAI_API_KEY", "LLM_API_KEY",
+)
+LLM_BASE_URL_VARS = (
+    "COMPANY_LLM_BASE_URL", "RAVINQA_LIVE_BASE_URL", "TOKENROUTER_BASE_URL",
+    "DEEPSEEK_BASE_URL", "OPENAI_BASE_URL",
+)
+LLM_MODEL_VARS = ("COMPANY_LLM_MODEL", "RAVINQA_LIVE_MODEL", "DEEPSEEK_MODEL", "OPENAI_MODEL")
+
+
+# Which provider a bare credential most likely belongs to. Checked in order, so
+# a TokenRouter key is not sent to DeepSeek's endpoint.
+_CREDENTIAL_PROVIDER = (
+    (("RAVINQA_LIVE_API_KEY", "TOKENROUTER_API_KEY"), "openai-compatible"),
+    (("DEEPSEEK_API_KEY",), "deepseek"),
+    (("OPENAI_API_KEY",), "openai"),
+)
+# Where a provider that needs a URL but was given none should point. Only used
+# when the founder supplied a key and no COMPANY_LLM_BASE_URL.
+_PROVIDER_BASE_URLS = {
+    "deepseek": "https://api.deepseek.com/v1",
+    "openai": "https://api.openai.com/v1",
+    "openai-compatible": "https://api.tokenrouter.com/v1",
+    "tokenrouter-com": "https://api.tokenrouter.com/v1",
+}
+
+
+# The model to ask for when a key is present and no model was named. The free
+# DeepSeek route is what the founder pointed at; naming a paid model by default
+# would spend their money without asking.
+_DEFAULT_LIVE_MODELS = {
+    "openai-compatible": "deepseek/deepseek-v4.1-flash-1017-free",
+    "tokenrouter-com": "deepseek/deepseek-v4.1-flash-1017-free",
+    "tokenrouter-me": "deepseek/deepseek-v4.1-flash-1017-free",
+    "tokenrouter-io": "deepseek/deepseek-v4.1-flash-1017-free",
+    "deepseek": "deepseek-chat",
+    "openai": "gpt-4o-mini",
+}
+
+
+def _resolve_model() -> str:
+    """The model id, defaulted from the provider when a key is present.
+
+    Left as "company-mock-1" a live endpoint rejects every call, and the
+    founder sees a model name that belongs to the offline simulator.
+    """
+    explicit = _first_env(LLM_MODEL_VARS, "")
+    if explicit and explicit != "company-mock-1":
+        return explicit
+    if not _first_env(LLM_KEY_VARS, ""):
+        return explicit or "company-mock-1"
+    return _DEFAULT_LIVE_MODELS.get(_resolve_provider(), explicit or "company-mock-1")
+
+
+def _resolve_base_url() -> str:
+    """The base URL, defaulted from the provider only when a key is present.
+
+    A key with no URL used to mean "provider openai, url empty", which fails at
+    the first call. Defaulting it here turns a half-configured key into a
+    working one instead of a stack trace.
+    """
+    explicit = _first_env(LLM_BASE_URL_VARS, "")
+    if explicit:
+        return explicit
+    if not _first_env(LLM_KEY_VARS, ""):
+        return ""
+    provider = _resolve_provider()
+    return _PROVIDER_BASE_URLS.get(provider, "")
+
+
+def _resolve_provider() -> str:
+    """The provider to use, honouring an explicit choice and otherwise inferring.
+
+    An explicit COMPANY_LLM_PROVIDER always wins, including "mock" -- a
+    developer testing offline must be able to say so. Only in its absence does
+    a present credential decide.
+    """
+    explicit = os.getenv("COMPANY_LLM_PROVIDER")
+    if explicit and explicit.strip():
+        return explicit.strip()
+    for names, provider in _CREDENTIAL_PROVIDER:
+        if _first_env(names, ""):
+            return provider
+    if _first_env(LLM_BASE_URL_VARS, ""):
+        return "openai-compatible"
+    return "mock"
+
+
 def _env_int(name: str, default: int) -> int:
     try:
         return int(os.getenv(name, "").strip() or default)
@@ -55,10 +163,15 @@ class Settings:
     yaml_agents_dir: Path = field(
         default_factory=lambda: Path(_env_str("COMPANY_AGENTS_DIR", str(REPO_ROOT / "agents")))
     )
-    llm_provider: str = field(default_factory=lambda: _env_str("COMPANY_LLM_PROVIDER", "mock"))
-    llm_model: str = field(default_factory=lambda: _env_str("COMPANY_LLM_MODEL", "company-mock-1"))
-    llm_base_url: str = field(default_factory=lambda: _env_str("COMPANY_LLM_BASE_URL", ""))
-    llm_api_key: str = field(default_factory=lambda: _env_str("COMPANY_LLM_API_KEY", ""))
+    # A credential with no provider is not "nothing configured": it is a
+    # founder who supplied a key and expects it to be used. Left as "mock" the
+    # whole company runs on the offline model while the key sits unread, and
+    # nothing says so -- the most expensive kind of silence. Infer the provider
+    # from whichever credential or URL is present, and prefer real work.
+    llm_provider: str = field(default_factory=lambda: _resolve_provider())
+    llm_model: str = field(default_factory=lambda: _resolve_model())
+    llm_base_url: str = field(default_factory=lambda: _resolve_base_url())
+    llm_api_key: str = field(default_factory=lambda: _first_env(LLM_KEY_VARS, ""), repr=False)
     llm_max_tokens: int = field(default_factory=lambda: max(1, min(131072, _env_int("COMPANY_LLM_MAX_TOKENS", DEFAULT_MODEL_OUTPUT_TOKENS))))
     llm_timeout: float = field(default_factory=lambda: _env_float("COMPANY_LLM_TIMEOUT", 90.0))
     # Every unit asks the model what it does not know, then really searches for
