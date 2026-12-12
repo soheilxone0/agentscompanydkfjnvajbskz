@@ -122,29 +122,44 @@ async def call(base: str, key: str, model: str, messages, *, json_mode=False,
 
 
 async def call_roomy(base: str, key: str, model: str, messages, *, json_mode=False,
-                     max_tokens=64, timeout=90.0, ceiling=16000):
-    """Call, and if the answer was cut off by thinking, give it more room.
+                     max_tokens=1024, timeout=180.0, ceiling=32000):
+    """Call, and give the model room when the limit -- not the model -- cut it off.
 
-    Returns the same dict as call_detail plus "note", a short true explanation
-    of any retry. Only an empty answer caused by a token limit is retried; a
-    model that simply refuses is not given six chances to change its mind.
+    A thinking model spends part of the budget before it writes a word. With a
+    small budget that produces an empty message, and with a middling one it
+    produces a file truncated in the middle of a <style> block. Neither is a
+    fact about the model; both are facts about the limit used to ask. So the
+    call is repeated with more room while the reply is empty, or while the
+    endpoint itself says finish_reason == "length".
+
+    It stops as soon as the answer is complete, and stops growing at the
+    ceiling. A model that refuses -- completes normally with nothing to say --
+    is not retried: that refusal is a real answer.
+
+    Returns the same dict as call_detail plus "note": a true, short account of
+    what the limit did, so a failure is readable rather than mysterious.
     """
+    budget = max_tokens
     reply = await call_detail(base, key, model, messages, json_mode=json_mode,
-                              max_tokens=max_tokens, timeout=timeout)
-    note = ""
-    for _ in range(2):
-        if reply["text"].strip() or reply["error"]:
+                              max_tokens=budget, timeout=timeout)
+    notes = []
+    while not reply["error"] and budget * 2 <= ceiling:
+        empty = not reply["text"].strip()
+        cut_off = reply["finish_reason"] == "length"
+        if not (empty or cut_off):
             break
-        spent = reply["finish_reason"] == "length" or reply["reasoning_chars"] > 0
-        if not spent or max_tokens * 2 > ceiling:
+        # An empty reply only means "starved" when the endpoint says the budget
+        # went somewhere: a finish of length, or reasoning that used it up.
+        if empty and not (cut_off or reply["reasoning_chars"] > 0):
             break
-        max_tokens *= 2
-        note = (f"first try spent its whole budget "
-                f"({reply['reasoning_chars']} reasoning chars, "
-                f"finish={reply['finish_reason'] or 'unknown'}); retried at {max_tokens} tokens")
+        budget *= 2
+        notes.append((f"{'empty' if empty else 'cut off'} at {budget // 2} "
+                      f"(reasoning {reply['reasoning_chars']} chars, "
+                      f"finish={reply['finish_reason'] or 'unknown'})"))
         reply = await call_detail(base, key, model, messages, json_mode=json_mode,
-                                  max_tokens=max_tokens, timeout=timeout)
-    reply["note"] = note
+                                  max_tokens=budget, timeout=timeout)
+    reply["note"] = (f"{'; '.join(notes)}; answered at {budget} tokens" if notes else "")
+    reply["budget"] = budget
     return reply
 
 
@@ -224,8 +239,8 @@ async def main() -> int:
 
     first = await call_roomy(
         args.base_url, key, model,
-        [{"role": "user", "content": "Reply with exactly: READY"}], max_tokens=64,
-        ceiling=2048)
+        [{"role": "user", "content": "Reply with exactly: READY"}], max_tokens=512,
+        ceiling=4096)
     text, error, seconds = first["text"], first["error"], first["seconds"]
     results.append(("basic completion", OK if "READY" in text else BAD,
                     f"{seconds:.1f}s" + (f" -- {error}" if error else f" -- said {text[:40]!r}")))
@@ -249,7 +264,8 @@ async def main() -> int:
         "no placeholders. About 300 lines.")
     reply = await call_roomy(
         args.base_url, key, model,
-        [{"role": "user", "content": long_prompt}], max_tokens=4000, timeout=240)
+        [{"role": "user", "content": long_prompt}], max_tokens=8000, timeout=300,
+        ceiling=32000)
     text, error, seconds = reply["text"], reply["error"], reply["seconds"]
     wrote_code = ("<canvas" in text or "getContext" in text) and "requestAnimationFrame" in text
     # Keep the reply: "no canvas+loop" is a claim about someone's output and
@@ -275,27 +291,34 @@ async def main() -> int:
         detail += " -- no canvas+loop in the reply"
     results.append(("long output (code)", OK if wrote_code else BAD, detail))
 
-    text, error, seconds = await call(
+    reply_fa = await call_roomy(
         args.base_url, key, model,
         [{"role": "user", "content":
           "یک گزارش کوتاه دو جمله‌ای به فارسی دربارهٔ ماست میوه‌ای بنویس. "
-          "فقط متن فارسی، بدون توضیح انگلیسی."}], max_tokens=200)
+          "فقط متن فارسی، بدون توضیح انگلیسی."}], max_tokens=1500, ceiling=6000)
+    text, error, seconds = reply_fa["text"], reply_fa["error"], reply_fa["seconds"]
     persian = len(re.findall(r"[\u0600-\u06FF]", text))
-    results.append(("Persian output", OK if persian >= 40 else BAD,
-                    f"{seconds:.1f}s, {persian} Persian characters"))
+    fa_detail = f"{seconds:.1f}s, {persian} Persian characters"
+    if text.strip() and persian < 40:
+        fa_detail += f" -- the reply was {text.strip()[:40]!r}"
+    results.append(("Persian output", OK if persian >= 40 else BAD, fa_detail))
 
     last = await call_roomy(
         args.base_url, key, model,
         [{"role": "user", "content":
-          "Answer with the single word YES if you can follow this instruction: "
-          "never use the letter e in your answer. If you cannot, answer NO."}],
-        max_tokens=64, ceiling=2048)
+          "Follow this instruction precisely: write a three-word slogan for a "
+          "fruit-yoghurt brand, all in capitals, and nothing else."}],
+        max_tokens=1024, ceiling=8192)
     text, error, seconds = last["text"], last["error"], last["seconds"]
-    follows = "YES" in text.upper() or "NO" in text.upper()
-    why = f"{seconds:.1f}s -- {text[:40]!r}"
+    words = re.findall(r"[A-Za-z\u0600-\u06FF]+", text)
+    followed = bool(words) and all(w.isupper() for w in words) and 1 <= len(words) <= 8
+    why = f"{seconds:.1f}s -- {text.strip()[:60]!r}"
     if not text.strip():
-        why = f"{seconds:.1f}s -- empty message, no word at all"
-    results.append(("instruction follow", OK if follows else BAD, why))
+        why = (f"{seconds:.1f}s -- empty message even at {last['budget']} tokens"
+               f" (finish={last['finish_reason'] or 'unknown'})")
+    elif not followed:
+        why += f" ({len(words)} words, capitals={all(w.isupper() for w in words)})"
+    results.append(("instruction follow", OK if followed else BAD, why))
 
     print()
     for label, status, detail in results:
