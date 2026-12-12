@@ -73,15 +73,33 @@ jobs:
         run: python -m pip install -r requirements.txt
 
       - name: List the models this key can reach
+        id: models
         env:
           RAVINQA_LIVE_API_KEY: ${{ secrets.RAVINQA_LIVE_API_KEY }}
         run: |
+          set +e
           python scripts/check_live_model.py --list --base-url https://api.tokenrouter.com/v1 \
             | tee /tmp/models.txt
           echo "### Models available" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           cat /tmp/models.txt >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
+          # The founder reads this run from outside the runner, where logs and
+          # artifacts sit behind a host that may not be reachable. Annotations
+          # travel with the run itself, so the names are repeated there.
+          python - <<'PY'
+          import os, pathlib
+          lines = [l.strip() for l in pathlib.Path("/tmp/models.txt").read_text().splitlines() if l.strip()]
+          names = [l for l in lines if not l.startswith(("models", "endpoint", "key", "free"))]
+          free = [l for l in lines if l.startswith("free")]
+          def out(kind, title, msg):
+              esc = msg.replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+              print(f"::{kind} title={title}::{esc}")
+          if free:
+              out("notice", "Free models on this key", free[0])
+          out("notice", f"Models on this key ({len(names)})", ", ".join(names) or "none")
+          PY
+          exit 0
 
       - name: Test every capability the pipeline needs
         id: capabilities
@@ -99,6 +117,25 @@ jobs:
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           cat /tmp/capabilities.txt >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
+          # Repeat each verdict as an annotation: those are readable even when
+          # the log and artifact hosts are not.
+          python - <<'PY'
+          import pathlib
+          lines = [l.rstrip() for l in pathlib.Path("/tmp/capabilities.txt").read_text().splitlines()]
+          model = next((l.split(None, 1)[1] for l in lines if l.startswith("model ")), "unknown")
+          def out(kind, title, msg):
+              esc = msg.replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+              print(f"::{kind} title={title}::{esc}")
+          for line in lines:
+              body = line.strip()
+              if body.startswith("[PASS]"):
+                  out("notice", f"{model} -- {body[7:27].strip()}", body)
+              elif body.startswith("[FAIL]"):
+                  out("error", f"{model} -- {body[7:27].strip()} FAILED", body)
+          verdict = next((l for l in lines if "capabilities present" in l), "")
+          total = next((l for l in lines if "available" in l and l.startswith("models")), "")
+          out("notice", "Verdict", f"{model} | {total.strip()} | {verdict.strip()}")
+          PY
           exit $code
 
       - name: Upload the report
@@ -149,12 +186,26 @@ jobs:
           npm install --silent @napi-rs/canvas
 
       - name: Run the founder's Mario request
+        id: project
         env:
           RAVINQA_LIVE_API_KEY: ${{ secrets.RAVINQA_LIVE_API_KEY }}
           COMPANY_LLM_MODEL: ${{ github.event.inputs.model || 'deepseek/deepseek-v4.1-flash-1017-free' }}
           COMPANY_FOUNDER_TOKEN: ${{ github.run_id }}-${{ github.run_attempt }}
           RENDER_DIR: /tmp/render
-        run: python scripts/live_project_probe.py
+        run: |
+          set +e
+          python scripts/live_project_probe.py 2>&1 | tee /tmp/project.txt
+          code=${PIPESTATUS[0]}
+          python - <<'PY'
+          import pathlib
+          text = pathlib.Path("/tmp/project.txt").read_text() if pathlib.Path("/tmp/project.txt").exists() else ""
+          def out(kind, title, msg):
+              esc = msg.replace("%", "%25").replace("\r", "").replace("\n", "%0A")[:600]
+              print(f"::{kind} title={title}::{esc}")
+          keep = [l for l in text.splitlines() if l.startswith(("**Status:**", "**Visual match:**", "| "))]
+          out("notice", "Project result", " | ".join(l.strip() for l in keep[:10]) or "no output")
+          PY
+          exit $code
 
       - name: Upload what the company produced
         if: always()
