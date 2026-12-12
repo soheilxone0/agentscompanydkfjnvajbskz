@@ -73,6 +73,32 @@ async def main() -> int:
     elapsed = int(time.time() - started)
     summary(f"\n**Status:** `{status}` after {elapsed}s\n")
 
+    # A failed project already knows why it stopped. Reporting only "failed"
+    # sends the reader hunting through a log they may not be able to open.
+    stop_reason = str(getattr(finished, "stop_reason", "") or "")
+    if stop_reason:
+        summary(f"**Stopped because:** {stop_reason}\n")
+    problems = (getattr(finished, "metadata", {}) or {}).get("problems") or []
+    for problem in problems[:5]:
+        summary(f"- problem: {problem}")
+    metadata = getattr(finished, "metadata", {}) or {}
+    for key in ("error", "failure", "last_error", "ceo_document_processing"):
+        value = metadata.get(key)
+        if value:
+            summary(f"- {key}: {str(value)[:400]}")
+    # The most recent agent messages often hold the real reason; print only
+    # those that reported an error, and never invent one.
+    try:
+        rooms = getattr(finished, "metadata", {}).get("rooms") or []
+        for room in rooms[:3]:
+            for message in (room.get("messages") or [])[-6:]:
+                body = str(message.get("content") or "")
+                if any(word in body.lower() for word in
+                       ("error", "fail", "refus", "blocked", "truncat", "exceed")):
+                    summary(f"- said: {body[:400]}")
+    except Exception:
+        pass
+
     state = (getattr(finished, "metadata", {}) or {}).get("departmental", {})
     rows = ["| Unit | Status | Attempts | Artifact |", "|---|---|---|---|"]
     for stage in state.get("stages") or []:
