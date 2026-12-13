@@ -256,3 +256,59 @@ async def test_fixed_roster_plans_do_not_silently_accept_invalid_selection(compa
     with pytest.raises(module.ModelRunError, match=expected):
         await service.engine.plan_project(project, project.goal, budget)
     assert budget.turns == 4  # CEO readiness plus two rejected plans
+
+
+@pytest.mark.asyncio
+async def test_a_reviewer_is_told_what_it_demanded_last_round(company, monkeypatch):
+    """A reviewer with no memory of its own demands is never satisfiable.
+
+    The live run stopped at Strategy after six rounds with three different
+    complaints -- a numeric SCORE constant, a missing blue sky, unclear
+    ownership -- each raised by the same reviewer against a revised document.
+    It was judging every revision as a first draft.
+    """
+    import json
+    import ai_company.runtime.departmental as module
+    from ai_company.models import Evaluation
+
+    service = company["service"]
+    project = service.create_project(goal="Build a Mario level", workflow_mode="departmental")
+    run = module.DepartmentalRun(service, project, module.BudgetState(max_tokens=100000))
+    prompts = []
+
+    async def fake_turn(agent_id, room, instructions, **kwargs):
+        prompts.append((agent_id, instructions))
+        payload = {"verdict": "request_changes", "findings": ["needs a score constant"],
+                   "required_changes": ["state a numeric SCORE constant"],
+                   "evidence": "the document does not state a score"}
+        class Msg:
+            message_id = "m1"
+            metadata = {"raw_response": json.dumps(payload)}
+            text = "review"
+        class Outcome:
+            message = Msg()
+        return Outcome()
+
+    monkeypatch.setattr(run, "_turn", fake_turn)
+    from ai_company.models import Artifact
+    artifact = Artifact(project_id=project.project_id, key="k", title="t", author="business_strategist",
+                        content="A strategy document about the Mario level. " * 20)
+
+    from ai_company.models import Room
+    stage = {"name": "Strategy", "reviews": []}
+    review_room = Room(name="Strategy", kind="department", project_id=project.project_id,
+                       members=["qa_reviewer", "business_strategist"])
+    service.db.save_room(review_room)
+    first = await run._review("qa_reviewer", review_room, stage, artifact,
+                              lane="quality control", output_truncated=False)
+    assert first["verdict"] == "request_changes"
+    assert "In the previous round you required" not in prompts[-1][1]
+
+    await run._review("qa_reviewer", review_room, stage, artifact,
+                      lane="quality control", output_truncated=False,
+                      previous_requests=first["required_changes"], revision=2)
+    retry_prompt = prompts[-1][1]
+    assert "In the previous round you required exactly these changes" in retry_prompt
+    assert "state a numeric SCORE constant" in retry_prompt
+    assert "This is revision 2" in retry_prompt
+    assert "approve" in retry_prompt
