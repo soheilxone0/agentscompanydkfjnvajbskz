@@ -167,8 +167,12 @@ jobs:
       PYTHONPATH: ${{ github.workspace }}
       COMPANY_LLM_PROVIDER: openai-compatible
       COMPANY_LLM_BASE_URL: https://api.tokenrouter.com/v1
-      COMPANY_LLM_MAX_TOKENS: "8192"
-      COMPANY_LLM_TIMEOUT: "180"
+      # This model writes ~14,000 characters of reasoning before it answers.
+      # At 8192 output tokens its plan was cut off mid-object, and a cut-off
+      # plan is rejected -- correctly -- as unusable. The budget is the size of
+      # the answer asked for, not a fact about the model's ability.
+      COMPANY_LLM_MAX_TOKENS: "24576"
+      COMPANY_LLM_TIMEOUT: "300"
       COMPANY_MAX_TURNS: "400"
       COMPANY_MAX_SECONDS: "3000"
       COMPANY_MAX_TOKENS: "2000000"

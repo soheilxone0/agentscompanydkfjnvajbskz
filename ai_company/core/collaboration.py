@@ -1145,6 +1145,8 @@ keep each task description under 20 words. Return valid JSON without comments.""
         # One bounded retry for malformed or unstaffed plans, counted as a
         # separate model attempt. Do not silently replace an entirely invalid
         # model team with a policy-generated roster.
+        rejections: List[str] = []
+        last_plan_text = ""
         for attempt in range(2):
             self._ensure_project_not_cancelled(project.project_id)
             stop = budget.check()
@@ -1209,12 +1211,32 @@ keep each task description under 20 words. Return valid JSON without comments.""
                     elif member not in proposed_refs:
                         proposed_refs.append(member)
             proposed_team = [ref for ref in proposed_refs if ref in valid_ids]
-            if (isinstance(plan.get("team"), list) and isinstance(plan.get("tasks"), list)
-                    and (project.team or proposed_refs) and not unresolved
-                    and model_output_truncated(response) is not True):
+            last_plan_text = response.text or ""
+
+            # Say which of the six requirements was missed. The old message
+            # named none of them, so a real failure read like a mystery and the
+            # next reader could only guess.
+            problem = ""
+            if not isinstance(plan.get("team"), list):
+                problem = "the reply had no 'team' array"
+            elif not isinstance(plan.get("tasks"), list):
+                problem = "the reply had no 'tasks' array"
+            elif unresolved:
+                shown = ", ".join(repr(str(u)[:60]) for u in unresolved[:4])
+                problem = f"it named specialists that do not exist: {shown}"
+            elif not (project.team or proposed_refs):
+                problem = "it selected no specialist at all"
+            elif model_output_truncated(response) is True:
+                problem = "the reply was cut off by the output limit"
+            if not problem:
                 break
+            rejections.append(f"attempt {attempt + 1}: {problem}")
         else:
-            raise ModelRunError("CEO model returned an invalid or unstaffed plan; no team was fabricated")
+            detail = "; ".join(rejections) or "the reply was not usable JSON"
+            snippet = " ".join((last_plan_text or "").split())[:300]
+            raise ModelRunError(
+                f"CEO model returned an invalid or unstaffed plan ({detail}); "
+                f"no team was fabricated. It replied: {snippet!r}")
         model_refs = list(proposed_refs)
         policy_refs: List[str] = []
         if allow_new and departmental:

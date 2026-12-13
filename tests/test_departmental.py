@@ -249,6 +249,10 @@ async def test_fixed_roster_plans_do_not_silently_accept_invalid_selection(compa
                            raw={"choices": [{"finish_reason": "length"}]} if case == "truncated" else {})
     monkeypatch.setattr(module, "call_llm", reply)
     budget = module.BudgetState(max_tokens=100_000)
-    with pytest.raises(module.ModelRunError, match="invalid or unstaffed"):
+    # The message must name the actual fault. "Invalid or unstaffed" alone was
+    # the reason a real run's failure read as a mystery: six different causes
+    # shared one sentence.
+    expected = "do not exist" if case == "unresolved" else "cut off by the output limit"
+    with pytest.raises(module.ModelRunError, match=expected):
         await service.engine.plan_project(project, project.goal, budget)
     assert budget.turns == 4  # CEO readiness plus two rejected plans
