@@ -44,9 +44,11 @@ _BUILD_ORDER = (
     # What to make.
     ("game design", "game-design", "game_design", "game designer", "level design",
      "طراحی بازی"),
-    # How it looks and behaves.
+    # How it looks and behaves. Creative departments are the common name for
+    # this work and were falling through to the unclassified tail.
     ("design", "ux", "ui", "طراحی"),
-    ("art", "artwork", "graphics", "visual", "هنر"),
+    ("art", "artwork", "graphics", "visual", "creative", "illustration", "animation",
+     "sprites", "3d", "هنر", "گرافیک", "خلاقیت"),
     # The build itself. The role matters as much as the department name: a
     # specialist is often filed under a general department ("R&D", "General").
     ("engineering", "development", "technology", "tech", "software", "engineer",

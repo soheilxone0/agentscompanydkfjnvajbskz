@@ -119,6 +119,12 @@ async def main() -> int:
     for stage in state.get("stages") or []:
         rows.append(f"| {stage.get('name')} | {stage.get('status')} | {stage.get('attempts')} "
                     f"| `{stage.get('approved_artifact_id') or stage.get('artifact_id') or '-'}` |")
+    # The order the work actually ran in, and why, so a wrong sequence is
+    # visible in the report rather than inferred from a log nobody can open.
+    order = ", ".join(f"{s.get('name')}(rank {s.get('order_rank', '?')})"
+                      for s in (state.get("stages") or []))
+    if order:
+        summary(f"**Order run:** {order}\n")
     summary("\n".join(rows))
 
     # A unit that failed was rejected for stated reasons. Those reasons are the

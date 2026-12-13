@@ -2082,12 +2082,22 @@ keep each task description under 20 words. Return valid JSON without comments.""
             # conservative default still reviews the whole document.
             return MAX_REVIEW_ARTIFACT_CHARS
 
-    def _write_artifact_file(self, artifact: Artifact) -> None:
+    def _write_artifact_file(self, artifact: Artifact) -> Optional[str]:
+        """Persist the artifact as a file and return its path, or None.
+
+        The returned path is given to reviewers. Without it a reviewer has no
+        way to know the file exists, so it asks the producer to "write a real
+        file, not a description" -- a demand the pipeline had already satisfied
+        and could not prove. A real run lost six rounds to exactly that.
+        """
         try:
             path = self.settings.artifacts_dir / f"{artifact.project_id}__{artifact.key}__v{artifact.version}.md"
+            path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(artifact.content, encoding="utf-8")
+            return str(path)
         except Exception as exc:  # pragma: no cover
             logger.warning("Could not write artifact file (%s)", type(exc).__name__)
+            return None
 
     # ----------------------------------------------------------------- finish
     async def _finish(self, project: Project, budget: BudgetState, stop_reason: str,

@@ -454,3 +454,48 @@ async def test_research_is_paid_for_once_per_unit_not_once_per_revision(company,
     assert stage["attempts"] >= 2, stage["attempts"]
     # Whatever research the unit did, it did it on the first attempt only.
     assert len(research_calls) <= 2, research_calls
+
+
+@pytest.mark.asyncio
+async def test_a_reviewer_is_told_the_deliverable_already_exists_on_disk(company, monkeypatch):
+    """A real unit lost six rounds demanding "a real file, not a description".
+
+    The pipeline writes every artifact to disk before review and never said so.
+    The reviewer then asked for work that was already done, and could not see
+    that it had been.
+    """
+    import json
+    import ai_company.runtime.departmental as module
+    from ai_company.models import Artifact, Room
+
+    service = company["service"]
+    project = service.create_project(goal="Draw the art", workflow_mode="departmental")
+    run = module.DepartmentalRun(service, project, module.BudgetState(max_tokens=100000))
+    prompts = []
+
+    async def fake_turn(agent_id, room, instructions, **kwargs):
+        prompts.append(instructions)
+        payload = {"verdict": "approve", "findings": ["palette is complete"],
+                   "required_changes": [], "evidence": "sky #4A90D9 full-frame"}
+        class Msg:
+            message_id = "m1"
+            metadata = {"raw_response": json.dumps(payload)}
+        class Outcome:
+            message = Msg()
+        return Outcome()
+
+    monkeypatch.setattr(run, "_turn", fake_turn)
+    artifact = Artifact(project_id=project.project_id, key="art", title="palette", author="auto_artist",
+                        content="sky #4A90D9 full-frame\npipe #2FA02F\n")
+    written = service.engine._write_artifact_file(artifact)
+    assert written and "sky" in open(written, encoding="utf-8").read()
+    stage = {"name": "Art", "reviews": [], "artifact_file": written}
+    room = Room(name="Art", kind="department", project_id=project.project_id, members=["qa_reviewer"])
+    service.db.save_room(room)
+
+    review = await run._review("qa_reviewer", room, stage, artifact,
+                               lane="unit review", output_truncated=False)
+    assert review["verdict"] == "approve"
+    instruction = prompts[-1]
+    assert written in instruction
+    assert "Do not ask the producer to create the file" in instruction
