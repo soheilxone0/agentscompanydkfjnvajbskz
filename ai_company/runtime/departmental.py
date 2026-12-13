@@ -145,8 +145,16 @@ class DepartmentalRun:
         # If the strategy specialist is absent, the CEO takes that role and
         # the assignment is reported as a fallback rather than a new employee.
         groups.setdefault("strategy", [])
+        # Order the specialist groups by what can be done when, not by agent id.
+        # Sorting them alphabetically put Delivery before Engineering, so the
+        # delivery unit was asked to certify a build that did not exist.
+        from ..org.departments import department_rank
+        def group_rank(kind: str) -> tuple:
+            members = groups[kind]
+            ranks = [department_rank(a.department, a.role) for a in members] or [0]
+            return (min(ranks), kind)
         ordered = (["strategy"] + (["research"] if "research" in groups else []) +
-                   sorted(k for k in groups if k.startswith("other:")) +
+                   sorted((k for k in groups if k.startswith("other:")), key=group_rank) +
                    (["content"] if "content" in groups else []))
         stages: List[Dict[str, Any]] = []
         for index, kind in enumerate(ordered, 1):

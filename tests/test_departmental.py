@@ -397,3 +397,25 @@ async def test_a_manager_may_still_refuse_and_the_chain_stops(company, monkeypat
     assert "empty and cannot be handed on" in (result.stop_reason or "")
     # Nothing downstream ran on an unapproved handoff.
     assert all(s["status"] == "pending" for s in stages[1:]), stages
+
+
+def test_units_are_ordered_by_what_can_be_done_when_not_by_agent_id():
+    """Sorting specialist groups alphabetically put Delivery before Engineering.
+
+    A real run then asked the delivery unit to prove an index.html that nobody
+    had written, and it spent six rounds refusing to hand on a phantom build.
+    """
+    from ai_company.org.departments import department_rank
+
+    order = sorted(
+        [("Delivery", "Delivery Manager"), ("Engineering", "Software Engineer"),
+         ("Art", "Art Director"), ("Game", "Game Designer"), ("Design", "Designer"),
+         ("Finance", "Financial Analyst"), ("Legal", "Counsel")],
+        key=lambda pair: department_rank(*pair))
+    names = [d for d, _ in order]
+    assert names.index("Engineering") < names.index("Delivery"), names
+    assert names.index("Art") < names.index("Engineering"), names
+    assert names.index("Delivery") < names.index("Finance"), names
+    # Case and spacing do not change the answer.
+    assert department_rank("ENGINEERING", "") == department_rank("engineering", "")
+    assert department_rank("R&D", "engineer") == department_rank("Engineering", "Engineer")
