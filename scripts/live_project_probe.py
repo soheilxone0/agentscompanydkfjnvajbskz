@@ -127,8 +127,11 @@ async def main() -> int:
             findings = "; ".join(str(f) for f in (review.get("findings") or []))[:400]
             summary(f"- {review.get('reviewer')} ({review.get('lane')}) said {verdict}: "
                     f"{changes or findings or 'no reason recorded'}")
-        for note in (stage.get("review_reasons") or [])[:6]:
-            summary(f"- reason: {note}")
+        # gate_reasons is the recorded cause of the verdict: a missing quote,
+        # a citation, a truncated reply. That is the fact to report.
+        for review in (stage.get("reviews") or [])[-4:]:
+            for reason in (review.get("gate_reasons") or [])[:6]:
+                summary(f"- gate: {reason}")
 
     build_dir = Path(str(settings.data_dir)) / "builds" / project.project_id
     files = sorted(p.name for p in build_dir.glob("*") if p.is_file()) if build_dir.exists() else []

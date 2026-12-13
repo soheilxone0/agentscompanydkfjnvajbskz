@@ -219,6 +219,20 @@ jobs:
               print(f"::{kind} title={title}::{esc}")
           keep = [l for l in text.splitlines() if l.startswith(("**Status:**", "**Visual match:**", "| "))]
           out("notice", "Project result", " | ".join(l.strip() for l in keep[:10]) or "no output")
+          # A unit that was rejected has stated reasons. They are the only
+          # useful content when the work stops, so they are published whole
+          # rather than filtered by hopeful keywords.
+          section = []
+          for line in text.splitlines():
+              stripped = line.strip()
+              if stripped.startswith("**") and "was not approved" in stripped:
+                  if section:
+                      out("notice", "Rejection reasons", " / ".join(section))
+                  section = [stripped.strip("*").rstrip(".")]
+              elif section and (stripped.startswith("- ") or stripped.startswith("* ")):
+                  section.append(stripped[2:])
+          if section:
+              out("notice", "Rejection reasons", " / ".join(section))
           # Why it failed matters more than that it failed: publish the stage
           # table and the failure reasons as separate annotations.
           for line in text.splitlines():
