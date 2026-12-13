@@ -701,17 +701,7 @@ class DepartmentalRun:
                     if review["verdict"] != "approve":
                         break
             if all(review["verdict"] == "approve" for review in reviews):
-                stage["status"] = "approved"
-                stage["approved_artifact_id"] = artifact.artifact_id
-                task = self.stage_tasks[stage["key"]]
-                task.status = TaskStatus.APPROVED
-                task.result = artifact.content[:2000]
-                task.updated_at = now_ts()
-                self.db.save_task(task)
-                self.checkpoint()
-                await self.engine._emit("department.approved", project_id=self.project.project_id,
-                    agent_id=manager, room_id=room.room_id, message=f"{stage['name']} output approved for handoff",
-                    payload={"stage": stage["key"], "artifact_id": artifact.artifact_id})
+                await self._approve_stage(stage, artifact, reviews, room)
                 return artifact
             for review in reviews:
                 if review["verdict"] != "approve" and review.get("required_changes"):
@@ -725,6 +715,93 @@ class DepartmentalRun:
                                         metadata={"kind": "department_revision", "artifact_id": artifact.artifact_id})
             last_artifact = artifact
             last = draft.message.message_id
+
+        # The revision budget ran out with work still contested. Leaving the
+        # unit unapproved means the founder receives nothing at all -- and that
+        # is what happened in a real run: six rounds, real work, no output.
+        # The department manager now makes a final, recorded call instead of
+        # the loop simply stopping. It may approve the work with the objections
+        # written down as open items, which the next unit and the founder see,
+        # or it may stand by the block. It is not asked to pretend agreement.
+        return await self._escalate_stage(stage, last_artifact, feedback, room)
+
+    async def _approve_stage(self, stage: Dict[str, Any], artifact: Artifact,
+                             reviews: List[Dict[str, Any]], room: Room,
+                             note: str = "") -> None:
+        """Record an approval in one place, whichever path reached it."""
+        manager = stage["manager"]
+        stage["status"] = "approved"
+        stage["approved_artifact_id"] = artifact.artifact_id
+        if note:
+            stage["approval_note"] = note
+        task = self.stage_tasks[stage["key"]]
+        task.status = TaskStatus.APPROVED
+        task.result = artifact.content[:2000]
+        task.updated_at = now_ts()
+        self.db.save_task(task)
+        self.checkpoint()
+        await self.engine._emit("department.approved", project_id=self.project.project_id,
+            agent_id=manager, room_id=room.room_id, message=f"{stage['name']} output approved for handoff",
+            payload={"stage": stage["key"], "artifact_id": artifact.artifact_id,
+                     "note": note, "reviews": len(reviews)})
+
+    async def _escalate_stage(self, stage: Dict[str, Any], artifact: Optional[Artifact],
+                              feedback: str, room: Room) -> Optional[Artifact]:
+        """A final call when the rounds run out with work still contested.
+
+        One model turn, by the department manager, with every objection in
+        front of it. It is asked for a decision, not a verdict on everything:
+        approve what exists and name what stays open, or refuse and say what
+        single missing thing is worth blocking the founder's whole project.
+        Both outcomes are honest; which one it picks is recorded either way.
+        """
+        if artifact is None:
+            return None
+        manager = stage["manager"]
+        instruction = (
+            f"The revision budget for the {stage['name']} unit is spent and the work is still "
+            "contested. You chair this unit. Make the final call and record it.\n"
+            "You may approve the output as it stands, in which case every unresolved objection "
+            "is carried forward as a named open item for the next unit and the founder. Or you may "
+            "refuse the handoff, in which case say the one missing thing that is worth blocking the "
+            "founder's project for. Do not claim that objections were resolved when they were not.\n"
+            f"Outstanding objections:\n{feedback[:4000]}\n"
+            "Return ONLY JSON: "
+            '{"decision":"approve_with_open_items|block", "reason":"one sentence", '
+            '"open_items":["the objection that remains, in its own words"]}')
+        try:
+            outcome = await self._turn(manager, room, instruction, purpose="escalation")
+            raw = outcome.message.metadata.get("raw_response", "")
+            data = parse_json(raw, {})
+            decision = str(data.get("decision") or "").strip().lower()
+            open_items = [str(x)[:400] for x in (data.get("open_items") or []) if isinstance(x, str) and x.strip()][:10]
+            reason = str(data.get("reason") or "")[:400]
+        except Exception as exc:  # a failed final call must not lose the work
+            decision, open_items, reason = "", [], f"final call failed ({type(exc).__name__})"
+        stage["escalation"] = {"decision": decision or "unparsed", "reason": reason,
+                               "open_items": open_items, "attempts": stage.get("attempts")}
+        self.checkpoint()
+        if decision == "approve_with_open_items":
+            stage["open_items"] = open_items
+            stage["status_note"] = "approved after the revision budget ran out, with open objections recorded"
+            await self.engine._emit(
+                "department.escalated", project_id=self.project.project_id, agent_id=manager,
+                room_id=room.room_id,
+                message=(f"{stage['name']}: مدیر واحد پس از پایان دورهای بازنگری، خروجی را با "
+                         f"{len(open_items)} مورد باز تأیید کرد"),
+                payload={"stage": stage["key"], "decision": decision,
+                         "open_items": open_items, "reason": reason})
+            await self._approve_stage(stage, artifact, [], room,
+                                      note=f"escalated approval with {len(open_items)} open items: {reason}")
+            return artifact
+        # Refused. Carry the reason into the project's stop reason so the founder
+        # is told what blocked it, not just that something did.
+        stage["status"] = "needs_revision"
+        stage["escalation"]["decision"] = decision or "block"
+        await self.engine._emit(
+            "department.escalation_blocked", project_id=self.project.project_id, agent_id=manager,
+            room_id=room.room_id,
+            message=f"{stage['name']}: مدیر واحد پس از پایان دورها، تحویل را رد کرد — {reason or 'بدون دلیل'}")
         return None
 
     def _assemble_stages(self) -> tuple:
@@ -855,7 +932,14 @@ class DepartmentalRun:
                 next_stage = self.state["stages"][index + 1] if index + 1 < len(self.state["stages"]) else None
                 previous = await self._work_stage(stage, previous, next_stage)
                 if previous is None:
-                    stop_reason = f"{stage['name']} still needs revision after the configured round budget"
+                    escalation = stage.get("escalation") or {}
+                    why = escalation.get("reason") or ""
+                    stop_reason = (f"{stage['name']} still needs revision after the configured "
+                                   f"round budget" + (f" (the unit manager blocked the handoff: {why})"
+                                                      if why else ""))
+                    # Stop the chain. Without this the loop moved on to the next
+                    # unit with no approved handoff, and the units after a blocked
+                    # stage silently ran on empty input.
                     break
         except GuardrailError as exc:
             stop_reason = str(exc)

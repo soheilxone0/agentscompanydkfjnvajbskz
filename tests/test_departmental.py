@@ -312,3 +312,88 @@ async def test_a_reviewer_is_told_what_it_demanded_last_round(company, monkeypat
     assert "state a numeric SCORE constant" in retry_prompt
     assert "This is revision 2" in retry_prompt
     assert "approve" in retry_prompt
+
+
+@pytest.mark.asyncio
+async def test_running_out_of_rounds_does_not_leave_the_founder_with_nothing(company, monkeypatch):
+    """Six real rounds produced real work and the founder received no output.
+
+    When the budget runs out with the work still contested, the unit manager
+    makes one recorded final call: approve what exists with the objections
+    carried forward as open items, or block and say what is worth blocking for.
+    """
+    import json
+    from ai_company.core.llm import LLMResponse
+    import ai_company.core.collaboration as collaboration
+
+    service, project, plan = prepare(company)
+    service.settings.max_rounds = 2
+    project.budget["max_rounds"] = 2
+    original = collaboration.call_llm
+
+    async def respond(llm, messages, **kwargs):
+        prompt = messages[-1]["content"]
+        kind = kwargs.get("kind")
+        # QA rejects the Strategy unit forever, for a moving target.
+        if kind == "department_review" and kwargs.get("agent_id") == "qa_reviewer" \
+                and "Review the Strategy department" in prompt:
+            return LLMResponse(text='{"verdict":"request_changes","findings":["x"],'
+                                    '"required_changes":["add one more thing"],"evidence":""}',
+                               provider="mock", model="scripted", tokens_in=1, tokens_out=1)
+        # The manager's final call after the budget: approve with open items.
+        if kind == "escalation":
+            return LLMResponse(text=json.dumps({"decision": "approve_with_open_items",
+                                                "reason": "the work is complete enough to hand on",
+                                                "open_items": ["QA still wants one more thing"]}),
+                               provider="mock", model="scripted", tokens_in=1, tokens_out=1)
+        return await original(llm, messages, **kwargs)
+
+    monkeypatch.setattr(collaboration, "call_llm", respond)
+    result = await service.run_project_async(project, plan=plan)
+
+    stage = result.metadata["departmental"]["stages"][0]
+    assert stage["name"] == "Strategy"
+    assert stage["status"] == "approved", stage
+    assert stage["open_items"] == ["QA still wants one more thing"]
+    assert stage["escalation"]["decision"] == "approve_with_open_items"
+    assert "open" in stage["approval_note"].lower()
+    # And the objection is not laundered: it stays written on the stage.
+    assert stage["escalation"]["attempts"] >= 2
+
+
+@pytest.mark.asyncio
+async def test_a_manager_may_still_refuse_and_the_chain_stops(company, monkeypatch):
+    """The final call is a decision, not a rubber stamp."""
+    import json
+    from ai_company.core.llm import LLMResponse
+    import ai_company.core.collaboration as collaboration
+
+    service, project, plan = prepare(company)
+    service.settings.max_rounds = 1
+    project.budget["max_rounds"] = 1
+    original = collaboration.call_llm
+
+    async def respond(llm, messages, **kwargs):
+        prompt = messages[-1]["content"]
+        if kwargs.get("kind") == "department_review" and kwargs.get("agent_id") == "qa_reviewer" \
+                and "Review the Strategy department" in prompt:
+            return LLMResponse(text='{"verdict":"request_changes","findings":["empty"],'
+                                    '"required_changes":["write the actual document"],"evidence":""}',
+                               provider="mock", model="scripted", tokens_in=1, tokens_out=1)
+        if kwargs.get("kind") == "escalation":
+            return LLMResponse(text=json.dumps({"decision": "block",
+                                                "reason": "the document is empty and cannot be handed on",
+                                                "open_items": []}),
+                               provider="mock", model="scripted", tokens_in=1, tokens_out=1)
+        return await original(llm, messages, **kwargs)
+
+    monkeypatch.setattr(collaboration, "call_llm", respond)
+    result = await service.run_project_async(project, plan=plan)
+
+    stages = result.metadata["departmental"]["stages"]
+    strategy = stages[0]
+    assert strategy["status"] == "needs_revision"
+    assert strategy["escalation"]["decision"] == "block"
+    assert "empty and cannot be handed on" in (result.stop_reason or "")
+    # Nothing downstream ran on an unapproved handoff.
+    assert all(s["status"] == "pending" for s in stages[1:]), stages
