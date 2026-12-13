@@ -507,3 +507,41 @@ async def test_a_reviewer_is_told_the_deliverable_already_exists_on_disk(company
     instruction = prompts[-1]
     assert written in instruction
     assert "Do not ask the producer to create the file" in instruction
+
+
+@pytest.mark.asyncio
+async def test_every_reviewer_sees_the_same_draft_in_the_same_round(company, monkeypatch):
+    """Reviewers ran in a chain, so faults were discovered one round at a time.
+
+    QA only looked after the unit approved; the manager only after QA. Each
+    reviewer therefore met a fresh document and found a fresh fault, and a real
+    unit needed six rounds to collect objections that three reviewers could
+    have raised in the first. Every objection must still clear the gate; they
+    are just collected together now.
+    """
+    import json
+    from ai_company.core.llm import LLMResponse
+    import ai_company.core.collaboration as collaboration
+
+    service, project, plan = prepare(company)
+    service.settings.max_rounds = 2
+    project.budget["max_rounds"] = 2
+    original = collaboration.call_llm
+    reviewers_seen = []
+
+    async def respond(llm, messages, **kwargs):
+        prompt = messages[-1]["content"]
+        if kwargs.get("kind") == "department_review" and "Review the Strategy department" in prompt:
+            reviewers_seen.append(kwargs.get("agent_id"))
+            return LLMResponse(text='{"verdict":"request_changes","findings":["x"],'
+                                    '"required_changes":["one fix"],"evidence":""}',
+                               provider="mock", model="scripted", tokens_in=1, tokens_out=1)
+        return await original(llm, messages, **kwargs)
+
+    monkeypatch.setattr(collaboration, "call_llm", respond)
+    await service.run_project_async(project, plan=plan)
+
+    # In the first round the unit reviewer, quality control and the manager all
+    # looked, not just the first of them.
+    first_round = reviewers_seen[:3]
+    assert len(set(first_round)) == 3, first_round

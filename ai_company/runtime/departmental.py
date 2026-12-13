@@ -676,33 +676,35 @@ class DepartmentalRun:
             # an outside QA bench is not a unit, it is one author and a
             # proofreader who works elsewhere.
             unit_reviewer = stage.get("unit_reviewer")
-            unit_blocked = False
             # What each reviewer demanded last round, keyed by reviewer. Without
             # this the same reviewer judges a revision as if it were a first
             # draft and can never be satisfied.
             asked_before = stage.setdefault("reviewer_requests", {})
+            # Every reviewer sees the same document in the same round.
+            #
+            # They used to run in a chain: QA only after the unit approved,
+            # the manager only after QA. A chain means each reviewer meets a
+            # fresh document and finds a fresh fault, so a real unit needed six
+            # rounds and each round uncovered something a colleague could have
+            # said immediately. The producer then fixes one complaint per round
+            # while three reviewers who never looked wait their turn.
+            #
+            # Reviewing in one pass does not weaken the gate: every reviewer
+            # still judges independently and every objection is still required
+            # to be cleared before handoff. It only stops the faults from being
+            # discovered one at a time.
+            lanes = []
             if unit_reviewer and unit_reviewer != artifact.author:
+                lanes.append((unit_reviewer, "unit review"))
+            for quality_agent in stage["quality_reviewers"]:
+                lanes.append((quality_agent, "quality control"))
+            if manager not in {agent for agent, _ in lanes}:
+                lanes.append((manager, "department manager"))
+            for reviewer_id, lane_name in lanes:
                 reviews.append(await self._review(
-                    unit_reviewer, room, stage, artifact,
-                    lane="unit review", output_truncated=truncated,
-                    previous_requests=asked_before.get(unit_reviewer),
-                    revision=attempt))
-                # No point spending QA and board turns on work the unit itself
-                # already rejected; the producer revises first.
-                unit_blocked = reviews[-1]["verdict"] != "approve"
-            for quality_agent in ([] if unit_blocked else stage["quality_reviewers"]):
-                reviews.append(await self._review(
-                    quality_agent, room, stage, artifact,
-                    lane="quality control", output_truncated=truncated,
-                    previous_requests=asked_before.get(quality_agent),
-                    revision=attempt))
-                if reviews[-1]["verdict"] != "approve":
-                    break
-            if all(review["verdict"] == "approve" for review in reviews):
-                reviews.append(await self._review(
-                    manager, room, stage, artifact,
-                    lane="department manager", output_truncated=truncated,
-                    previous_requests=asked_before.get(manager),
+                    reviewer_id, room, stage, artifact,
+                    lane=lane_name, output_truncated=truncated,
+                    previous_requests=asked_before.get(reviewer_id),
                     revision=attempt))
             if all(review["verdict"] == "approve" for review in reviews):
                 assert self.board is not None
