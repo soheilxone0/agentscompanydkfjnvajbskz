@@ -404,7 +404,9 @@ def test_a_starved_reply_is_reported_as_starved_not_as_a_broken_model():
     assert reply_was_starved(thinking, 8192) == 16384
     assert reply_was_starved(refused, 8192) is None
     assert reply_was_starved(answered, 8192) is None
-    assert reply_was_starved(cut, 200000) is None  # already at any sane ceiling
+    # A caller already using a large window still gets a proportional increase.
+    assert reply_was_starved(cut, 24576) == 49152
+    assert reply_was_starved(cut, 32768) == 65536
 
     # And the category survives classification instead of becoming "provider error".
     assert "cut off" in safe_model_error("The answer was cut off by the output limit before any text (finish_reason=length)")

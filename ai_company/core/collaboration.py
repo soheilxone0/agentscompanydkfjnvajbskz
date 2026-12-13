@@ -129,6 +129,15 @@ _TRANSIENT_MODEL_ERRORS = {
     "HTTP 429", "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504",
 }
 _TRANSIENT_RETRY_LIMIT = 4
+# How many of those retries may be spent on a reply that ran out of room. The
+# budget doubles each time, so two is already four times the original.
+_STARVED_RETRY_LIMIT = 2
+
+
+def _retry_budget_for(response: "LLMResponse", asked_tokens: int) -> Optional[int]:
+    """The larger budget to retry with, when the limit cut the answer off."""
+    from .llm import reply_was_starved
+    return reply_was_starved(response, asked_tokens)
 
 
 class ModelRunError(RuntimeError):
@@ -751,17 +760,41 @@ Reply in the same language as the founder's request unless the founder requests 
         # error will not fix itself, so repeating it would only burn the founder's
         # money and hide the real problem.
         transient_attempts = 0
-        while (response.error
-               and safe_model_error(response.error) in _TRANSIENT_MODEL_ERRORS
-               and transient_attempts < _TRANSIENT_RETRY_LIMIT):
+        starved_attempts = 0
+        def worth_retrying() -> bool:
+            """Either a flaky provider, or an answer the limit cut off.
+
+            A starved reply is not guaranteed to carry an error string -- the
+            adapter only fills one in itself -- so this is judged from the
+            response, not from response.error being non-empty. That condition
+            is what made the first version of this retry never run at all.
+            """
+            if transient_attempts >= _TRANSIENT_RETRY_LIMIT:
+                return False
+            if safe_model_error(response.error) in _TRANSIENT_MODEL_ERRORS:
+                return True
+            return (starved_attempts < _STARVED_RETRY_LIMIT
+                    and _retry_budget_for(response, max_output) is not None)
+
+        while worth_retrying():
             transient_attempts += 1
+            # A starved answer is not a flaky provider: the same request will
+            # come back empty again. Ask for more room instead of repeating it.
+            roomier = (_retry_budget_for(response, max_output)
+                       if starved_attempts < _STARVED_RETRY_LIMIT else None)
+            if roomier is not None:
+                starved_attempts += 1
+                max_output = roomier
+                reason = f"the answer was cut off by the output limit; asking for {max_output} tokens"
+            else:
+                reason = safe_model_error(response.error)
             await self._emit(
                 "model.retrying", project_id=project.project_id,
-                message=(f"{agent.agent_id} hit a transient provider error "
-                         f"({safe_model_error(response.error)}); retrying "
+                message=(f"{agent.agent_id} needs another attempt ({reason}); retrying "
                          f"{transient_attempts}/{_TRANSIENT_RETRY_LIMIT}"),
                 payload={"agent_id": agent.agent_id, "kind": purpose,
                          "error": safe_model_error(response.error),
+                         "output_tokens": max_output,
                          "attempt": transient_attempts})
             await budget.wait_for(asyncio.sleep(min(30.0, 2.0 * transient_attempts)))
             turn_preflight()

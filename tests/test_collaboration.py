@@ -351,3 +351,52 @@ def test_a_role_key_missing_only_the_prefix_is_repaired_not_rejected():
     assert proposed_roles([{"key": "Level Designer!", "role": "X"}]) == {}
     assert proposed_roles([{"key": "  ", "role": "X"}]) == {}
     assert proposed_roles([{"key": "level design", "role": "X"}]) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_turn_cut_off_by_the_output_limit_is_retried_with_more_room(company, monkeypatch):
+    """The live Strategy unit failed six times with an empty answer.
+
+    It was not a broken model and not a flaky provider: the answer was cut off
+    before any text. The turn loop retried only transient provider errors, so
+    nothing ever asked for more room and the same empty reply repeated.
+    """
+    from ai_company.core import collaboration as module
+    from ai_company.core.llm import LLMResponse
+
+    service = company['service']
+    project = service.create_project(goal='Write a strategy for a game')
+    asked = []
+
+    async def respond(_llm, messages, **kwargs):
+        prompt = "\n".join(str(m.get('content') or '') for m in messages)
+        if '[[TASK:readiness' in prompt:
+            # Readiness is a separate, deliberately fail-closed mechanism.
+            from ai_company.core.llm import MockLLM
+            return LLMResponse(text=MockLLM._readiness_answer(prompt),
+                               provider='openai-compatible', model='test',
+                               tokens_in=10, tokens_out=20)
+        asked.append(kwargs.get('max_tokens'))
+        if len(asked) == 1:
+            return LLMResponse(
+                text="", provider='openai-compatible', model='test', tokens_in=10, tokens_out=4000,
+                raw={"choices": [{"message": {"content": "", "reasoning_content": "x" * 5000},
+                                  "finish_reason": "length"}],
+                     "usage": {"completion_tokens": 4000}})
+        return LLMResponse(text='{"content": "A real strategy, written out."}',
+                           provider='openai-compatible', model='test', tokens_in=10, tokens_out=50)
+
+    monkeypatch.setattr(module, 'call_llm', respond)
+    ceo = service.directory.get_ceo()
+    room = service.db.list_rooms(project.project_id)[0] if service.db.list_rooms(project.project_id) else None
+    if room is None:
+        from ai_company.models import Room
+        room = Room(name='board', kind='board', project_id=project.project_id, members=[ceo.agent_id])
+        service.db.save_room(room)
+    budget = module.BudgetState(max_rounds=3, max_turns=20, max_tokens=100000, max_seconds=60)
+    reply = await service.engine.run_turn(ceo, project, room, instructions='Give the plan.',
+                                          round_no=1, budget=budget, purpose='deliverable')
+
+    assert 'A real strategy' in reply.message.text
+    assert len(asked) == 2, asked
+    assert asked[1] > asked[0], asked

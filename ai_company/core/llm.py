@@ -222,11 +222,13 @@ def reply_was_starved(result: LLMResponse, asked_tokens: int) -> Optional[int]:
         not result.text.strip() and bool(reasoning))
     if not starved:
         return None
-    # A sane absolute ceiling, not a multiple: a caller that already asked for
-    # a huge window must not be doubled into a still larger one.
-    if asked_tokens >= _RETRY_TOKEN_CEILING:
-        return None
-    bigger = min(max(asked_tokens * 2, asked_tokens + 1024), _RETRY_TOKEN_CEILING)
+    # The ceiling follows what was asked for: a caller already using a large
+    # window gets a proportional increase rather than a bump to a limit it
+    # passed long ago. Without this, a company configured for 24576 tokens was
+    # retried at 32768 -- barely more room for a model that had just spent
+    # everything it was given.
+    ceiling = max(_RETRY_TOKEN_CEILING, asked_tokens * 2)
+    bigger = min(max(asked_tokens * 2, asked_tokens + 1024), ceiling)
     return bigger if bigger > asked_tokens else None
 
 
