@@ -166,7 +166,7 @@ jobs:
       (github.event_name == 'workflow_dispatch' && inputs.run_project)
       || contains(github.event.head_commit.message, '[run-live-project]')
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 350
     env:
       PYTHONPATH: ${{ github.workspace }}
       COMPANY_LLM_PROVIDER: openai-compatible
@@ -178,11 +178,11 @@ jobs:
       COMPANY_LLM_MAX_TOKENS: "24576"
       COMPANY_LLM_TIMEOUT: "300"
       COMPANY_MAX_TURNS: "400"
-      COMPANY_MAX_SECONDS: "3000"
+      COMPANY_MAX_SECONDS: "19800"
       COMPANY_MAX_TOKENS: "2000000"
       COMPANY_DATA_DIR: /tmp/live-project-data
       COMPANY_MEDIA_ENABLED: "0"
-      PROJECT_TIMEOUT_SECONDS: "3000"
+      PROJECT_TIMEOUT_SECONDS: "20000"
     steps:
       - uses: actions/checkout@v4
 
@@ -217,7 +217,7 @@ jobs:
           def out(kind, title, msg):
               esc = msg.replace("%", "%25").replace("\r", "").replace("\n", "%0A")[:900]
               print(f"::{kind} title={title}::{esc}")
-          keep = [l for l in text.splitlines() if l.startswith(("**Status:**", "**Visual match:**", "| "))]
+          keep = [l for l in text.splitlines() if l.startswith(("**Status:**", "**Stopped because:**", "**Visual match:**", "| "))]
           out("notice", "Project result", " | ".join(l.strip() for l in keep[:10]) or "no output")
           # A unit that was rejected has stated reasons. They are the only
           # useful content when the work stops, so they are published whole
