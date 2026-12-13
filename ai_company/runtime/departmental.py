@@ -90,11 +90,17 @@ class DepartmentalRun:
 
     def checkpoint(self) -> None:
         self.project.metadata["departmental"] = self.state
+        # Every field a resumed run needs to behave like the same run. The
+        # reviewer history is here because a reset of it turns a converging
+        # review back into a first draft: the same reviewer re-reads the
+        # revision, has no memory of what it asked for, and asks for something
+        # new. That is a silent, one-checkpoint-wide regression.
         self.project.workflow = [{k: stage.get(k) for k in (
             "key", "name", "kind", "manager", "manager_assignment", "members", "status", "room_id",
             "artifact_id", "approved_artifact_id", "attempts", "task_id", "reporting_lines",
             "manager_reports_to", "quality_reviewer", "quality_reviewers", "board_review_assignment",
-            "unit_reviewer", "squad_line", "squad")}
+            "unit_reviewer", "squad_line", "squad", "reviewer_requests", "escalation",
+            "open_items", "approval_note", "status_note", "reviews", "relevance")}
             for stage in self.state["stages"]]
         self.project.usage = self.budget.snapshot()
         self.project.updated_at = now_ts()
@@ -569,7 +575,17 @@ class DepartmentalRun:
             # searches and page reads whose text is quoted back with citation
             # IDs. A research failure never fails the project: the deliverable
             # is written with assumptions labelled instead.
-            research_block, research_citations = await self._research(stage, previous_text)
+            # Research once per unit, not once per revision. A revision exists
+            # because the wording or the acceptance criteria fell short, not
+            # because the world changed in the last ninety seconds; searching
+            # again costs a model call and minutes and returns the same pages.
+            if attempt == 1:
+                research_block, research_citations = await self._research(stage, previous_text)
+                stage["research_block"] = research_block
+                stage["research_citations"] = research_citations
+            else:
+                research_block = str(stage.get("research_block") or "")
+                research_citations = list(stage.get("research_citations") or [])
             # The unit is told what the founder actually asked for. Without this
             # the deliverable was written from the discussion alone and came out
             # generic -- a Delivery plan that never named the product it was

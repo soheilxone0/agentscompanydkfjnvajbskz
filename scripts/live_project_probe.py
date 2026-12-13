@@ -58,6 +58,13 @@ async def main() -> int:
                   "visual_reference": {"path": str(REFERENCE), "source": "Super Mario Bros World 1-1"}},
     )
     summary(f"## Live project\n\n**Goal:** {GOAL}\n\n**Project:** `{project.project_id}`\n")
+    # The caps this run actually received. A report that says "time budget
+    # exhausted" without the number cannot be checked against the configured
+    # limit, and a limit that silently did not arrive looks like a slow model.
+    caps = (getattr(project, "budget", None) or {})
+    summary("**Budget:** " + ", ".join(f"{k}={v}" for k, v in caps.items()) + "\n")
+    summary(f"**Server caps:** max_seconds={settings.max_seconds}, max_rounds={settings.max_rounds}, "
+            f"max_turns={settings.max_turns}\n")
 
     started = time.time()
     try:

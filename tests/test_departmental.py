@@ -419,3 +419,38 @@ def test_units_are_ordered_by_what_can_be_done_when_not_by_agent_id():
     # Case and spacing do not change the answer.
     assert department_rank("ENGINEERING", "") == department_rank("engineering", "")
     assert department_rank("R&D", "engineer") == department_rank("Engineering", "Engineer")
+
+
+@pytest.mark.asyncio
+async def test_research_is_paid_for_once_per_unit_not_once_per_revision(company, monkeypatch):
+    """Six revisions meant six identical research passes, each a model call.
+
+    A revision is about wording and acceptance criteria; the sources have not
+    changed. Searching again buys minutes of wall clock and the same pages.
+    """
+    from ai_company.core.llm import LLMResponse
+    import ai_company.core.collaboration as collaboration
+
+    service, project, plan = prepare(company)
+    project.budget["max_rounds"] = 3
+    service.settings.max_rounds = 3
+    original = collaboration.call_llm
+    research_calls = []
+
+    async def respond(llm, messages, **kwargs):
+        prompt = messages[-1]["content"]
+        if kwargs.get("kind", "").startswith("research"):
+            research_calls.append(kwargs.get("kind"))
+        if kwargs.get("kind") == "department_review" and kwargs.get("agent_id") == "qa_reviewer" \
+                and "Review the Strategy department" in prompt:
+            return LLMResponse(text='{"verdict":"request_changes","findings":["x"],'
+                                    '"required_changes":["tighten it"],"evidence":""}',
+                               provider="mock", model="scripted", tokens_in=1, tokens_out=1)
+        return await original(llm, messages, **kwargs)
+
+    monkeypatch.setattr(collaboration, "call_llm", respond)
+    result = await service.run_project_async(project, plan=plan)
+    stage = result.metadata["departmental"]["stages"][0]
+    assert stage["attempts"] >= 2, stage["attempts"]
+    # Whatever research the unit did, it did it on the first attempt only.
+    assert len(research_calls) <= 2, research_calls
