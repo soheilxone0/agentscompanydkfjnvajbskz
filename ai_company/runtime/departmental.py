@@ -155,14 +155,13 @@ class DepartmentalRun:
         # Sorting them alphabetically put Delivery before Engineering, so the
         # delivery unit was asked to certify a build that did not exist.
         from ..org.departments import department_rank
+        # "other:" keys are already grouped by department_kind, so the key's own
+        # name is the department. Ranking the individual members let a single
+        # mis-filed member drag its whole group forward: one Product specialist
+        # whose role mentioned "design" made Product run before Design.
         def group_rank(kind: str) -> tuple:
-            members = groups[kind]
-            ranks = [department_rank(a.department, a.role) for a in members] or [0]
-            # A group that could not be classified sorts before the officers
-            # rather than after them: unrecognized work is far more likely to
-            # be making the thing than assessing it, and putting a build unit
-            # behind legal is worse than any other mistake here.
-            return (min(ranks), kind)
+            dept = kind.split(":", 1)[1] if ":" in kind else kind
+            return (department_rank(dept, ""), kind)
         ordered = (["strategy"] + (["research"] if "research" in groups else []) +
                    sorted((k for k in groups if k.startswith("other:")), key=group_rank) +
                    (["content"] if "content" in groups else []))

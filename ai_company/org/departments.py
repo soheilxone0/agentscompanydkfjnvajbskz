@@ -43,7 +43,7 @@ def department_kind(department: str, role: str = "") -> str:
 _BUILD_ORDER = (
     # What to make.
     ("game design", "game-design", "game_design", "game designer", "level design",
-     "طراحی بازی"),
+     "game", "gamedev", "بازی", "طراحی بازی"),
     # How it looks and behaves. Creative departments are the common name for
     # this work and were falling through to the unclassified tail.
     ("design", "ux", "ui", "طراحی"),
@@ -52,30 +52,42 @@ _BUILD_ORDER = (
     # The build itself. The role matters as much as the department name: a
     # specialist is often filed under a general department ("R&D", "General").
     ("engineering", "development", "technology", "tech", "software", "engineer",
-     "developer", "programmer", "مهندس", "برنامه"),
-    # Handing the finished thing over, and the officers who assess it.
+     "developer", "programmer", "r&d", "r & d", "rd", "technical", "مهندس", "برنامه"),
+    # Handing the finished thing over.
     ("delivery", "release", "operations", "devops", "delivery manager", "تحویل"),
+    # Officers who assess a finished thing. Ordered as a company would hear
+    # them, not alphabetically.
     ("product", "product manager", "محصول"),
     ("legal", "compliance", "حقوقی"),
     ("finance", "financial", "accounting", "مالی"),
-    # Marketing and copy describe a finished thing, so they come after it.
-    ("content", "marketing", "creative", "copywrit", "writer", "محتوا", "بازاریابی"),
+    ("content", "marketing", "copywrit", "writer", "محتوا", "بازاریابی"),
 )
-
-
 def department_rank(department: str, role: str = "") -> int:
     """Where a unit belongs in the order of work, not the alphabet.
 
     Units are built in the order the work can actually be done: what to make,
-    what it looks like, then the build, then the delivery that hands it over.
-    Product, legal and finance come last because they assess a thing that
-    exists. An unknown department sorts before delivery but after engineering,
-    which is the safest place for work nobody has classified.
+    what it looks like, then the build, then the delivery that hands it over,
+    then the officers who assess what now exists. An unknown department sorts
+    just before delivery, because unrecognized work is more likely to be making
+    the thing than certifying it.
     """
-    text = f"{department or ''} {role or ''}".casefold()
+    # The department decides when it says anything. Falling back to the role
+    # only when the department is empty or generic is what stops "Product
+    # Designer" from being filed as design work, and a Product group from
+    # running before Art because one member's title mentioned design.
+    dept_text = (department or "").casefold().strip()
+    generic = dept_text in {"", "general", "عمومی", "other", "misc", "team"}
+    text = dept_text if not generic else (role or "").casefold()
+    if "strateg" in text or "راهبرد" in text:
+        return -3
+    if "research" in text or "insight" in text or "پژوهش" in text:
+        return -2
+    if "quality" in text or "کیفیت" in text:
+        return -1
     for index, needles in enumerate(_BUILD_ORDER):
         if any(needle in text for needle in needles):
             return index
+    # Unclassified: after the build, before delivery's certificate.
     return len(_BUILD_ORDER) - 3
 
 

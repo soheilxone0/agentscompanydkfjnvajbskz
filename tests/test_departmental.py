@@ -419,6 +419,14 @@ def test_units_are_ordered_by_what_can_be_done_when_not_by_agent_id():
     # Case and spacing do not change the answer.
     assert department_rank("ENGINEERING", "") == department_rank("engineering", "")
     assert department_rank("R&D", "engineer") == department_rank("Engineering", "Engineer")
+    # A group is ranked by its own department, not by whichever member happens
+    # to mention "design": that is how Product once ran before Art.
+    for member_role in ("Product Manager", "Product Designer", "Design-minded PM"):
+        assert department_rank("Product", member_role) > department_rank("Art", "Art Director")
+    # The three lead functions are ahead of the build, not beside the officers.
+    assert department_rank("Strategy", "") < department_rank("Game", "")
+    assert department_rank("Research", "") < department_rank("Game", "")
+    assert department_rank("Quality", "") < department_rank("Game", "")
 
 
 @pytest.mark.asyncio
