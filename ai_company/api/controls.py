@@ -386,8 +386,12 @@ Recommend missing roles only; do not claim they have been hired. The founder mus
                                     max_tokens=limit, agent_id=payload.agent_id, kind="connection_test", retries=0)
         except (DirectoryError, ValueError, VaultError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        truncated = (model_output_truncated(result) is True
-                     and result.error in {"", "The model returned no text"})
+        # Judged by the endpoint's finish reason and an empty answer, not by
+        # the wording of the error -- a clearer message must not change the
+        # category a caller sees.
+        http_failure = bool(result.error) and result.error.startswith("HTTP ")
+        truncated = (not http_failure and model_output_truncated(result) is True
+                     and not result.text.strip())
         error = "Model test output was truncated" if truncated else safe_model_error(result.error) if result.error else ""
         return {"ok": not bool(error), "provider": result.provider, "model": result.model,
                 "response": result.text[:600] if not error else "",

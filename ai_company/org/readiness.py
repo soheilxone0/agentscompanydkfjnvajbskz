@@ -442,9 +442,17 @@ class ReadinessEngine:
                     break
                 # Reasoning models can exhaust the output cap before returning
                 # any visible text. A known length stop is still truncation,
-                # not an uninformative "no text" provider error.
-                if (model_output_truncated(response) is True
-                        and response.error in {"", "The model returned no text"}):
+                # not an uninformative "no text" provider error. This is judged
+                # from the endpoint's own finish reason, not from the wording of
+                # the error, so a clearer message cannot reclassify it.
+                # An HTTP failure is its own category and keeps priority: a
+                # provider may attach misleading finish metadata to an error
+                # body, and an untrusted body must not reclassify a failed call
+                # as a successful truncated one.
+                http_failure = bool(response.error) and response.error.startswith("HTTP ")
+                empty_answer = not response.text.strip()
+                if (not http_failure and model_output_truncated(response) is True
+                        and (empty_answer or not response.error)):
                     record.update(failure_kind="output_truncated")
                     raise ReadinessError(f"Readiness model output was truncated (requested {output_limit} output tokens)")
                 if response.error:

@@ -199,12 +199,47 @@ def fit_messages(messages: List[Dict[str, Any]], budget_chars: int) -> Optional[
     return fitted
 
 
+# The most a retry may ask for after a starved reply. This bounds the cost of a
+# retry without pretending to know what a given provider allows.
+_RETRY_TOKEN_CEILING = 32768
+
+
+def reply_was_starved(result: LLMResponse, asked_tokens: int) -> Optional[int]:
+    """A larger budget when the limit, not the model, ended the answer.
+
+    Returns the budget to retry with, or None when the model simply answered
+    (or refused) on its own terms. A thinking model spends part of the budget
+    before writing anything; repeating the same limit just reproduces the
+    same empty reply. This never exceeds four times what was asked for, so a
+    misconfigured cheap model cannot quietly become expensive.
+    """
+    raw = result.raw if isinstance(result.raw, dict) else {}
+    choices = raw.get("choices") or []
+    finish = str((choices[0] or {}).get("finish_reason") or "") if choices else ""
+    message = ((choices[0] or {}).get("message") or {}) if choices else {}
+    reasoning = message.get("reasoning_content") or message.get("reasoning") or ""
+    starved = finish in {"length", "max_tokens", "max_output_tokens"} or (
+        not result.text.strip() and bool(reasoning))
+    if not starved:
+        return None
+    # A sane absolute ceiling, not a multiple: a caller that already asked for
+    # a huge window must not be doubled into a still larger one.
+    if asked_tokens >= _RETRY_TOKEN_CEILING:
+        return None
+    bigger = min(max(asked_tokens * 2, asked_tokens + 1024), _RETRY_TOKEN_CEILING)
+    return bigger if bigger > asked_tokens else None
+
+
 def safe_model_error(error: str) -> str:
     """Return a useful category without exposing untrusted provider bodies or URLs."""
     match = re.match(r"^(ReadTimeout|ConnectTimeout|ConnectError|RemoteProtocolError|HTTP [45][0-9]{2})\b", error or "")
     if match:
         return match.group(0)
     if error == "The model returned no text":
+        return error
+    if error.startswith("The answer was cut off by the output limit"):
+        return error
+    if error.startswith("The model spent its whole budget reasoning"):
         return error
     return "provider error"
 
@@ -1222,6 +1257,30 @@ class OpenAICompatibleLLM:
         # response; ordinary HTTP errors never trigger a compatibility retry.
         self._supports_json_mode: Optional[bool] = None
 
+    @staticmethod
+    def _empty_reply_error(raw: Dict[str, Any]) -> str:
+        """Why a reply had no text: starved by the limit, or genuinely empty.
+
+        "The model returned no text" reads as a broken model. When the
+        endpoint says the budget ran out, or that the budget went to reasoning
+        the user never sees, that is the fact worth reporting -- and it is the
+        difference between a model to replace and a limit to raise.
+        """
+        choices = raw.get("choices") or []
+        finish = str((choices[0] or {}).get("finish_reason") or "") if choices else ""
+        message = (choices[0] or {}).get("message") or {} if choices else {}
+        reasoning = message.get("reasoning_content") or message.get("reasoning") or ""
+        usage = raw.get("usage") or {}
+        if finish in {"length", "max_tokens", "max_output_tokens"}:
+            return ("The answer was cut off by the output limit before any text "
+                    f"(finish_reason={finish})")
+        if reasoning:
+            return (f"The model spent its whole budget reasoning ({len(str(reasoning))} "
+                    f"characters) and wrote no answer (finish_reason={finish or 'unknown'})")
+        if int(usage.get("completion_tokens") or 0) == 0:
+            return "The endpoint returned an empty answer and reported no completion tokens"
+        return "The model returned no text"
+
     async def chat(self, messages, *, temperature=0.6, max_tokens=DEFAULT_MODEL_OUTPUT_TOKENS, json_mode=False, tools=None, **_) -> LLMResponse:
         started = time.time()
         headers = {"Content-Type": "application/json"}
@@ -1235,11 +1294,16 @@ class OpenAICompatibleLLM:
         }
         if json_mode and self._supports_json_mode is not False:
             body["response_format"] = {"type": "json_object"}
-        # TokenRouter's current free DeepSeek Flash model always enables
-        # reasoning; ask for low effort so bounded output windows still leave
-        # room for an actual answer (reasoning_content is not user-facing text).
-        if (self.provider == "tokenrouter-com" and
-                self.model == "deepseek/deepseek-v4.1-flash-1017-free"):
+        # This model always reasons before answering, and reasoning_content is
+        # not user-facing text: with a small budget it returns an empty message
+        # that looks like a broken model. Ask for low effort and keep the core
+        # honest when that fails: say the answer was cut off, not "no text".
+        #
+        # The check keys on the model, not the provider label. It used to
+        # require provider == "tokenrouter-com", but the company is configured
+        # with COMPANY_LLM_PROVIDER=openai-compatible, so the setting never
+        # reached the request and every long task came back empty.
+        if self.model == "deepseek/deepseek-v4.1-flash-1017-free":
             body["reasoning_effort"] = "low"
         if tools:
             body["tools"] = tools
@@ -1290,7 +1354,7 @@ class OpenAICompatibleLLM:
                     if choices:
                         text = (choices[0].get("message") or {}).get("content") or ""
                     if not text:
-                        error = "The model returned no text"
+                        error = self._empty_reply_error(raw)
         except Exception as exc:  # network/parse failures are surfaced, not hidden
             error = f"{type(exc).__name__}: {exc}"
         if self.api_key:
@@ -1747,6 +1811,14 @@ async def call_llm(
                 break
         logger.warning("LLM error (attempt %s/%s): %s", attempt + 1, retries + 1, safe_model_error(response.error))
         if attempt < retries:
+            # Repeating an identical request reproduces an identical empty
+            # reply. When the endpoint said the answer was cut off by the
+            # limit, the retry asks for more room; every other failure keeps
+            # the ordinary backoff and the budget the caller chose.
+            bigger = reply_was_starved(response, max_tokens)
+            if bigger:
+                logger.info("Retrying with a larger output budget (%s -> %s tokens)", max_tokens, bigger)
+                max_tokens = bigger
             await asyncio.sleep(0.4 * (attempt + 1))
     assert response is not None
     return response

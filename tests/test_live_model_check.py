@@ -377,3 +377,35 @@ def test_a_refusal_is_not_retried_into_a_different_answer():
         server.shutdown()
     assert len(_RefusingHandler.calls) == 1, _RefusingHandler.calls
     assert reply["note"] == ""
+
+
+def test_a_starved_reply_is_reported_as_starved_not_as_a_broken_model():
+    """The live company failed a unit six times with "no text", which read as a
+    broken model. The endpoint had said finish_reason=length the whole time."""
+    from ai_company.core.llm import LLMResponse, safe_model_error, reply_was_starved
+
+    cut = LLMResponse(text="", provider="openai-compatible", model="m",
+                      raw={"choices": [{"message": {"content": ""}, "finish_reason": "length"}],
+                           "usage": {"completion_tokens": 8000}})
+    thinking = LLMResponse(text="", provider="openai-compatible", model="m",
+                           raw={"choices": [{"message": {"content": "",
+                                                         "reasoning_content": "x" * 9000},
+                                            "finish_reason": "stop"}],
+                                "usage": {"completion_tokens": 3000}})
+    refused = LLMResponse(text="", provider="openai-compatible", model="m",
+                          raw={"choices": [{"message": {"content": ""}, "finish_reason": "stop"}],
+                               "usage": {"completion_tokens": 2}})
+    answered = LLMResponse(text="READY", provider="openai-compatible", model="m",
+                           raw={"choices": [{"message": {"content": "READY"}, "finish_reason": "stop"}]})
+
+    # Both starved shapes get more room, capped so a cheap model cannot become
+    # expensive by accident; a refusal and a real answer get nothing.
+    assert reply_was_starved(cut, 8192) == 16384
+    assert reply_was_starved(thinking, 8192) == 16384
+    assert reply_was_starved(refused, 8192) is None
+    assert reply_was_starved(answered, 8192) is None
+    assert reply_was_starved(cut, 200000) is None  # already at any sane ceiling
+
+    # And the category survives classification instead of becoming "provider error".
+    assert "cut off" in safe_model_error("The answer was cut off by the output limit before any text (finish_reason=length)")
+    assert "reasoning" in safe_model_error("The model spent its whole budget reasoning (9000 characters) and wrote no answer (finish_reason=stop)")
