@@ -114,6 +114,22 @@ async def main() -> int:
                     f"| `{stage.get('approved_artifact_id') or stage.get('artifact_id') or '-'}` |")
     summary("\n".join(rows))
 
+    # A unit that failed was rejected for stated reasons. Those reasons are the
+    # only useful thing in the report if the work stopped, so print them rather
+    # than leaving the reader with "needs_revision" and a guess.
+    for stage in state.get("stages") or []:
+        if stage.get("status") == "approved":
+            continue
+        summary(f"\n**{stage.get('name')} was not approved.**")
+        for review in (stage.get("reviews") or [])[-4:]:
+            verdict = review.get("verdict") or "?"
+            changes = "; ".join(str(c) for c in (review.get("required_changes") or []))[:400]
+            findings = "; ".join(str(f) for f in (review.get("findings") or []))[:400]
+            summary(f"- {review.get('reviewer')} ({review.get('lane')}) said {verdict}: "
+                    f"{changes or findings or 'no reason recorded'}")
+        for note in (stage.get("review_reasons") or [])[:6]:
+            summary(f"- reason: {note}")
+
     build_dir = Path(str(settings.data_dir)) / "builds" / project.project_id
     files = sorted(p.name for p in build_dir.glob("*") if p.is_file()) if build_dir.exists() else []
     summary(f"\n**Build files:** {', '.join(files) or 'none'}\n")
