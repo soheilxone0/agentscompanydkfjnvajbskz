@@ -26,6 +26,10 @@ on:
       - .github/workflows/live-model-check.yml
       - scripts/check_live_model.py
       - scripts/live_project_probe.py
+      # A fix to the company itself is exactly what the founder wants tested,
+      # so the core runtime counts too. Without this, a marker commit that only
+      # changed ai_company/ started no run at all.
+      - ai_company/**
 
 permissions:
   contents: read
