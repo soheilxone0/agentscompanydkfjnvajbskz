@@ -192,7 +192,16 @@ async def test_planning_retries_unstaffed_output_and_records_policy_provenance(c
     project = service.create_project(goal='Design an online business')
     budget = module.BudgetState(max_rounds=3, max_turns=20, max_tokens=100000, max_seconds=60)
     plan = await service.engine.plan_project(project, project.goal, budget, checkpoint=lambda: None)
-    assert budget.turns == 4 and 'previous reply was invalid' in prompts[1]  # two readiness + two plans
+    # The retry must name the fault and, since this project authorizes new
+    # roles, must not forbid them: the old wording said "exact roster IDs",
+    # which made a CEO that correctly saw missing specialists fail twice.
+    assert budget.turns == 4  # two readiness + two plans
+    assert 'previous reply was rejected because' in prompts[1]
+    assert 'invented role' in prompts[1]
+    assert 'do not exist' in prompts[1]
+    # This project did not authorize new roles, so the retry must say so.
+    assert 'roster IDs only' in prompts[1]
+    assert 'authorized to create' not in prompts[1]
     assert service.engine.readiness.status(service.directory.get('ceo'))['ready']
     assert plan['_ceo_proposed_team'] == ['business_strategist', 'researcher']
     assert plan['_selection_source'] == 'ceo'
@@ -270,3 +279,75 @@ async def test_paused_founder_selected_specialist_is_not_replaced_during_plannin
     monkeypatch.setattr(module, 'call_llm', forbidden)
     with pytest.raises(module.GuardrailError, match='founder-selected'):
         await service.engine.plan_project(project, project.goal, module.BudgetState())
+
+
+@pytest.mark.asyncio
+async def test_a_ceo_that_saw_a_missing_specialist_is_not_told_to_stop_proposing_it(company, monkeypatch):
+    """The live run failed here: the CEO named art_director and level_designer,
+    both absent from the roster, and the retry instruction said to use "exact
+    roster IDs" -- even though the project had authorized new roles. The CEO
+    obeyed, proposed nothing new, and failed twice for following the advice.
+
+    The retry must instead tell it to declare the role in new_roles.
+    """
+    import json
+    from ai_company.core import collaboration as module
+    from ai_company.core.llm import LLMResponse
+
+    service = company['service']
+    answers = [
+        {'team': ['level_designer'], 'tasks': [{'role': 'level_designer', 'title': 'Design 1-1'}]},
+        {'objective': 'Build a Mario level',
+         'team': ['researcher', 'level_designer'],
+         'new_roles': [{'key': 'level_designer', 'role': 'Level Designer',
+                        'department': 'Game', 'mission': 'Design playable levels'}],
+         'tasks': [{'role': 'level_designer', 'title': 'Design 1-1', 'description': 'Design 1-1'},
+                   {'role': 'researcher', 'title': 'Study the original', 'description': 'Study it'}],
+         'first_speaker': 'level_designer'},
+    ]
+    prompts = []
+    async def respond(_llm, messages, **kwargs):
+        prompts.append(messages[-1]['content'])
+        return LLMResponse(text=json.dumps(answers[min(len(prompts) - 1, 1)]),
+                           provider='openai-compatible', model='test', tokens_in=50, tokens_out=20)
+    monkeypatch.setattr(module, 'call_llm', respond)
+
+    project = service.create_project(
+        goal='Build a Mario level', metadata={'ceo_intake': {'autonomous_roles_authorized': True}})
+    budget = module.BudgetState(max_rounds=3, max_turns=20, max_tokens=100000, max_seconds=60)
+    plan = await service.engine.plan_project(project, project.goal, budget, checkpoint=lambda: None)
+
+    retry = prompts[1]
+    assert 'previous reply was rejected because' in retry
+    assert 'level_designer' in retry
+    assert 'authorized to create' in retry and 'new_roles' in retry
+    assert 'roster IDs only' not in retry
+    # And the second, correct answer is accepted rather than overruled: the new
+    # specialty becomes a real member (created with a generated id), not a
+    # rejection.
+    assert len(plan['team']) >= 4
+    created = [m for m in plan['team'] if m not in
+               {'researcher', 'qa_reviewer', 'financial_analyst', 'business_strategist', 'product_manager'}]
+    assert created, plan['team']
+    profile = service.directory.get(created[0])
+    assert 'level' in (profile.role or '').lower()
+
+
+def test_a_role_key_missing_only_the_prefix_is_repaired_not_rejected():
+    """The contract requires keys like new_level_designer.
+
+    The live CEO proposed level_designer -- a real specialty, a correct team --
+    and the whole plan was refused because of a naming convention. Wasting a
+    good team over a prefix is not caution; it is a bug that looks like one.
+    """
+    from ai_company.org.staffing import proposed_roles
+
+    repaired = proposed_roles([{"key": "level_designer", "role": "Level Designer",
+                                "department": "Game", "mission": "Design levels"}])
+    assert list(repaired) == ["new_level_designer"]
+    assert repaired["new_level_designer"]["role"] == "Level Designer"
+    # The declared form still works, and nothing else is accepted silently.
+    assert list(proposed_roles([{"key": "new_audio_designer", "role": "Audio"}])) == ["new_audio_designer"]
+    assert proposed_roles([{"key": "Level Designer!", "role": "X"}]) == {}
+    assert proposed_roles([{"key": "  ", "role": "X"}]) == {}
+    assert proposed_roles([{"key": "level design", "role": "X"}]) == {}

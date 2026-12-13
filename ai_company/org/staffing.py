@@ -20,6 +20,27 @@ from .roster import COMMON_RULES
 # compute, model context and explicit project budgets, not an arbitrary roster
 # or per-project count. A truncated/invalid plan must fail visibly.
 _KEY = re.compile(r"new_[a-z0-9_]{1,40}\Z")
+_PLAIN_KEY = re.compile(r"[a-z][a-z0-9_]{0,39}\Z")
+
+
+def _key_of(value: Any) -> str:
+    """The role key, with the required prefix supplied if the model omitted it.
+
+    The contract asks for keys like new_level_designer. A model that writes
+    level_designer has named a perfectly valid specialty and only missed a
+    naming convention; rejecting the whole plan over that wastes a good team.
+    Only the mechanical prefix is added -- nothing here invents a specialty,
+    and any other deviation is still refused.
+    """
+    key = value.strip() if isinstance(value, str) else ""
+    if not key:
+        return ""
+    if _KEY.fullmatch(key):
+        return key
+    if _PLAIN_KEY.fullmatch(key):
+        candidate = f"new_{key}"
+        return candidate if _KEY.fullmatch(candidate) else ""
+    return ""
 
 
 class StaffingConflict(ValueError):
@@ -45,8 +66,8 @@ def proposed_roles(value: Any) -> Dict[str, Dict[str, str]]:
     for row in value:
         if not isinstance(row, dict):
             continue
-        key, title = _plain(row.get("key"), 44), _plain(row.get("role"), 120)
-        if not _KEY.fullmatch(key) or not title or key in out:
+        key, title = _key_of(_plain(row.get("key"), 44)), _plain(row.get("role"), 120)
+        if not key or not title or key in out:
             continue
         if role_key(title) in {"ceo", "chief executive officer", "founder", "owner"}:
             continue

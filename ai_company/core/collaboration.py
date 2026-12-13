@@ -60,6 +60,28 @@ def _marked_excerpt(text: str, limit: int) -> str:
     return f"{text[:limit]}\n[Excerpt: first {limit} of {len(text)} characters; remainder omitted.]"
 
 
+def _resolve_plan_member(value: Any, role_specs: Dict[str, Dict[str, str]],
+                         roster: Sequence[AgentProfile]) -> Optional[str]:
+    """Match a team entry to a declared new role, or to an active specialist.
+
+    The model may declare new_level_designer in new_roles and then write
+    level_designer in team. Both name the same specialty it just declared, so
+    the mechanical prefix is the only difference and is resolved here. Any
+    other mismatch still fails; nothing is guessed.
+    """
+    if isinstance(value, str):
+        label = value.strip()
+        if label in role_specs:
+            return label
+        prefixed = f"new_{label}"
+        if prefixed in role_specs:
+            return prefixed
+        # And the reverse: declared plainly, prefixed in team.
+        if label.startswith("new_") and label[4:] in role_specs:
+            return label
+    return _resolve_roster_member(value, roster)
+
+
 def _resolve_roster_member(value: Any, roster: Sequence[AgentProfile]) -> Optional[str]:
     """Resolve an exact, unambiguous ID, role or name, never a fuzzy guess.
 
@@ -1004,6 +1026,23 @@ Reply in the same language as the founder's request unless the founder requests 
         return "propose"
 
     # =============================================================== planning
+    @staticmethod
+    def _plan_correction(allow_new: bool, rejections: List[str]) -> str:
+        """The retry instruction, aimed at the fault that was actually found."""
+        detail = ""
+        if rejections:
+            detail = " Your previous reply was rejected because " + "; ".join(rejections) + "."
+        if allow_new:
+            return ("\n" + detail + " Return a JSON object with team and tasks arrays, no prose. "
+                    "If a specialty you need is not on the roster, you are authorized to create "
+                    "it: add it to new_roles with {\"key\": \"new_lowercase_id\", \"role\": \"Title\", "
+                    "\"department\": \"...\", \"mission\": \"...\"} (the key must start with new_), "
+                    "and use that exact key in team "
+                    "and in the matching task's role. Do not name anything that is neither on the "
+                    "roster nor declared in new_roles.")
+        return ("\n" + detail + " Return a JSON object with team and tasks arrays, using exact "
+                "roster IDs only, no prose.")
+
     async def plan_project(self, project: Project, founder_request: str,
                            budget: BudgetState, *, checkpoint: Optional[Callable[[], None]] = None,
                            workspace_run_id: Optional[str] = None) -> Dict[str, Any]:
@@ -1087,9 +1126,11 @@ Reply in the same language as the founder's request unless the founder requests 
             "for this project, not hiring people, spending, publishing, deletion or legal commitments. "
             f"Identify every distinct relevant specialty in the request, using your judgment; reuse a suitable "
             "active roster role and propose each missing specialty. "
-            'Each new_roles item is {"key":"new_lowercase_id", "role":"title", "department":"...", '
-            '"mission":"one concise responsibility"}. Put every necessary new role\'s exact key in team '
-            "and in its task's role. Do not create a role for an existing, paused or retired role. "
+            'Each new_roles item is {"key":"new_<lowercase_id>", "role":"title", "department":"...", '
+            '"mission":"one concise responsibility"}. The key must literally begin with "new_" '
+            '(for example new_level_designer); that is the required format, not a placeholder. '
+            "Put every necessary new role's exact key in team and in its task's role. "
+            "Do not create a role for an existing, paused or retired role. "
             "Do not include tools, credentials, permissions or instructions.\n"
             if allow_new else "Choose existing specialist IDs only.\n")
         department_instruction = (
@@ -1153,8 +1194,12 @@ keep each task description under 20 words. Return valid JSON without comments.""
             if stop:
                 budget.stop_reason = stop
                 raise GuardrailError(stop)
-            correction = "" if not attempt else ("\nYour previous reply was invalid or named no available specialist. "
-                "Return a JSON object with team and tasks arrays, using exact roster IDs, no prose.")
+            # The retry must say which fault to fix. The old wording told the
+            # CEO to use "exact roster IDs" even when it had been authorized to
+            # create roles, so a CEO that correctly identified missing
+            # specialists was instructed to stop proposing them and failed
+            # twice for obeying that instruction.
+            correction = "" if not attempt else self._plan_correction(allow_new, rejections)
             remaining = budget.tokens_left()
             # Both runtimes share one project budget across planning and the
             # team. Reserve a conservative input bound before the call;
@@ -1204,8 +1249,7 @@ keep each task description under 20 words. Return valid JSON without comments.""
             unresolved = []
             if isinstance(plan.get("team"), list):
                 for item in plan["team"]:
-                    member = (item if isinstance(item, str) and item in role_specs
-                              else _resolve_roster_member(item, roster))
+                    member = _resolve_plan_member(item, role_specs, roster)
                     if not member:
                         unresolved.append(item)
                     elif member not in proposed_refs:
