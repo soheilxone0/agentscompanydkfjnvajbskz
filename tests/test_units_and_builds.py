@@ -17,8 +17,11 @@ from pathlib import Path
 
 import pytest
 
-from ai_company.core.build_lab import (BuildError, detect_runtime, inspect_static,
-                                       probe_game, run_build, write_files)
+from ai_company.core.build_lab import (BuildError, _needs_repair, describe_faults,
+                                       detect_runtime, inspect_static, probe_game,
+                                       project_manifest, run_build, write_files)
+from ai_company.core.software_acceptance import (GAME_SPRITE_IDS, _browser_executable,
+                                                 probe_browser, validate_game_art)
 from ai_company.org.roster import DEPARTMENTS, build_roster
 from ai_company.org.units import (StaffingShortfall, audit_squads, describe_squad,
                                   staff_squad)
@@ -66,6 +69,109 @@ def test_a_broken_script_is_reported_rather_than_called_a_game(tmp_path):
         pytest.skip(f"node is unavailable here: {probe.get('reason')}")
     assert probe["ran"] is False
     assert "boom" in probe["verdict"]
+
+
+def _browser_fixture_files():
+    symbols = "\\n".join(
+        f'<symbol id="{name}" viewBox="0 0 10 10"><rect width="10" height="10" fill="#e0a030"/></symbol>'
+        for name in GAME_SPRITE_IDS)
+    sheet = f'<svg xmlns="http://www.w3.org/2000/svg">{symbols}</svg>'
+    uses = "".join(
+        f'<use href="assets/sprites.svg#{name}" x="{index * 12}" y="0" width="10" height="10"/>'
+        for index, name in enumerate(GAME_SPRITE_IDS))
+    page = f'''<!doctype html><html><head><meta charset="utf-8"><title>Browser game test</title></head>
+      <body><header>MARIO SCORE WORLD 1-1 TIME</header>
+      <svg xmlns="http://www.w3.org/2000/svg" width="120" height="20">{uses}</svg>
+      <script src="game.js"></script></body></html>'''
+    script = """let x = 10;
+      document.addEventListener('keydown', (event) => { if (event.key === 'ArrowRight') x += 5; });
+      window.__GAME_TEST__ = {ready: true, getState: () => ({ready: true, playerX: x})};"""
+    return {"index.html": page, "game.js": script, "assets/sprites.svg": sheet}
+
+
+def test_game_art_must_exist_be_drawable_and_be_referenced(tmp_path):
+    write_files(tmp_path, _browser_fixture_files())
+    result = validate_game_art(tmp_path, "Build a Mario browser game")
+    assert result["required"] and result["passed"], result
+    assert set(result["symbols"]) == set(GAME_SPRITE_IDS)
+
+    sprite_sheet = tmp_path / "assets" / "sprites.svg"
+    sprite_sheet.write_text(sprite_sheet.read_text().replace(
+        '<symbol id="coin" viewBox="0 0 10 10"><rect width="10" height="10" fill="#e0a030"/></symbol>',
+        ""), encoding="utf-8")
+    result = validate_game_art(tmp_path, "Build a Mario browser game")
+    assert result["passed"] is False
+    assert "coin" in result["missing"]
+
+
+def test_departmental_completion_gate_rejects_missing_game_art_and_browser_proof():
+    from types import SimpleNamespace
+    from ai_company.runtime.departmental import DepartmentalRun
+
+    stage = {"key": "engineering", "kind": "other:engineering"}
+    runner = object.__new__(DepartmentalRun)
+    runner.project = SimpleNamespace(goal="Build a playable Mario game in a browser")
+    runner.state = {"stages": [stage]}
+    runner.checkpoint = lambda: None
+    evidence = {"build_ok": True, "built": {
+        "built": True, "files": [{"path": "index.html"}], "count": 1,
+        "build": {"ran": False}, "inspection": {"inspected": True},
+    }}
+    result = runner._record_build_result(stage, evidence)
+    assert result["ok"] is False
+    assert "Browser acceptance failed" in result["run_text"]
+    assert "Browser acceptance failed" in runner._build_gate_issue(stage)
+
+
+def test_art_and_real_browser_failures_are_actionable_build_faults():
+    request = "Build a playable Mario game in a browser"
+    bad_art = {"built": True, "art_validation": {"required": True, "passed": False,
+                "missing": ["goomba"], "reason": "sprite artwork is missing"}}
+    assert _needs_repair(bad_art, request)
+    assert "goomba" in describe_faults(bad_art)
+
+    bad_browser = {"built": True, "browser_probe": {"required": True, "probed": True,
+                    "passed": False, "reason": "ArrowRight did not move the player"}}
+    assert _needs_repair(bad_browser, request)
+    assert "ArrowRight" in describe_faults(bad_browser)
+
+    unavailable_browser = {"built": True,
+                           "art_validation": {"required": True, "passed": True},
+                           "browser_probe": {"required": True, "probed": False,
+                                             "passed": False, "environment": True,
+                                             "reason": "Chrome is unavailable"}}
+    assert not _needs_repair(unavailable_browser, request)
+    assert "not tested" not in describe_faults(unavailable_browser)
+    assert "Chrome is unavailable" in describe_faults(unavailable_browser)
+
+    missing_page = {"built": True,
+                    "art_validation": {"required": True, "passed": True},
+                    "browser_probe": {"required": True, "probed": False, "passed": False,
+                                      "environment": False, "reason": "index.html is missing"}}
+    assert _needs_repair(missing_page, request)
+
+
+@pytest.mark.asyncio
+async def test_real_browser_acceptance_loads_art_and_exercises_input(tmp_path):
+    if not _browser_executable():
+        pytest.skip("no system Chromium/Chrome is installed for a real-browser test")
+    write_files(tmp_path, _browser_fixture_files())
+    result = await probe_browser(tmp_path, "Build a Mario browser game", timeout=10)
+    assert result["probed"] is True, result
+    assert result["passed"] is True, result
+    assert result["player_x_after"] > result["player_x_before"]
+    assert set(result["visible_sprites"]) == set(GAME_SPRITE_IDS)
+    assert Path(result["screenshot"]).is_file()
+
+
+def test_project_manifest_keeps_earlier_assets_but_excludes_probe_screenshots(tmp_path):
+    write_files(tmp_path, {"index.html": GAME_HTML, "assets/sprites.svg": "<svg/>",
+                           "game.js": GAME_JS})
+    (tmp_path / "browser-preview.png").write_bytes(b"probe screenshot")
+    manifest = project_manifest(tmp_path)
+    paths = {row["path"] for row in manifest["files"]}
+    assert paths == {"index.html", "assets/sprites.svg", "game.js"}
+    assert manifest["count"] == 3
 
 
 def test_a_page_is_not_sent_to_node_just_because_it_has_a_script(tmp_path):

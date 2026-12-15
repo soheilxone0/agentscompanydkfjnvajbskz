@@ -46,8 +46,10 @@ Answer ONLY with JSON:
  "install":["exact PyPI package name you must actually have to verify your work"],
  "build":false}}
 
-Set "build" to true ONLY when the deliverable is software: a game, a page, an
-app, a script. A document, a plan or a strategy is not a build.
+Set "build" to true when the founder's requested deliverable is software: a
+game, a page, an app, a script. A document, a plan or a strategy is not a build.
+The system enforces the founder's scope; this field cannot cancel an explicit
+software request or add an unrequested build to a document request.
 
 Rules:
 - Leave any list empty when the work does not need it. An empty answer is normal.
@@ -95,7 +97,7 @@ DOCUMENT_NOUNS = (
     "whitepaper", "brief", "plan", "strategy", "proposal", "forecast",
     "assessment", "summary", "article", "essay", "guide", "handbook",
     "گزارش", "تحقیق", "پژوهش", "تحلیل", "مطالعه", "بررسی", "نقشه راه",
-    "پیش‌بینی", "خلاصه", "مقاله", "راهنما", "سند",
+    "پیش‌بینی", "خلاصه", "مقاله", "راهنما", "سند", "پروپوزال", "پیشنهاد",
 )
 
 SOFTWARE_NOUNS = (
@@ -109,13 +111,14 @@ SOFTWARE_NOUNS = (
 
 
 def wants_software(request: str) -> bool:
-    """Is software the thing being delivered, so a build is even allowed?
+    """Whether the founder's deliverable is software, so the system must build it.
 
-    This does not force a build; it only refuses one. The planner still has to
-    ask for it. What it stops is the reverse error, seen in a real run: a
-    market report on fruit yogurt was blocked for six attempts while
-    Engineering built a driving game nobody asked for, and every unit spent
-    the round looking up ffmpeg releases.
+    This is the scope gate: it prevents unrelated research plans from inventing
+    work, while also preventing a planner from vetoing a game/app explicitly
+    requested by the founder. It fixes both sides of a real failure: a market
+    report on fruit yogurt was blocked while Engineering built an unrequested
+    driving game, and a requested game was later reduced to prose because the
+    planner returned ``build: false``.
 
     The first deliverable noun in the request wins. When the request names no
     deliverable at all -- "مرحله اول سوپرماریو رو بساز" -- the answer is yes,
@@ -165,6 +168,7 @@ async def plan_research(llm, *, unit: str, context: str, budget=None,
                         project_id: Optional[str] = None,
                         allow_software_for: Optional[str] = None) -> Dict[str, List[str]]:
     """Ask the agent what it lacks. A failure here is not a project failure."""
+    allow_software = wants_software(allow_software_for or "")
     prompt = PLANNER_INSTRUCTION.format(
         unit=unit, max_queries=MAX_QUERIES, max_reads=MAX_READS,
         max_software=MAX_SOFTWARE, max_installs=MAX_INSTALLS,
@@ -176,15 +180,17 @@ async def plan_research(llm, *, unit: str, context: str, budget=None,
                                   kind="research_plan", retries=0)
     except Exception as exc:
         logger.info("Research planning failed (%s); continuing without it", type(exc).__name__)
-        return {"queries": [], "pages": [], "software": [], "install": [], "build": False}
+        # Research is optional; producing the requested software is not. The
+        # planner cannot veto an implementation that the founder explicitly
+        # asked for, even when its own research call fails.
+        return {"queries": [], "pages": [], "software": [], "install": [], "build": allow_software}
     if budget is not None:
         budget.tokens += response.tokens_in + response.tokens_out
         budget.turns += 1
     if response.error:
         logger.info("Research planning returned an error (%s)", safe_model_error(response.error))
-        return {"queries": [], "pages": [], "software": [], "install": [], "build": False}
+        return {"queries": [], "pages": [], "software": [], "install": [], "build": allow_software}
     data = parse_json(response.text, {})
-    allow_software = wants_software(allow_software_for or "")
     return {
         "queries": _clean_list(data, "queries", MAX_QUERIES),
         "pages": _clean_list(data, "pages", MAX_READS, max_len=500),
@@ -192,15 +198,17 @@ async def plan_research(llm, *, unit: str, context: str, budget=None,
         # software gets to spend the round looking up releases and packages.
         "software": _clean_list(data, "software", MAX_SOFTWARE) if allow_software else [],
         "install": _clean_list(data, "install", MAX_INSTALLS, max_len=100) if allow_software else [],
-        # Building is never the model's decision to make alone: it must be a
-        # software request and the plan must still say build.
-        "build": bool(data.get("build")) and allow_software,
+        # The founder's request is authoritative: a planner may request a build
+        # for research, but it cannot veto software that the founder explicitly
+        # asked the company to produce.
+        "build": allow_software,
     }
 
 
 async def gather(plan: Dict[str, List[str]], *, db=None, llm=None, request: str = "",
                  budget=None, agent_id: str = "", project_id: str = "",
-                 reference: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                 reference: Optional[Dict[str, Any]] = None,
+                 revision_feedback: str = "", existing_source: str = "") -> Dict[str, Any]:
     """Run the plan for real. Every failure is skipped, never fatal."""
     evidence: List[Dict[str, Any]] = []
     sources: List[Dict[str, Any]] = []
@@ -282,7 +290,8 @@ async def gather(plan: Dict[str, List[str]], *, db=None, llm=None, request: str 
                 built = await generate_project(
                     llm, request, workdir=workdir,
                     budget=budget, agent_id=agent_id, project_id=project_id,
-                    reference=reference)
+                    reference=reference, revision_feedback=revision_feedback,
+                    existing_source=existing_source)
                 if built.get("built"):
                     # Measure the render against the reference, if one was
                     # given. The number is what the reviewer sees, so "make it
@@ -301,12 +310,33 @@ async def gather(plan: Dict[str, List[str]], *, db=None, llm=None, request: str 
             built = {"built": False, "reason": f"{type(exc).__name__}"}
             errors.append(f"build:{type(exc).__name__}")
 
+    build_ok = bool(built and built.get("built") and (built.get("build") or {}).get("ok", True))
+    if built:
+        from .software_acceptance import browser_is_required, is_game_request
+        art = built.get("art_validation") or {}
+        browser = built.get("browser_probe") or {}
+        if is_game_request(request) and art.get("required") is not True:
+            art = {"required": True, "passed": False,
+                   "reason": "game-art validation evidence is missing", "missing": []}
+            built["art_validation"] = art
+        elif art.get("required"):
+            build_ok = build_ok and art.get("passed") is True
+        if browser_is_required(request) and browser.get("required") is not True:
+            browser = {"required": True, "probed": False, "passed": False, "environment": False,
+                       "reason": "real browser acceptance evidence is missing"}
+            built["browser_probe"] = browser
+        if is_game_request(request):
+            build_ok = build_ok and art.get("required") is True and art.get("passed") is True
+        if browser_is_required(request):
+            build_ok = (build_ok and browser.get("required") is True
+                        and browser.get("probed") is True and browser.get("passed") is True)
+        elif browser.get("required"):
+            build_ok = build_ok and browser.get("probed") is True and browser.get("passed") is True
     return {"sources": sources, "evidence": evidence, "software": software, "versions": versions,
             "installed": installed, "built": built,
             "errors": errors, "searched": len(plan.get("queries") or []),
             "read": len(evidence), "software_found": len(software),
-            "installed_count": len(installed),
-            "build_ok": bool(built and built.get("built") and (built.get("build") or {}).get("ok", True))}
+            "installed_count": len(installed), "build_ok": build_ok}
 
 
 def render(evidence: Dict[str, Any]) -> str:
@@ -325,6 +355,18 @@ def render(evidence: Dict[str, Any]) -> str:
             f"disk is evidence about the version, not proof it works in their setup.")
     built = evidence.get("built")
     if built:
+        art = built.get("art_validation") or {}
+        if art.get("required"):
+            parts.append(f"[A] ORIGINAL GAME ART: {'PASS' if art.get('passed') else 'FAIL'}; "
+                         f"asset {art.get('path') or 'unknown'}; "
+                         f"symbols: {', '.join(art.get('symbols') or [])}; "
+                         f"missing: {', '.join(art.get('missing') or []) or 'none'}.")
+        browser = built.get("browser_probe") or {}
+        if browser.get("required"):
+            parts.append(f"[BROWSER] REAL BROWSER: {'PASS' if browser.get('passed') else 'FAIL'}; "
+                         f"{browser.get('reason') or 'no result'}; "
+                         f"title: {browser.get('title') or '(none)'}; "
+                         f"screenshot: {browser.get('screenshot') or '(none)'}.")
         visual = built.get("visual_match") or {}
         if visual.get("score") is not None:
             parts.append(

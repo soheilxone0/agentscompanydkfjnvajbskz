@@ -16,6 +16,8 @@ pypdfium2>=4.0            # render scanned PDF pages for OCR
 mutagen>=1.47             # audio/video container metadata (duration, codecs)
 cryptography>=42.0
 python-multipart>=0.0.9
+# Real browser acceptance for generated browser software (system or Playwright-managed browser).
+playwright>=1.50,<2
 # Process-tree CPU and memory measurement for founder resource controls.
 psutil>=5.9,<8
 

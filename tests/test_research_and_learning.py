@@ -61,6 +61,7 @@ async def test_the_plan_is_bounded(company):
     assert len(plan["queries"]) == research_loop.MAX_QUERIES
     assert len(plan["pages"]) == research_loop.MAX_READS
     assert len(plan["software"]) == research_loop.MAX_SOFTWARE
+    assert plan["build"] is True, "the research planner cannot veto the founder's software request"
 
     # For a report the same greedy answer must not spend the round on software.
     document = await research_loop.plan_research(
@@ -79,6 +80,58 @@ async def test_a_broken_planner_never_fails_the_unit(company):
 
     plan = await research_loop.plan_research(Explodes(), unit="Legal", context="x")
     assert plan == {"queries": [], "pages": [], "software": [], "install": [], "build": False}
+
+
+@pytest.mark.asyncio
+async def test_a_broken_research_planner_cannot_cancel_a_requested_game_build(company):
+    class Explodes:
+        async def chat(self, messages, **kwargs):
+            raise RuntimeError("planner unavailable")
+
+    plan = await research_loop.plan_research(
+        Explodes(), unit="Engineering", context="Build a platform game",
+        allow_software_for="Build a platform game that runs in a browser")
+    assert plan["build"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_research_planner_cannot_veto_a_requested_game_build(company):
+    from ai_company.core.llm import LLMResponse
+
+    class Veto:
+        async def chat(self, messages, **kwargs):
+            return LLMResponse(text='{"queries":[],"pages":[],"software":[],"install":[],"build":false}',
+                               tokens_in=1, tokens_out=1)
+
+    plan = await research_loop.plan_research(
+        Veto(), unit="Engineering", context="Build a platform game",
+        allow_software_for="Build a platform game that runs in a browser")
+    assert plan["build"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_browser_game_fails_closed_without_art_and_browser_evidence(company, monkeypatch):
+    import ai_company.core.build_lab as build_lab
+
+    async def fake_generate(*_args, **_kwargs):
+        return {"built": True, "files": [{"path": "index.html"}], "count": 1,
+                "runtime": {"kind": "static"}, "build": {"ran": False}}
+
+    monkeypatch.setattr(build_lab, "generate_project", fake_generate)
+    monkeypatch.setattr(build_lab, "render_preview", lambda _workdir: None)
+    evidence = await research_loop.gather(
+        {"queries": [], "pages": [], "software": [], "install": [], "build": True},
+        db=company["service"].db, llm=object(), project_id="browser-game-missing-proof",
+        request="Build a playable Mario game that runs in a browser")
+
+    assert evidence["built"]["art_validation"]["required"] is True
+    assert evidence["built"]["art_validation"]["passed"] is False
+    assert evidence["built"]["browser_probe"]["required"] is True
+    assert evidence["built"]["browser_probe"]["passed"] is False
+    assert evidence["build_ok"] is False
+    rendered = research_loop.render(evidence)
+    assert "ORIGINAL GAME ART: FAIL" in rendered
+    assert "REAL BROWSER: FAIL" in rendered
 
 
 def test_evidence_is_rendered_with_citation_ids_and_a_warning():

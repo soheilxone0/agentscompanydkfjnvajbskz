@@ -249,6 +249,144 @@ class DepartmentalRun:
             owners = [stages[-1]]
         return any(s.get("key") == stage.get("key") for s in owners)
 
+    def _software_build_required(self, stage: Dict[str, Any]) -> bool:
+        """The founder's software request, not a planner's preference, owns a build."""
+        from ..core.research_loop import wants_software
+        return wants_software(self.project.goal or "") and self._owns_build(stage)
+
+    def _build_gate_issue(self, stage: Dict[str, Any]) -> str:
+        if not self._software_build_required(stage):
+            return ""
+        build = stage.get("build") or {}
+        if not build.get("built") or not build.get("files"):
+            return str(build.get("run_text") or "No executable project files were produced.")
+        if build.get("ok") is not True:
+            return str(build.get("run_text") or "The software acceptance checks did not pass.")
+        from ..core.software_acceptance import browser_is_required, is_game_request
+        art = build.get("art_validation") or {}
+        browser = build.get("browser_probe") or {}
+        if is_game_request(self.project.goal or "") and (
+                art.get("required") is not True or art.get("passed") is not True):
+            missing = ", ".join(art.get("missing") or [])
+            return str(art.get("reason") or
+                       ("Required original sprite art is missing" + (f": {missing}" if missing else ".")))
+        if browser_is_required(self.project.goal or "") and (
+                browser.get("required") is not True or browser.get("probed") is not True
+                or browser.get("passed") is not True):
+            return str(browser.get("reason") or "Real browser acceptance was not executed and passed.")
+        return ""
+
+    def _browser_environment_limit(self, stage: Dict[str, Any]) -> str:
+        from ..core.software_acceptance import browser_is_required
+        if not browser_is_required(self.project.goal or ""):
+            return ""
+        build = stage.get("build") or {}
+        browser = build.get("browser_probe") or {}
+        if browser.get("environment") is not True:
+            return ""
+        return str(browser.get("reason") or "Real browser acceptance was not executable in this environment.")
+
+    def _project_acceptance_issue(self) -> str:
+        from ..core.research_loop import wants_software
+        if not wants_software(self.project.goal or ""):
+            return ""
+        owner = next((stage for stage in self.state.get("stages", [])
+                      if self._owns_build(stage)), None)
+        if owner is None:
+            return "No implementation unit was assigned to produce the requested software."
+        return self._build_gate_issue(owner)
+
+    def _build_request(self, stage: Dict[str, Any], approved_input: str) -> str:
+        from ..core.software_acceptance import is_game_request
+        parts = [
+            "AUTHORITATIVE FOUNDER REQUEST (implement this; do not merely describe it):\n"
+            + (self.project.goal or ""),
+            "APPROVED INPUT FROM THE PRECEDING DESIGN/ART UNIT:\n" + (approved_input or "")[:6000],
+        ]
+        if is_game_request(self.project.goal or ""):
+            parts.append(
+                "FOUNDER FOLLOW-UP: the prior delivery had no actual game files or art. "
+                "Deliver the playable game as real files, with original visible sprite artwork; "
+                "do not replace named characters and objects with plain colored rectangles. "
+                "The original sprite-art acceptance rules are part of this request."
+            )
+        return "\n\n".join(parts)
+
+    def _record_build_result(self, stage: Dict[str, Any], evidence: Dict[str, Any]) -> Dict[str, Any]:
+        built = evidence.get("built") or {}
+        build = built.get("build") or {}
+        inspection = built.get("inspection") or {}
+        art = built.get("art_validation") or {}
+        browser = built.get("browser_probe") or {}
+        files = [str(row.get("path")) for row in (built.get("files") or [])
+                 if isinstance(row, dict) and row.get("path")]
+        from ..core.software_acceptance import browser_is_required, is_game_request
+        game_required = is_game_request(self.project.goal or "")
+        browser_required = browser_is_required(self.project.goal or "")
+        okay = bool(evidence.get("build_ok")) and bool(built.get("built"))
+        if self._software_build_required(stage) and not files:
+            okay = False
+        if game_required and (art.get("required") is not True or art.get("passed") is not True):
+            okay = False
+        if art.get("required") and art.get("passed") is not True:
+            okay = False
+        if browser_required and (browser.get("required") is not True
+                                 or browser.get("probed") is not True
+                                 or browser.get("passed") is not True):
+            okay = False
+        if not built.get("built"):
+            run_text = "Build failed: " + str(built.get("reason") or "no files were produced")
+        elif browser_required and (browser.get("probed") is not True or browser.get("passed") is not True):
+            run_text = "Browser acceptance failed: " + str(browser.get("reason") or "not tested")
+        elif game_required and (art.get("required") is not True or art.get("passed") is not True):
+            run_text = "Game-art acceptance failed: " + str(art.get("reason") or "sprite sheet incomplete")
+        elif art.get("required") and art.get("passed") is not True:
+            run_text = "Game-art acceptance failed: " + str(art.get("reason") or "sprite sheet incomplete")
+        elif build.get("ran"):
+            run_text = f"Build command ran; exit={build.get('exit_code')}"
+        elif browser.get("passed"):
+            run_text = "Real browser load and interaction passed"
+        else:
+            run_text = str((inspection.get("probe") or {}).get("verdict") or
+                           inspection.get("verdict") or "built and inspected")
+        record = {
+            "ok": okay,
+            "built": bool(built.get("built")),
+            "files": files,
+            "count": built.get("count", len(files)),
+            "run_text": run_text,
+            "reason": str(built.get("reason") or ""),
+            "build": {k: build.get(k) for k in ("ran", "ok", "exit_code", "reason")},
+            "inspection": {k: inspection.get(k) for k in ("inspected", "verdict", "title")},
+            "art_validation": art,
+            "browser_probe": browser,
+        }
+        stage["build"] = record
+        self.checkpoint()
+        return record
+
+    async def _build_software_again(self, stage: Dict[str, Any], previous_text: str,
+                                    feedback: str) -> tuple:
+        """Rebuild the real files with the same producer and the exact last finding."""
+        from ..core import research_loop
+        from ..core.build_lab import _files_block, workspace_root
+        from ..core.llm import build_llm
+
+        agent = self._agent(stage["producer"])
+        cfg = self.engine._model_config(agent, self.project)
+        llm = build_llm(self.service.settings, cfg, db=self.db)
+        workdir = workspace_root(self.db, self.project.project_id)
+        existing_source = _files_block(workdir, limit=10_000) if any(workdir.iterdir()) else ""
+        evidence = await research_loop.gather(
+            {"queries": [], "pages": [], "software": [], "install": [], "build": True},
+            db=self.db, llm=llm,
+            request=self._build_request(stage, previous_text), budget=self.budget,
+            agent_id=agent.agent_id, project_id=self.project.project_id,
+            reference=self._visual_reference(), revision_feedback=feedback,
+            existing_source=existing_source)
+        self._record_build_result(stage, evidence)
+        return research_loop.render(evidence), research_loop.citation_rows(evidence)
+
     def _visual_reference(self) -> Optional[Dict[str, Any]]:
         """The measured look of the founder's reference image, if one is set.
 
@@ -278,12 +416,14 @@ class DepartmentalRun:
         same budget, and silently skipped when disabled or when the planner
         returns nothing. A failure here must never end the project.
         """
-        if not getattr(self.service.settings, "agent_research", True):
-            return "", []
         from ..core import research_loop
         from ..core.llm import build_llm
         from ..core.llm import resolve_model_config
         try:
+            if not getattr(self.service.settings, "agent_research", True):
+                if self._software_build_required(stage):
+                    return await self._build_software_again(stage, previous_text, "")
+                return "", []
             agent = self._agent(stage["producer"])
             cfg = self.engine._model_config(agent, self.project)
             llm = build_llm(self.service.settings, cfg, db=self.db)
@@ -297,6 +437,11 @@ class DepartmentalRun:
                 # market report on fruit yogurt, and six build attempts later
                 # the project was blocked on a driving game nobody asked for.
                 allow_software_for=self.project.goal)
+            # A software request always needs an implementation. The research
+            # model may decide which facts to look up, but it cannot silently
+            # turn the founder's requested game into a document-only project.
+            if self._software_build_required(stage):
+                plan["build"] = True
             if not any(plan.values()):
                 return "", []
             # Building the software is one unit's job, not every unit's. Nine
@@ -306,46 +451,24 @@ class DepartmentalRun:
             # review what it built.
             if plan.get("build") and not self._owns_build(stage):
                 plan["build"] = False
+            build_request = self._build_request(stage, previous_text) if plan.get("build") else self.project.goal
             evidence = await research_loop.gather(
-                plan, db=self.db, llm=llm, request=self.project.goal,
+                plan, db=self.db, llm=llm, request=build_request,
                 budget=self.budget, agent_id=agent.agent_id,
                 project_id=self.project.project_id,
                 reference=self._visual_reference() if plan.get("build") else None)
             block = research_loop.render(evidence)
             built = evidence.get("built") or {}
-            if built:
-                build = built.get("build") or {}
-                probe = (built.get("inspection") or {}).get("probe") or {}
-                # A page is not "failed" because node cannot run it; the probe
-                # is what says whether it works. Reporting a healthy page as a
-                # failed run is a lie the founder would read in the room.
-                if not built.get("built"):
-                    ok, run_text = False, f"ساخته نشد — {built.get('reason','')}"
-                elif build.get("ran"):
-                    ok = bool(build.get("ok"))
-                    run_text = f"اجرا شد، خروج {build.get('exit_code')}"
-                elif probe.get("probed"):
-                    scene = probe.get("scene") or "بدون سنجش صحنه"
-                    ok = bool(probe.get("ran")) and "nearly empty" not in scene
-                    run_text = f"صفحه بررسی شد — {probe.get('verdict','')}؛ {scene}"
-                    if not ok:
-                        # Say what is actually wrong, not just "failed".
-                        run_text += (" — یعنی فقط یک شیء روی زمینهٔ خالی رسم شده، "
-                                     "دنیای بازی ساخته نشده")
-                else:
-                    ok, run_text = True, "صفحه ساخته شد (اجرا ندارد؛ بازرسی شد)"
+            if plan.get("build"):
+                record = self._record_build_result(stage, evidence)
                 await self.engine._emit(
-                    "build.completed" if ok else "build.failed",
+                    "build.completed" if record["ok"] else "build.failed",
                     project_id=self.project.project_id,
-                    message=(f"{stage['name']}: پروژه ساخته شد — {built.get('count')} فایل روی دیسک، "
-                             f"{run_text}"
-                             if built.get("built") else
-                             f"{stage['name']}: ساخت انجام نشد — {built.get('reason','')}"),
-                    payload={"stage": stage.get("key"),
-                             "files": [f["path"] for f in built.get("files", [])],
-                             "build": built.get("build"), "inspection": built.get("inspection")})
-                stage["build"] = {"ok": ok, "run_text": run_text,
-                                  "files": [f["path"] for f in built.get("files", [])]}
+                    message=(f"{stage['name']}: {record['run_text']}"),
+                    payload={"stage": stage.get("key"), "files": record.get("files", []),
+                             "build": record.get("build"), "inspection": record.get("inspection"),
+                             "art_validation": record.get("art_validation"),
+                             "browser_probe": record.get("browser_probe")})
             self.state.setdefault("research", []).append({
                 "stage": stage.get("key"), "searched": evidence.get("searched"),
                 "read": evidence.get("read"), "software": evidence.get("software_found"),
@@ -369,6 +492,10 @@ class DepartmentalRun:
                                                 reason, exc_info=True)
             self.state.setdefault("research", []).append({
                 "stage": stage.get("key"), "skipped": True, "reason": reason})
+            if self._software_build_required(stage) and not stage.get("build"):
+                stage["build"] = {"ok": False, "built": False, "files": [],
+                                   "run_text": f"Mandatory software build did not run: {reason}",
+                                   "reason": reason}
             self.checkpoint()
             try:
                 await self.engine._emit(
@@ -621,6 +748,32 @@ class DepartmentalRun:
             else:
                 research_block = str(stage.get("research_block") or "")
                 research_citations = list(stage.get("research_citations") or [])
+            if self._software_build_required(stage):
+                if attempt > 1 or not stage.get("build"):
+                    build_block, build_citations = await self._build_software_again(
+                        stage, previous_text,
+                        feedback or "The prior attempt did not leave a verified game build.")
+                    research_block = "\n\n".join(part for part in (research_block, build_block) if part)
+                    research_citations.extend(build_citations)
+                environment_limit = self._browser_environment_limit(stage)
+                if environment_limit:
+                    raise GuardrailError(
+                        "Browser acceptance could not be executed in this environment: " + environment_limit)
+                build_issue = self._build_gate_issue(stage)
+                if build_issue:
+                    feedback = ("The actual software output failed its required build/art/browser check. "
+                                + build_issue + " Repair the files, rerun the same checks, and do not "
+                                "replace the game with a prose description.")
+                    stage["status"] = "needs_revision"
+                    stage["status_note"] = feedback
+                    self.checkpoint()
+                    await self.engine._emit(
+                        "department.build_blocked", project_id=self.project.project_id,
+                        agent_id=stage["producer"],
+                        message=f"{stage['name']}: فایل/آزمون بازی تأیید نشد",
+                        payload={"stage": stage.get("key"), "build": stage.get("build"),
+                                 "reason": build_issue})
+                    continue
             # The unit is told what the founder actually asked for. Without this
             # the deliverable was written from the discussion alone and came out
             # generic -- a Delivery plan that never named the product it was
@@ -637,9 +790,22 @@ class DepartmentalRun:
                 "next steps. Write as long as the work requires; length is not capped.\n"
                 f"Approved input from previous unit:\n{previous_text}{revision}{research_block}",
                 purpose="deliverable", reply_to=last)
+            artifact_content = extract_body(draft.message.text)
+            if self._software_build_required(stage) and (stage.get("build") or {}).get("ok"):
+                from ..core.build_lab import _files_block, workspace_root
+                build_dir = workspace_root(self.db, self.project.project_id)
+                source = _files_block(build_dir, limit=50_000)
+                proof = {
+                    "build": stage["build"].get("build"),
+                    "art_validation": stage["build"].get("art_validation"),
+                    "browser_probe": stage["build"].get("browser_probe"),
+                }
+                artifact_content += ("\n\n## Actual generated files from the project workspace\n\n"
+                                     + source + "\n\n## Objective build and browser evidence\n\n"
+                                     + json.dumps(proof, ensure_ascii=False, indent=2))
             artifact = Artifact(project_id=self.project.project_id, key=f"department_{stage['key']}",
                 title=f"{stage['name']} · v{attempt}", author=stage["producer"],
-                content=extract_body(draft.message.text),
+                content=artifact_content,
                 version=attempt, citations=(draft.message.metadata.get("citations", [])
                                             + research_citations))
             if not self.db.save_artifact_if_project_active(artifact):
@@ -787,6 +953,9 @@ class DepartmentalRun:
     async def _approve_stage(self, stage: Dict[str, Any], artifact: Artifact,
                              reviews: List[Dict[str, Any]], room: Room) -> None:
         """Record an approval in one place, whichever path reached it."""
+        build_issue = self._build_gate_issue(stage)
+        if build_issue:
+            raise GuardrailError("Software acceptance gate is not verified: " + build_issue)
         manager = stage["manager"]
         stage["status"] = "approved"
         stage["approved_artifact_id"] = artifact.artifact_id
@@ -960,6 +1129,13 @@ class DepartmentalRun:
                     break
         except GuardrailError as exc:
             stop_reason = str(exc)
+        if not stop_reason:
+            from ..core.research_loop import wants_software
+            acceptance_issue = self._project_acceptance_issue()
+            if acceptance_issue:
+                stop_reason = "Software project acceptance was not verified: " + acceptance_issue
+            elif wants_software(self.project.goal or ""):
+                self.state["acceptance_verified"] = True
         if stop_reason:
             self.state["status"] = "needs_revision"
             self.project.status = ProjectStatus.REVIEW

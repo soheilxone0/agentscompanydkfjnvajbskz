@@ -16,7 +16,7 @@ import shutil
 import subprocess
 import sys
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -29,6 +29,113 @@ GOAL = (
 )
 REFERENCE = Path(__file__).resolve().parents[1] / "image-search" / "super-mario-bros-gameplay-screenshot-1-1-3.png"
 TIMEOUT_SECONDS = int(os.getenv("PROJECT_TIMEOUT_SECONDS", "2700"))
+OUTPUT_DIR = Path("/tmp/live-project-output")
+MAX_PACKAGE_FILES = 200
+MAX_PACKAGE_BYTES = 20_000_000
+
+
+def export_accepted_game(*, status: str, state: dict, build_dir: Path,
+                         output_dir: Path = OUTPUT_DIR, project_id: str = "") -> dict:
+    """Stage only a completed, objectively accepted game for the Actions artifact.
+
+    The evidence artifact is the company's database. The user-facing output
+    artifact is a separate folder rooted at index.html, with its actual local
+    art files and a concise, machine-readable acceptance report.
+    """
+    from ai_company.core.software_acceptance import browser_is_required, is_game_request
+
+    output_dir = Path(output_dir)
+    shutil.rmtree(output_dir, ignore_errors=True)
+    if status != "completed":
+        return {"exported": False, "reason": f"project status is {status or 'unknown'}"}
+    if (state or {}).get("acceptance_verified") is not True:
+        return {"exported": False, "reason": "the departmental run did not verify software acceptance"}
+
+    stages = (state or {}).get("stages") or []
+    engineering = [stage for stage in stages if stage.get("kind") == "other:engineering"]
+    candidates = engineering or [stage for stage in stages if isinstance(stage.get("build"), dict)]
+    owner = next((stage for stage in candidates if isinstance(stage.get("build"), dict)), None)
+    if owner is None:
+        return {"exported": False, "reason": "no accepted implementation build was recorded"}
+    build = owner.get("build") or {}
+    if build.get("ok") is not True or build.get("built") is not True:
+        return {"exported": False, "reason": str(build.get("run_text") or "the implementation build did not pass")}
+
+    art = build.get("art_validation") or {}
+    if is_game_request(GOAL) and (art.get("required") is not True or art.get("passed") is not True):
+        return {"exported": False, "reason": str(art.get("reason") or "original game-art validation did not pass")}
+    browser = build.get("browser_probe") or {}
+    if browser_is_required(GOAL) and (
+            browser.get("required") is not True or browser.get("probed") is not True
+            or browser.get("passed") is not True):
+        return {"exported": False, "reason": str(browser.get("reason") or "real browser acceptance did not pass")}
+
+    root = Path(build_dir).resolve()
+    manifest = build.get("files") or []
+    paths = []
+    total = 0
+    for row in manifest:
+        if not isinstance(row, dict) or not row.get("path"):
+            continue
+        rel = PurePosixPath(str(row["path"]).replace("\\", "/"))
+        if rel.is_absolute() or any(part in {"", ".", ".."} for part in rel.parts):
+            return {"exported": False, "reason": "the build manifest contains an unsafe file path"}
+        source = root.joinpath(*rel.parts)
+        if source.is_symlink() or not source.is_file():
+            return {"exported": False, "reason": f"a recorded build file is missing: {rel.as_posix()}"}
+        resolved = source.resolve()
+        if root not in resolved.parents:
+            return {"exported": False, "reason": f"a build file escaped its project folder: {rel.as_posix()}"}
+        total += source.stat().st_size
+        if len(paths) >= MAX_PACKAGE_FILES or total > MAX_PACKAGE_BYTES:
+            return {"exported": False, "reason": "the accepted project exceeds output-package limits"}
+        paths.append((rel, source))
+
+    names = {rel.as_posix() for rel, _ in paths}
+    if "index.html" not in names:
+        return {"exported": False, "reason": "the accepted game has no index.html entry point"}
+    if is_game_request(GOAL) and "assets/sprites.svg" not in names:
+        return {"exported": False, "reason": "the accepted game package does not include assets/sprites.svg"}
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    for rel, source in paths:
+        target = output_dir.joinpath(*rel.parts)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+
+    screenshot_src = root / "browser-preview.png"
+    screenshot_name = None
+    if screenshot_src.is_file() and not screenshot_src.is_symlink():
+        shutil.copy2(screenshot_src, output_dir / "browser-preview.png")
+        screenshot_name = "browser-preview.png"
+
+    report = {
+        "project_id": project_id,
+        "status": status,
+        "acceptance_verified": True,
+        "implementation_stage": owner.get("key"),
+        "game_art": {"passed": art.get("passed"), "symbols": art.get("symbols"),
+                     "missing": art.get("missing")},
+        "browser": {key: browser.get(key) for key in (
+            "required", "probed", "passed", "reason", "title", "visible_sprites",
+            "player_x_before", "player_x_after", "console_errors", "page_errors")},
+        "screenshot": screenshot_name,
+        "files": sorted(names),
+    }
+    (output_dir / "acceptance.json").write_text(
+        json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    (output_dir / "RUNNING.md").write_text(
+        "# World 1-1 browser game\n\n"
+        "Run a local static server from this directory, for example `python -m http.server 8000`, "
+        "then open `http://127.0.0.1:8000/` in a browser. Keep the relative `assets/` folder "
+        "next to `index.html`.\n\n"
+        "Controls: Left/Right Arrow to move; Space or Up Arrow to jump. On touch screens, "
+        "use the on-screen controls. `acceptance.json` records the automated checks; "
+        "`browser-preview.png` is included when the real-browser probe saved a screenshot.\n",
+        encoding="utf-8")
+    return {"exported": True, "output_dir": str(output_dir),
+            "files": sorted(names), "count": len(paths), "bytes": total,
+            "screenshot": screenshot_name}
 
 
 def summary(markdown: str) -> None:
@@ -40,6 +147,7 @@ def summary(markdown: str) -> None:
 
 
 async def main() -> int:
+    shutil.rmtree(OUTPUT_DIR, ignore_errors=True)
     from ai_company.core.config import get_settings
     from ai_company.core.db import get_db
     from ai_company.runtime.company_service import CompanyService
@@ -120,6 +228,7 @@ async def main() -> int:
         summary(f"- (could not read the message log: {type(exc).__name__})")
 
     state = (getattr(finished, "metadata", {}) or {}).get("departmental", {})
+    summary(f"**Departmental software acceptance verified:** {state.get('acceptance_verified') is True}\n")
     rows = ["| Unit | Status | Attempts | Artifact |", "|---|---|---|---|"]
     for stage in state.get("stages") or []:
         rows.append(f"| {stage.get('name')} | {stage.get('status')} | {stage.get('attempts')} "
@@ -151,8 +260,16 @@ async def main() -> int:
             for reason in (review.get("gate_reasons") or [])[:6]:
                 summary(f"- gate: {reason}")
 
-    build_dir = Path(str(settings.data_dir)) / "builds" / project.project_id
-    files = sorted(p.name for p in build_dir.glob("*") if p.is_file()) if build_dir.exists() else []
+    from ai_company.core.build_lab import workspace_root
+    build_dir = workspace_root(db, project.project_id)
+    files = sorted(
+        path.relative_to(build_dir).as_posix()
+        for path in build_dir.rglob("*")
+        if path.is_file() and not path.is_symlink()
+        and "node_modules" not in path.parts
+        and path.name not in {"browser-preview.png", "preview.png", "frame.png"}
+        and not any(part.startswith(".") for part in path.relative_to(build_dir).parts)
+    )
     summary(f"\n**Build files:** {', '.join(files) or 'none'}\n")
 
     # Photograph the game and measure it against the founder's reference.
@@ -198,8 +315,19 @@ async def main() -> int:
             score_line = f"could not be measured ({type(exc).__name__}: {exc})"
 
     summary(f"\n**Visual match summary:** {score_line}\n")
+    package = export_accepted_game(status=status, state=state, build_dir=build_dir,
+                                   output_dir=OUTPUT_DIR, project_id=project.project_id)
+    if package.get("exported"):
+        summary(f"\n**Game package:** accepted output staged at `{package['output_dir']}` "
+                f"({package['count']} project files, {package['bytes']} bytes).\n")
+        summary("**Package contents:** " + ", ".join(package["files"]) + "\n")
+        if package.get("screenshot"):
+            summary("**Browser screenshot:** " + package["screenshot"] + "\n")
+    else:
+        summary("\n**Game package:** not created — " + str(package.get("reason")) + "\n")
     db.close()
-    return 0 if status == "completed" else 1
+    return 0 if status == "completed" and state.get("acceptance_verified") is True \
+        and package.get("exported") is True else 1
 
 
 if __name__ == "__main__":

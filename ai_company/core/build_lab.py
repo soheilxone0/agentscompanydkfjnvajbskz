@@ -31,6 +31,9 @@ import time
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional
 
+from .software_acceptance import (browser_is_required, is_game_request,
+                                  probe_browser, validate_game_art)
+
 MAX_FILES = 200
 MAX_FILE_BYTES = 2_000_000
 MAX_TOTAL_BYTES = 20_000_000
@@ -95,6 +98,41 @@ def write_files(root: Path, files: Dict[str, str]) -> Dict[str, Any]:
                         "bytes": len(content.encode("utf-8")),
                         "lines": content.count("\n") + 1})
     return {"files": written, "count": len(written), "bytes": total}
+
+
+def project_manifest(root: Path) -> Dict[str, Any]:
+    """Describe the complete current project tree, not only the last patch.
+
+    Repairs may return only the changed file set while retaining earlier valid
+    files. Reporting the full tree keeps reviewers and the output packager from
+    omitting a sprite sheet or entry file that was carried forward.
+    """
+    root = Path(root).resolve()
+    excluded_dirs = {"node_modules", ".git", "__pycache__", ".venv", ".pytest_cache"}
+    diagnostic_files = {"browser-preview.png", "preview.png", "frame.png"}
+    text_extensions = {".html", ".htm", ".js", ".mjs", ".css", ".json", ".py", ".md", ".svg", ".txt"}
+    files = []
+    total = 0
+    for path in sorted(root.rglob("*")):
+        if (not path.is_file() or path.is_symlink() or path.name.startswith(".")
+                or path.name in diagnostic_files or excluded_dirs.intersection(path.parts)):
+            continue
+        size = path.stat().st_size
+        total += size
+        if size > MAX_FILE_BYTES:
+            raise BuildError(f"{path.relative_to(root)} is larger than {MAX_FILE_BYTES} bytes")
+        if len(files) >= MAX_FILES:
+            raise BuildError(f"The project contains more than {MAX_FILES} files")
+        if total > MAX_TOTAL_BYTES:
+            raise BuildError("The complete project tree is too large to package")
+        row = {"path": path.relative_to(root).as_posix(), "bytes": size}
+        if path.suffix.lower() in text_extensions:
+            try:
+                row["lines"] = len(path.read_text(encoding="utf-8", errors="ignore").splitlines()) + 1
+            except OSError:
+                pass
+        files.append(row)
+    return {"files": files, "count": len(files), "bytes": total}
 
 
 def detect_runtime(files: List[str]) -> Dict[str, Any]:
@@ -241,10 +279,43 @@ Rules:
   Every element the founder named must appear on screen.
 """
 
+GAME_ART_INSTRUCTION = """GAME ART IS A DELIVERABLE, NOT A PROMISE.
+
+The founder has explicitly objected to a game made from plain colored boxes.
+Create original, locally stored sprite art; do not fetch copyrighted or remote
+assets and do not substitute a red rectangle for a character.
+
+Required file: `assets/sprites.svg`. It must contain drawable SVG symbols with
+these exact IDs: `mario`, `goomba`, `coin`, `brick`, `question-block`, and
+`pipe`. Give the player and enemy recognizable silhouettes and details, and
+use the SVG symbols visibly in the running game with `<svg><use
+href="assets/sprites.svg#ID"></use></svg>` (with the actual symbol ID in each
+reference). Make the sky/ground and level layout visually composed, not an
+empty field behind the sprites.
+
+Render the HUD as visible HTML text so the browser check can read the four
+founder-requested labels `MARIO`, `SCORE`, `WORLD 1-1`, and `TIME`.
+
+For an actual browser acceptance check, expose
+`window.__GAME_TEST__ = { ready: true, getState: () => ({ playerX: ... }) }`.
+`playerX` must report the player's current horizontal position and ArrowRight
+must move it. Keep the hook honest: it must read the live game state.
+"""
+
+
+async def _inspect_project_output(workdir: Path, runtime: Dict[str, Any], request: str):
+    inspection = inspect_static(workdir, runtime)
+    if runtime.get("kind") == "static" and inspection.get("has_canvas"):
+        inspection["probe"] = probe_game(workdir)
+    art_validation = validate_game_art(workdir, request)
+    browser_probe = await probe_browser(workdir, request)
+    return inspection, art_validation, browser_probe
+
 
 async def generate_project(llm, request: str, *, workdir: Path, budget=None,
                            agent_id: str = "", project_id: str = "",
-                           reference: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                           reference: Optional[Dict[str, Any]] = None,
+                           revision_feedback: str = "", existing_source: str = "") -> Dict[str, Any]:
     """Have a model write a real file set, then build and run it.
 
     Returns evidence a reviewer can act on: what was written, whether the build
@@ -254,7 +325,13 @@ async def generate_project(llm, request: str, *, workdir: Path, budget=None,
     """
     from .llm import call_llm, parse_json
 
-    prompt = BUILDER_INSTRUCTION.format(request=(request or "")[:4000], max_files=MAX_FILES)
+    prompt = BUILDER_INSTRUCTION.format(request=(request or "")[:12000], max_files=MAX_FILES)
+    if is_game_request(request):
+        prompt += "\n" + GAME_ART_INSTRUCTION
+    if revision_feedback:
+        prompt += "\n\nPRIOR REVIEW/TEST FINDINGS THAT MUST BE FIXED:\n" + revision_feedback[:5000]
+    if existing_source:
+        prompt += "\n\nCURRENT GENERATED FILES TO REVISE (keep and repair, do not ignore):\n" + existing_source[:12000]
     if reference:
         from .visual_target import art_direction
         prompt += "\n" + art_direction(reference)
@@ -281,14 +358,17 @@ async def generate_project(llm, request: str, *, workdir: Path, budget=None,
     except BuildError as exc:
         return {"built": False, "reason": str(exc), "files_offered": len(files)}
 
-    runtime = detect_runtime([f["path"] for f in written["files"]])
+    try:
+        manifest = project_manifest(workdir)
+    except BuildError as exc:
+        return {"built": False, "reason": str(exc), "files_offered": len(files)}
+    runtime = detect_runtime([f["path"] for f in manifest["files"]])
     build = run_build(workdir, runtime)
-    inspection = inspect_static(workdir, runtime)
-    if runtime.get("kind") == "static" and (inspection.get("has_script") or inspection.get("has_canvas")):
-        inspection["probe"] = probe_game(workdir)
-    result = {"built": True, "files": written["files"], "count": written["count"],
-              "bytes": written["bytes"], "runtime": runtime, "build": build,
-              "inspection": inspection,
+    inspection, art_validation, browser_probe = await _inspect_project_output(workdir, runtime, request)
+    result = {"built": True, "files": manifest["files"], "count": manifest["count"],
+              "bytes": manifest["bytes"], "runtime": runtime, "build": build,
+              "inspection": inspection, "art_validation": art_validation,
+              "browser_probe": browser_probe,
               "how_to_run": str(data.get("how_to_run") or "")[:200]}
 
     # Repair, rather than asking again with the same words. A real model given
@@ -297,11 +377,13 @@ async def generate_project(llm, request: str, *, workdir: Path, budget=None,
     # that could act on it.
     repairs = []
     for _ in range(MAX_REPAIRS):
-        if not _needs_repair(result):
+        if not _needs_repair(result, request):
             break
         faults_before = describe_faults(result)
         repair_prompt = REPAIR_INSTRUCTION.format(
             faults=faults_before, files_block=_files_block(workdir))
+        if is_game_request(request):
+            repair_prompt += "\n" + GAME_ART_INSTRUCTION
         try:
             reply = await call_llm(llm, [{"role": "user", "content": repair_prompt}],
                                    temperature=0.2, max_tokens=8000, json_mode=True,
@@ -326,14 +408,19 @@ async def generate_project(llm, request: str, *, workdir: Path, budget=None,
         except BuildError as exc:
             repairs.append({"applied": False, "reason": str(exc)})
             break
-        runtime = detect_runtime([f["path"] for f in written["files"]])
+        try:
+            manifest = project_manifest(workdir)
+        except BuildError as exc:
+            repairs.append({"applied": True, "reason": str(exc)})
+            result.update({"built": False, "reason": str(exc)})
+            break
+        runtime = detect_runtime([f["path"] for f in manifest["files"]])
         build = run_build(workdir, runtime)
-        inspection = inspect_static(workdir, runtime)
-        if runtime.get("kind") == "static" and (inspection.get("has_script") or inspection.get("has_canvas")):
-            inspection["probe"] = probe_game(workdir)
-        result = {"built": True, "files": written["files"], "count": written["count"],
-                  "bytes": written["bytes"], "runtime": runtime, "build": build,
-                  "inspection": inspection,
+        inspection, art_validation, browser_probe = await _inspect_project_output(workdir, runtime, request)
+        result = {"built": True, "files": manifest["files"], "count": manifest["count"],
+                  "bytes": manifest["bytes"], "runtime": runtime, "build": build,
+                  "inspection": inspection, "art_validation": art_validation,
+                  "browser_probe": browser_probe,
                   "how_to_run": str(patch.get("how_to_run") or result["how_to_run"])[:200]}
         # Record what was wrong *before* the repair. Describing the result
         # afterwards reported "no specific fault was recorded" on a repair
@@ -346,10 +433,20 @@ async def generate_project(llm, request: str, *, workdir: Path, budget=None,
     return result
 
 
-def _needs_repair(result: Dict[str, Any]) -> bool:
-    """True when the artifact is written but the world it paints is not there."""
+def _needs_repair(result: Dict[str, Any], request: str = "") -> bool:
+    """True when a model-correctable build or acceptance check fails."""
     if not result.get("built"):
         return False
+    art = result.get("art_validation") or {}
+    if is_game_request(request) and art.get("passed") is not True:
+        return True
+    browser = result.get("browser_probe") or {}
+    # Missing browser infrastructure is an environment limit, not a code fault
+    # for the producer to retry. A page that never reached the browser for a
+    # project-side reason (for example, missing index.html) remains repairable.
+    if browser_is_required(request) and browser.get("environment") is not True:
+        if browser.get("probed") is not True or browser.get("passed") is not True:
+            return True
     build = result.get("build") or {}
     if build.get("ran") and not build.get("ok"):
         return True
@@ -434,6 +531,15 @@ def describe_faults(result: Dict[str, Any]) -> str:
         faults.append("A canvas exists but the script could not be probed at all.")
     for err in (inspection.get("errors") or [])[:3]:
         faults.append(str(err)[:300])
+    art = result.get("art_validation") or {}
+    if art.get("required") and art.get("passed") is not True:
+        reason = str(art.get("reason") or "sprite sheet did not pass validation")
+        missing = ", ".join(str(item) for item in (art.get("missing") or []))
+        details = reason + (f" Missing or unused symbols: {missing}." if missing else "")
+        faults.append("The required original sprite artwork is missing or unused: " + details)
+    browser = result.get("browser_probe") or {}
+    if browser.get("required") and browser.get("passed") is not True:
+        faults.append("Real browser acceptance did not pass: " + str(browser.get("reason") or "not tested"))
     return "\n".join(f"- {f}" for f in faults) or "- The output did not meet the bar and no specific fault was recorded."
 
 
@@ -443,7 +549,7 @@ def _files_block(workdir: Path, limit: int = 60_000) -> str:
     for path in sorted(workdir.rglob("*")):
         if not path.is_file() or "node_modules" in path.parts or path.name.startswith("."):
             continue
-        if path.suffix.lower() not in {".html", ".htm", ".js", ".css", ".json", ".py", ".md"}:
+        if path.suffix.lower() not in {".html", ".htm", ".js", ".css", ".json", ".py", ".md", ".svg"}:
             continue
         try:
             text = path.read_text(encoding="utf-8", errors="ignore")

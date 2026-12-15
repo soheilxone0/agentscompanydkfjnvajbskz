@@ -18,6 +18,7 @@ from ai_company.core.research_loop import NO_EVIDENCE_NOTICE, render, wants_soft
     "Write a go-to-market strategy for our dairy brand",
     "Build a report on the mobile game market in Iran",
     "Prepare a report on dairy farm software vendors",
+    "برای مدرسه یک پروپوزال مدیریت و تولید محتوا تهیه کن",
 ])
 def test_documents_are_not_built(request_text):
     assert wants_software(request_text) is False
