@@ -223,8 +223,8 @@ jobs:
           def out(kind, title, msg):
               esc = msg.replace("%", "%25").replace("\r", "").replace("\n", "%0A")[:5000]
               print(f"::{kind} title={title}::{esc}")
-          keep = [l for l in text.splitlines() if l.startswith(("**Status:**", "**Stopped because:**", "**Departmental software acceptance verified:**", "**Game package:**", "**Package contents:**", "**Visual match:**", "| "))]
-          out("notice", "Project result", " | ".join(l.strip() for l in keep[:10]) or "no output")
+          keep = [l for l in text.splitlines() if l.startswith(("**Status:**", "**Stopped because:**", "**Departmental software acceptance verified:**", "**Revision limit:**", "**Implementation:**", "**Build gate:**", "**Art gate:**", "**Browser gate:**", "**Last blocker:**", "**Game package:**", "**Package contents:**", "**Visual match:**", "| "))]
+          out("notice", "Project result", " | ".join(l.strip() for l in keep[:24]) or "no output")
           # A unit that was rejected has stated reasons. They are the only
           # useful content when the work stops, so they are published whole
           # rather than filtered by hopeful keywords.

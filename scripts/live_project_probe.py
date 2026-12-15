@@ -30,6 +30,10 @@ GOAL = (
 REFERENCE = Path(__file__).resolve().parents[1] / "image-search" / "super-mario-bros-gameplay-screenshot-1-1-3.png"
 TIMEOUT_SECONDS = int(os.getenv("PROJECT_TIMEOUT_SECONDS", "2700"))
 OUTPUT_DIR = Path("/tmp/live-project-output")
+# A stuck reviewer/build loop must not consume the full five-hour job budget.
+# This is a fail-closed ceiling: hitting it leaves the project unapproved and
+# prevents publishing a game, while preserving diagnostics for the next fix.
+PROJECT_MAX_ROUNDS = 8
 MAX_PACKAGE_FILES = 200
 MAX_PACKAGE_BYTES = 20_000_000
 
@@ -146,6 +150,57 @@ def summary(markdown: str) -> None:
     print(markdown)
 
 
+def project_diagnostics(state: dict) -> list[str]:
+    """Expose the implementation's final gate failures in the run summary.
+
+    The previous live run spent 147 Engineering attempts but its Actions
+    annotations only said "Engineering was not approved". Keep the final
+    build/art/browser evidence visible even when the evidence ZIP cannot be
+    downloaded from the runner environment.
+    """
+    lines = []
+    for stage in (state or {}).get("stages") or []:
+        if (stage.get("kind") != "other:engineering" and stage.get("key") != "engineering"
+                and not isinstance(stage.get("build"), dict)):
+            continue
+        name = str(stage.get("name") or stage.get("key") or "implementation")
+        lines.append(
+            f"**Implementation:** {name}; status={stage.get('status')}; "
+            f"attempts={stage.get('attempts', 0)}"
+        )
+        build = stage.get("build") or {}
+        if build:
+            text = str(build.get("run_text") or build.get("reason") or "no build note")
+            lines.append(
+                f"**Build gate:** built={build.get('built')}; accepted={build.get('ok')}; "
+                f"{text[:700]}"
+            )
+            art = build.get("art_validation") or {}
+            if art.get("required"):
+                missing = ", ".join(str(item) for item in (art.get("missing") or [])) or "none"
+                lines.append(
+                    f"**Art gate:** passed={art.get('passed')}; missing={missing}; "
+                    f"{str(art.get('reason') or '')[:500]}"
+                )
+            browser = build.get("browser_probe") or {}
+            if browser.get("required"):
+                failures = "; ".join(str(item) for item in (browser.get("failures") or [])[:6])
+                lines.append(
+                    f"**Browser gate:** probed={browser.get('probed')}; passed={browser.get('passed')}; "
+                    f"{str(browser.get('reason') or failures or 'no reason recorded')[:700]}"
+                )
+        blocker_parts = []
+        status_note = str(stage.get("status_note") or "").strip()
+        if status_note:
+            blocker_parts.append(status_note)
+        escalation = stage.get("escalation") or {}
+        blocker_parts.extend(str(item).strip() for item in (escalation.get("open_items") or [])
+                             if str(item).strip())
+        if blocker_parts:
+            lines.append("**Last blocker:** " + " | ".join(blocker_parts)[:1400])
+    return lines
+
+
 async def main() -> int:
     shutil.rmtree(OUTPUT_DIR, ignore_errors=True)
     from ai_company.core.config import get_settings
@@ -162,10 +217,9 @@ async def main() -> int:
         goal=GOAL,
         name="Super Mario Copy",
         workflow_mode="departmental",
-        # Review rounds are not an approval shortcut. Keep revising until every
-        # reviewer approves; the independent turn/time/token guards remain in
-        # force as operational safety limits.
-        budget={"max_rounds": -1},
+        # Keep the reviewers' gates strict, but cap repeated attempts. Reaching
+        # the cap fails closed with diagnostics instead of looping for hours.
+        budget={"max_rounds": PROJECT_MAX_ROUNDS},
         metadata={"ceo_intake": {"autonomous_roles_authorized": True},
                   "visual_reference": {"path": str(REFERENCE), "source": "Super Mario Bros World 1-1"}},
     )
@@ -229,6 +283,9 @@ async def main() -> int:
 
     state = (getattr(finished, "metadata", {}) or {}).get("departmental", {})
     summary(f"**Departmental software acceptance verified:** {state.get('acceptance_verified') is True}\n")
+    summary(f"**Revision limit:** {PROJECT_MAX_ROUNDS} rounds per unit; exceeding it does not approve or publish work.\n")
+    for line in project_diagnostics(state):
+        summary(line)
     rows = ["| Unit | Status | Attempts | Artifact |", "|---|---|---|---|"]
     for stage in state.get("stages") or []:
         rows.append(f"| {stage.get('name')} | {stage.get('status')} | {stage.get('attempts')} "

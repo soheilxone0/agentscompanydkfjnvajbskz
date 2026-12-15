@@ -4,7 +4,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from scripts.live_project_probe import export_accepted_game
+from scripts.live_project_probe import (PROJECT_MAX_ROUNDS, export_accepted_game,
+                                        project_diagnostics)
 from ai_company.core.software_acceptance import GAME_SPRITE_IDS
 
 
@@ -32,6 +33,30 @@ def _accepted_state():
             },
         }],
     }
+
+
+def test_live_project_is_bounded_and_reports_the_actual_blocking_gate():
+    assert PROJECT_MAX_ROUNDS == 8
+    state = {"stages": [{
+        "key": "engineering", "kind": "other:engineering", "name": "Engineering",
+        "status": "needs_revision", "attempts": PROJECT_MAX_ROUNDS,
+        "status_note": "The actual software output failed its browser check.",
+        "escalation": {"open_items": ["ArrowRight did not move the player"]},
+        "build": {
+            "built": True, "ok": False,
+            "run_text": "Browser acceptance failed: ArrowRight did not move the player",
+            "art_validation": {"required": True, "passed": True, "missing": []},
+            "browser_probe": {"required": True, "probed": True, "passed": False,
+                              "reason": "ArrowRight did not move the player"},
+        },
+    }]}
+
+    report = "\\n".join(project_diagnostics(state))
+    assert "attempts=8" in report
+    assert "accepted=False" in report
+    assert "**Art gate:** passed=True" in report
+    assert "**Browser gate:** probed=True; passed=False" in report
+    assert "ArrowRight did not move the player" in report
 
 
 def test_live_workflow_exports_only_the_accepted_project_files(tmp_path):
