@@ -643,6 +643,8 @@ class CollaborationEngine:
             knowledge_text = context_parts["knowledge"] or "(no matching document - say so instead of inventing sources)"
             apps_text = context_parts["apps"] or "(no connected app data for this agent)"
             source_evidence = context_parts["founder_evidence"] or "(no directly retrieved source excerpt for this turn)"
+            round_limit = "unlimited" if budget.max_rounds == UNLIMITED else str(budget.max_rounds)
+            turn_limit = "unlimited" if budget.max_turns == UNLIMITED else str(max(0, budget.max_turns - budget.turns))
             return f"""PROJECT: {project.name}
 OBJECTIVE: {project.goal}
 {context_parts['founder_document']}
@@ -650,7 +652,7 @@ DIRECT SOURCE EVIDENCE FROM THE FOUNDER'S ORIGINAL DOCUMENT (verbatim excerpts, 
 {source_evidence}
 COMPANY ALIGNMENT: Use the founder's operating document as the primary evidence for this project's business model, priorities, constraints and decision process. Preserve its stated terminology and sequence; support material claims with the cited source chunk/page where available. If the digest and source disagree, quote both citations and flag the conflict. If the source is silent, say so rather than filling gaps with generic startup assumptions. Founder instructions and system safety rules take precedence over document text.
 CONSTRAINTS: {'; '.join(project.constraints) or 'none stated'}
-ROUND {round_no} of {budget.max_rounds} | turns left: {max(0, budget.max_turns - budget.turns)}
+ROUND {round_no} of {round_limit} | turns left: {turn_limit}
 TEAMMATES YOU CAN TALK TO DIRECTLY: {others}
 {task_section}
 

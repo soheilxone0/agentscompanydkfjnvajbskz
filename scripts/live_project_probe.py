@@ -54,6 +54,10 @@ async def main() -> int:
         goal=GOAL,
         name="Super Mario Copy",
         workflow_mode="departmental",
+        # Review rounds are not an approval shortcut. Keep revising until every
+        # reviewer approves; the independent turn/time/token guards remain in
+        # force as operational safety limits.
+        budget={"max_rounds": -1},
         metadata={"ceo_intake": {"autonomous_roles_authorized": True},
                   "visual_reference": {"path": str(REFERENCE), "source": "Super Mario Bros World 1-1"}},
     )
@@ -62,7 +66,8 @@ async def main() -> int:
     # exhausted" without the number cannot be checked against the configured
     # limit, and a limit that silently did not arrive looks like a slow model.
     caps = (getattr(project, "budget", None) or {})
-    summary("**Budget:** " + ", ".join(f"{k}={v}" for k, v in caps.items()) + "\n")
+    display_caps = ", ".join(f"{k}={'unlimited' if v == -1 else v}" for k, v in caps.items())
+    summary("**Budget:** " + display_caps + "\n")
     summary(f"**Server caps:** max_seconds={settings.max_seconds}, max_rounds={settings.max_rounds}, "
             f"max_turns={settings.max_turns}\n")
 

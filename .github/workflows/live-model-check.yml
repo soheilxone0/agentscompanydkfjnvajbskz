@@ -177,6 +177,9 @@ jobs:
       # the answer asked for, not a fact about the model's ability.
       COMPANY_LLM_MAX_TOKENS: "24576"
       COMPANY_LLM_TIMEOUT: "300"
+      # The Mario probe explicitly sets max_rounds=-1. A reviewer rejection
+      # therefore keeps the same unit in its revise/review loop; other resource
+      # caps remain fail-closed.
       COMPANY_MAX_TURNS: "400"
       COMPANY_MAX_SECONDS: "19800"
       COMPANY_MAX_TOKENS: "2000000"
@@ -215,7 +218,7 @@ jobs:
           import pathlib
           text = pathlib.Path("/tmp/project.txt").read_text() if pathlib.Path("/tmp/project.txt").exists() else ""
           def out(kind, title, msg):
-              esc = msg.replace("%", "%25").replace("\r", "").replace("\n", "%0A")[:900]
+              esc = msg.replace("%", "%25").replace("\r", "").replace("\n", "%0A")[:5000]
               print(f"::{kind} title={title}::{esc}")
           keep = [l for l in text.splitlines() if l.startswith(("**Status:**", "**Stopped because:**", "**Visual match:**", "| "))]
           out("notice", "Project result", " | ".join(l.strip() for l in keep[:10]) or "no output")
@@ -233,13 +236,20 @@ jobs:
                   section.append(stripped[2:])
           if section:
               out("notice", "Rejection reasons", " / ".join(section))
-          # Why it failed matters more than that it failed: publish the stage
-          # table and the failure reasons as separate annotations.
+          # A review can legitimately mention the word "error" (for example,
+          # a browser-console acceptance criterion). Do not label that prose a
+          # runtime crash. Keep review rejections as warnings; reserve error
+          # annotations for actual exceptions/tracebacks from the run.
           for line in text.splitlines():
-              low = line.lower()
-              if any(k in low for k in ("error", "failed", "refused", "blocked", "exception", "raise")):
-                  if line.strip():
-                      out("error", "Reason given by the company", line.strip())
+              stripped = line.strip()
+              low = stripped.lower()
+              if (stripped.startswith("**The run raised:**")
+                      or low.startswith(("traceback (most recent call last)", "exception:", "runtimeerror:"))
+                      or low.startswith(("- error:", "- last_error:", "- exception:"))):
+                  out("error", "Runtime error", stripped)
+              elif ("said request_changes" in low or "was not approved" in low
+                    or stripped.startswith("**Stopped because:**")):
+                  out("warning", "Review gate / project stop", stripped)
           PY
           exit $code
 

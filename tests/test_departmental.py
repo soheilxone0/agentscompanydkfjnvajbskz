@@ -302,12 +302,18 @@ async def test_a_reviewer_is_told_what_it_demanded_last_round(company, monkeypat
     first = await run._review("qa_reviewer", review_room, stage, artifact,
                               lane="quality control", output_truncated=False)
     assert first["verdict"] == "request_changes"
-    assert "In the previous round you required" not in prompts[-1][1]
+    first_prompt = prompts[-1][1]
+    assert "In the previous round you required" not in first_prompt
+    assert "AUTHORITATIVE FOUNDER SCOPE" in first_prompt
+    assert project.goal in first_prompt
+    assert "Do not invent acceptance-row counts" in first_prompt
+    assert "optional recommendations in findings, not as blocking required_changes" in first_prompt
 
     await run._review("qa_reviewer", review_room, stage, artifact,
                       lane="quality control", output_truncated=False,
                       previous_requests=first["required_changes"], revision=2)
     retry_prompt = prompts[-1][1]
+    assert "AUTHORITATIVE FOUNDER SCOPE" in retry_prompt
     assert "In the previous round you required exactly these changes" in retry_prompt
     assert "state a numeric SCORE constant" in retry_prompt
     assert "This is revision 2" in retry_prompt
@@ -315,14 +321,8 @@ async def test_a_reviewer_is_told_what_it_demanded_last_round(company, monkeypat
 
 
 @pytest.mark.asyncio
-async def test_running_out_of_rounds_does_not_leave_the_founder_with_nothing(company, monkeypatch):
-    """Six real rounds produced real work and the founder received no output.
-
-    When the budget runs out with the work still contested, the unit manager
-    makes one recorded final call: approve what exists with the objections
-    carried forward as open items, or block and say what is worth blocking for.
-    """
-    import json
+async def test_finite_round_exhaustion_never_waives_a_reviewer_objection(company, monkeypatch):
+    """A budget stop is not a manager override; no rejected work may hand off."""
     from ai_company.core.llm import LLMResponse
     import ai_company.core.collaboration as collaboration
 
@@ -330,73 +330,78 @@ async def test_running_out_of_rounds_does_not_leave_the_founder_with_nothing(com
     service.settings.max_rounds = 2
     project.budget["max_rounds"] = 2
     original = collaboration.call_llm
+    escalation_calls = []
 
     async def respond(llm, messages, **kwargs):
         prompt = messages[-1]["content"]
-        kind = kwargs.get("kind")
-        # QA rejects the Strategy unit forever, for a moving target.
-        if kind == "department_review" and kwargs.get("agent_id") == "qa_reviewer" \
-                and "Review the Strategy department" in prompt:
+        if (kwargs.get("kind") == "department_review"
+                and kwargs.get("agent_id") == "qa_reviewer"
+                and "Review the Strategy department" in prompt):
             return LLMResponse(text='{"verdict":"request_changes","findings":["x"],'
-                                    '"required_changes":["add one more thing"],"evidence":""}',
+                                    '"required_changes":["Add the missing source evidence"],"evidence":""}',
                                provider="mock", model="scripted", tokens_in=1, tokens_out=1)
-        # The manager's final call after the budget: approve with open items.
-        if kind == "escalation":
-            return LLMResponse(text=json.dumps({"decision": "approve_with_open_items",
-                                                "reason": "the work is complete enough to hand on",
-                                                "open_items": ["QA still wants one more thing"]}),
+        if kwargs.get("kind") == "escalation":
+            escalation_calls.append(kwargs.get("agent_id"))
+            # Even an attempted override response cannot approve unresolved work.
+            return LLMResponse(text='{"decision":"approve_with_open_items",'
+                                    '"reason":"approve anyway","open_items":["still missing"]}',
                                provider="mock", model="scripted", tokens_in=1, tokens_out=1)
         return await original(llm, messages, **kwargs)
 
     monkeypatch.setattr(collaboration, "call_llm", respond)
     result = await service.run_project_async(project, plan=plan)
 
-    stage = result.metadata["departmental"]["stages"][0]
-    assert stage["name"] == "Strategy"
-    assert stage["status"] == "approved", stage
-    assert stage["open_items"] == ["QA still wants one more thing"]
-    assert stage["escalation"]["decision"] == "approve_with_open_items"
-    assert "open" in stage["approval_note"].lower()
-    # And the objection is not laundered: it stays written on the stage.
-    assert stage["escalation"]["attempts"] >= 2
+    strategy, *downstream = result.metadata["departmental"]["stages"]
+    assert result.status.value == "review"
+    assert strategy["attempts"] == 2
+    assert strategy["status"] == "needs_revision"
+    assert strategy.get("approved_artifact_id") is None
+    assert strategy["escalation"]["decision"] == "blocked_unresolved_review"
+    assert any("Add the missing source evidence" in item for item in strategy["open_items"])
+    assert escalation_calls == []
+    assert all(stage["status"] == "pending" for stage in downstream)
 
 
 @pytest.mark.asyncio
-async def test_a_manager_may_still_refuse_and_the_chain_stops(company, monkeypatch):
-    """The final call is a decision, not a rubber stamp."""
-    import json
+async def test_unlimited_revision_cycle_continues_past_six_until_all_reviewers_approve(company, monkeypatch):
+    """The old six-round default must not terminate an explicitly open review loop."""
     from ai_company.core.llm import LLMResponse
     import ai_company.core.collaboration as collaboration
 
     service, project, plan = prepare(company)
-    service.settings.max_rounds = 1
-    project.budget["max_rounds"] = 1
+    service.settings.max_rounds = 2
+    project.budget["max_rounds"] = -1
+    service.settings.max_turns = 1000
+    project.budget["max_turns"] = 1000
     original = collaboration.call_llm
+    qa_rejections = 0
+    producer_prompts = []
 
     async def respond(llm, messages, **kwargs):
+        nonlocal qa_rejections
         prompt = messages[-1]["content"]
-        if kwargs.get("kind") == "department_review" and kwargs.get("agent_id") == "qa_reviewer" \
-                and "Review the Strategy department" in prompt:
-            return LLMResponse(text='{"verdict":"request_changes","findings":["empty"],'
-                                    '"required_changes":["write the actual document"],"evidence":""}',
-                               provider="mock", model="scripted", tokens_in=1, tokens_out=1)
-        if kwargs.get("kind") == "escalation":
-            return LLMResponse(text=json.dumps({"decision": "block",
-                                                "reason": "the document is empty and cannot be handed on",
-                                                "open_items": []}),
-                               provider="mock", model="scripted", tokens_in=1, tokens_out=1)
+        if kwargs.get("kind") == "deliverable" and kwargs.get("agent_id") == "business_strategist":
+            producer_prompts.append(prompt)
+        if (kwargs.get("kind") == "department_review"
+                and kwargs.get("agent_id") == "qa_reviewer"
+                and "Review the Strategy department" in prompt):
+            qa_rejections += 1
+            if qa_rejections <= 6:
+                return LLMResponse(text='{"verdict":"request_changes","findings":["one scoped issue"],'
+                                        '"required_changes":["Add the missing source evidence"],"evidence":""}',
+                                   provider="mock", model="scripted", tokens_in=1, tokens_out=1)
         return await original(llm, messages, **kwargs)
 
     monkeypatch.setattr(collaboration, "call_llm", respond)
     result = await service.run_project_async(project, plan=plan)
 
-    stages = result.metadata["departmental"]["stages"]
-    strategy = stages[0]
-    assert strategy["status"] == "needs_revision"
-    assert strategy["escalation"]["decision"] == "block"
-    assert "empty and cannot be handed on" in (result.stop_reason or "")
-    # Nothing downstream ran on an unapproved handoff.
-    assert all(s["status"] == "pending" for s in stages[1:]), stages
+    strategy = result.metadata["departmental"]["stages"][0]
+    assert result.status.value == "completed"
+    assert qa_rejections == 7
+    assert strategy["attempts"] == 7
+    assert strategy["status"] == "approved"
+    assert len(producer_prompts) >= 7
+    assert all("Add the missing source evidence" in prompt for prompt in producer_prompts[1:7])
 
 
 def test_units_are_ordered_by_what_can_be_done_when_not_by_agent_id():
