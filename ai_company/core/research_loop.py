@@ -208,7 +208,8 @@ async def plan_research(llm, *, unit: str, context: str, budget=None,
 async def gather(plan: Dict[str, List[str]], *, db=None, llm=None, request: str = "",
                  budget=None, agent_id: str = "", project_id: str = "",
                  reference: Optional[Dict[str, Any]] = None,
-                 revision_feedback: str = "", existing_source: str = "") -> Dict[str, Any]:
+                 revision_feedback: str = "", existing_source: str = "",
+                 max_output_tokens: Optional[int] = None) -> Dict[str, Any]:
     """Run the plan for real. Every failure is skipped, never fatal."""
     evidence: List[Dict[str, Any]] = []
     sources: List[Dict[str, Any]] = []
@@ -291,7 +292,8 @@ async def gather(plan: Dict[str, List[str]], *, db=None, llm=None, request: str 
                     llm, request, workdir=workdir,
                     budget=budget, agent_id=agent_id, project_id=project_id,
                     reference=reference, revision_feedback=revision_feedback,
-                    existing_source=existing_source)
+                    existing_source=existing_source,
+                    max_output_tokens=max_output_tokens)
                 if built.get("built"):
                     # Measure the render against the reference, if one was
                     # given. The number is what the reviewer sees, so "make it

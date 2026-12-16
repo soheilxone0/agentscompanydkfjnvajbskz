@@ -366,6 +366,21 @@ class DepartmentalRun:
         self.checkpoint()
         return record
 
+    def _build_output_token_limit(self, cfg) -> int:
+        """Use the producer's configured output allowance for generated files."""
+        configured = getattr(self.service.settings, "llm_max_tokens", 8192)
+        try:
+            limit = max(1, int(configured or 8192))
+        except (TypeError, ValueError):
+            limit = 8192
+        per_agent = getattr(cfg, "max_tokens", None)
+        if per_agent is not None:
+            try:
+                limit = min(limit, max(1, int(per_agent)))
+            except (TypeError, ValueError):
+                pass
+        return limit
+
     async def _build_software_again(self, stage: Dict[str, Any], previous_text: str,
                                     feedback: str) -> tuple:
         """Rebuild the real files with the same producer and the exact last finding."""
@@ -384,7 +399,8 @@ class DepartmentalRun:
             request=self._build_request(stage, previous_text), budget=self.budget,
             agent_id=agent.agent_id, project_id=self.project.project_id,
             reference=self._visual_reference(), revision_feedback=feedback,
-            existing_source=existing_source)
+            existing_source=existing_source,
+            max_output_tokens=self._build_output_token_limit(cfg))
         self._record_build_result(stage, evidence)
         return research_loop.render(evidence), research_loop.citation_rows(evidence)
 
@@ -457,7 +473,9 @@ class DepartmentalRun:
                 plan, db=self.db, llm=llm, request=build_request,
                 budget=self.budget, agent_id=agent.agent_id,
                 project_id=self.project.project_id,
-                reference=self._visual_reference() if plan.get("build") else None)
+                reference=self._visual_reference() if plan.get("build") else None,
+                max_output_tokens=(self._build_output_token_limit(cfg)
+                                   if plan.get("build") else None))
             block = research_loop.render(evidence)
             built = evidence.get("built") or {}
             if plan.get("build"):
@@ -763,10 +781,17 @@ class DepartmentalRun:
                 build_issue = self._build_gate_issue(stage)
                 if build_issue:
                     provider_error = str((stage.get("build") or {}).get("provider_error") or "")
-                    if provider_error in {"HTTP 429", "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504"}:
+                    output_limit_hit = provider_error.startswith((
+                        "The answer was cut off by the output limit",
+                        "The model spent its whole budget reasoning"))
+                    if (provider_error in {"HTTP 429", "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504"}
+                            or output_limit_hit):
+                        recovery = ("Increase the configured model output allowance before retrying."
+                                    if output_limit_hit else
+                                    "The model endpoint must become available before retrying.")
                         raise GuardrailError(
-                            f"Software build stopped after bounded provider retries ({provider_error}); "
-                            "no file set was accepted. The model endpoint must become available before retrying.")
+                            f"Software build stopped after bounded model retries ({provider_error}); "
+                            f"no file set was accepted. {recovery}")
                     feedback = ("The actual software output failed its required build/art/browser check. "
                                 + build_issue + " Repair the files, rerun the same checks, and do not "
                                 "replace the game with a prose description.")

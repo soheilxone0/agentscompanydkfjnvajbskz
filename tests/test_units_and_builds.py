@@ -123,6 +123,35 @@ def test_departmental_completion_gate_rejects_missing_game_art_and_browser_proof
     assert "Browser acceptance failed" in runner._build_gate_issue(stage)
 
 
+def test_departmental_build_output_limit_uses_agent_and_company_settings():
+    from types import SimpleNamespace
+    from ai_company.runtime.departmental import DepartmentalRun
+
+    runner = object.__new__(DepartmentalRun)
+    runner.service = SimpleNamespace(settings=SimpleNamespace(llm_max_tokens=24576))
+    assert runner._build_output_token_limit(SimpleNamespace(max_tokens=None)) == 24576
+    assert runner._build_output_token_limit(SimpleNamespace(max_tokens=8000)) == 8000
+    assert runner._build_output_token_limit(SimpleNamespace(max_tokens=32768)) == 24576
+
+
+@pytest.mark.asyncio
+async def test_research_gather_passes_output_limit_into_builder(tmp_path, monkeypatch):
+    from ai_company.core import build_lab, research_loop
+
+    seen = {}
+    monkeypatch.setattr(build_lab, "workspace_root", lambda _db, _project_id: tmp_path)
+
+    async def fake_generate_project(_llm, _request, **kwargs):
+        seen["max_output_tokens"] = kwargs.get("max_output_tokens")
+        return {"built": False, "reason": "test only"}
+
+    monkeypatch.setattr(build_lab, "generate_project", fake_generate_project)
+    await research_loop.gather(
+        {"build": True}, db=object(), llm=object(), request="Build a small app",
+        max_output_tokens=24576)
+    assert seen["max_output_tokens"] == 24576
+
+
 def test_art_and_real_browser_failures_are_actionable_build_faults():
     request = "Build a playable Mario game in a browser"
     bad_art = {"built": True, "art_validation": {"required": True, "passed": False,
@@ -230,6 +259,69 @@ async def test_builder_exposes_exhausted_provider_limit_instead_of_hiding_it(tmp
     assert "HTTP 429" in result["reason"]
     assert attempts["n"] == 4
     assert budget.turns == 4
+
+
+@pytest.mark.asyncio
+async def test_builder_grows_output_budget_after_a_truncated_reply(tmp_path, monkeypatch):
+    import ai_company.core.llm as llm_module
+    from ai_company.core import build_lab
+    from ai_company.core.collaboration import BudgetState
+    from ai_company.core.llm import LLMResponse
+
+    attempted_budgets = []
+    html = "<!doctype html><html><head><title>Built</title></head><body>ready</body></html>"
+
+    async def truncated_then_ready(_llm, _messages, **kwargs):
+        attempted_budgets.append(kwargs["max_tokens"])
+        if len(attempted_budgets) == 1:
+            return LLMResponse(text="", provider="openai-compatible", model="free-test",
+                               error="The answer was cut off by the output limit before any text (finish_reason=length)",
+                               raw={"choices": [{"message": {"content": ""}, "finish_reason": "length"}]},
+                               tokens_in=5, tokens_out=7900)
+        return LLMResponse(text=json.dumps({"files": {"index.html": html}}),
+                           provider="openai-compatible", model="free-test",
+                           tokens_in=10, tokens_out=20)
+
+    monkeypatch.setattr(llm_module, "call_llm", truncated_then_ready)
+    budget = BudgetState(max_rounds=1, max_turns=10, max_seconds=60, max_tokens=100_000)
+    result = await build_lab.generate_project(
+        object(), "Build a small app", workdir=tmp_path, budget=budget,
+        max_output_tokens=8000)
+
+    assert result["built"] is True, result
+    assert attempted_budgets == [8000, 16000]
+    assert budget.turns == 2
+    assert budget.tokens == 7935
+
+
+@pytest.mark.asyncio
+async def test_builder_stops_after_bounded_output_limit_retries(tmp_path, monkeypatch):
+    import ai_company.core.llm as llm_module
+    from ai_company.core import build_lab
+    from ai_company.core.collaboration import BudgetState
+    from ai_company.core.llm import LLMResponse
+
+    attempted_budgets = []
+
+    async def always_truncated(_llm, _messages, **kwargs):
+        output_limit = kwargs["max_tokens"]
+        attempted_budgets.append(output_limit)
+        return LLMResponse(text="", provider="openai-compatible", model="free-test",
+                           error="The answer was cut off by the output limit before any text (finish_reason=length)",
+                           raw={"choices": [{"message": {"content": ""}, "finish_reason": "length"}]},
+                           tokens_in=1, tokens_out=output_limit)
+
+    monkeypatch.setattr(llm_module, "call_llm", always_truncated)
+    budget = BudgetState(max_rounds=1, max_turns=10, max_seconds=60, max_tokens=100_000)
+    result = await build_lab.generate_project(
+        object(), "Build a small app", workdir=tmp_path, budget=budget,
+        max_output_tokens=8000)
+
+    assert result["built"] is False
+    assert result["provider_error"].startswith("The answer was cut off by the output limit")
+    assert attempted_budgets == [8000, 16000, 32000]
+    assert budget.turns == 3
+    assert budget.tokens == 56003
 
 
 def test_a_page_is_not_sent_to_node_just_because_it_has_a_script(tmp_path):

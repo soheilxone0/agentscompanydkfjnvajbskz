@@ -48,30 +48,60 @@ class BuildError(ValueError):
 
 BUILD_PROVIDER_RETRY_BACKOFF_SECONDS = (5.0, 15.0, 30.0)
 _BUILD_TRANSIENT_PROVIDER_ERRORS = {"HTTP 429", "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504"}
+_BUILD_OUTPUT_RETRY_LIMIT = 2
+_BUILD_MAX_OUTPUT_TOKENS = 32768
+_BUILD_OUTPUT_LIMIT_ERRORS = (
+    "The answer was cut off by the output limit",
+    "The model spent its whole budget reasoning",
+)
 
 
 async def _call_build_model(llm, messages, *, budget, agent_id: str, project_id: str,
                             kind: str, temperature: float, max_tokens: int):
-    """Retry only bounded transient provider errors, charging every actual call.
+    """Retry bounded provider failures and grow output room when it was exhausted.
 
-    Build requests were explicitly sent with ``retries=0`` and then collapsed
-    every provider failure into "returned an error". That made a single 429
-    look like an invalid game, and the outer revision loop repeated the same
-    failure. Keep model/policy failures fail-closed, but let temporary
-    rate-limit/5xx responses recover with a small backoff.
+    Every actual request is charged to the project budget. A cut-off JSON reply
+    is not a bad build: ask again with more output room, up to a hard ceiling,
+    before the department spends another review round repeating the same call.
     """
-    from .llm import call_llm, safe_model_error
+    from .llm import call_llm, reply_was_starved, safe_model_error
 
     retry = 0
+    starved_retry = 0
+    output_tokens = max(1, min(int(max_tokens), _BUILD_MAX_OUTPUT_TOKENS))
     while True:
         response = await call_llm(
-            llm, messages, temperature=temperature, max_tokens=max_tokens,
+            llm, messages, temperature=temperature, max_tokens=output_tokens,
             json_mode=True, agent_id=agent_id, project_id=project_id,
             kind=kind, retries=0)
         if budget is not None:
             budget.tokens += response.tokens_in + response.tokens_out
             budget.turns += 1
+
         error_kind = safe_model_error(response.error) if response.error else ""
+        larger = reply_was_starved(response, output_tokens)
+        reported_starvation = any(error_kind.startswith(prefix)
+                                  for prefix in _BUILD_OUTPUT_LIMIT_ERRORS)
+        if larger is not None or reported_starvation:
+            next_tokens = min(larger or (output_tokens * 2), _BUILD_MAX_OUTPUT_TOKENS)
+            stop = budget.check() if budget is not None else None
+            if (starved_retry < _BUILD_OUTPUT_RETRY_LIMIT and next_tokens > output_tokens
+                    and not stop):
+                starved_retry += 1
+                output_tokens = next_tokens
+                delay = min(2.0, 0.5 * starved_retry)
+                if budget is not None:
+                    await budget.wait_for(asyncio.sleep(delay), timeout=delay + 0.25)
+                else:
+                    await asyncio.sleep(delay)
+                continue
+            # Some endpoints return partial text with finish_reason=length but
+            # no error string. Do not let an incomplete file set look like a
+            # normal malformed model answer downstream.
+            if not response.error:
+                response.error = "The answer was cut off by the output limit"
+            return response
+
         if (not response.error or error_kind not in _BUILD_TRANSIENT_PROVIDER_ERRORS
                 or retry >= len(BUILD_PROVIDER_RETRY_BACKOFF_SECONDS)):
             return response
@@ -356,7 +386,8 @@ async def _inspect_project_output(workdir: Path, runtime: Dict[str, Any], reques
 async def generate_project(llm, request: str, *, workdir: Path, budget=None,
                            agent_id: str = "", project_id: str = "",
                            reference: Optional[Dict[str, Any]] = None,
-                           revision_feedback: str = "", existing_source: str = "") -> Dict[str, Any]:
+                           revision_feedback: str = "", existing_source: str = "",
+                           max_output_tokens: Optional[int] = None) -> Dict[str, Any]:
     """Have a model write a real file set, then build and run it.
 
     Returns evidence a reviewer can act on: what was written, whether the build
@@ -376,10 +407,12 @@ async def generate_project(llm, request: str, *, workdir: Path, budget=None,
     if reference:
         from .visual_target import art_direction
         prompt += "\n" + art_direction(reference)
+    configured_output_tokens = max_output_tokens if max_output_tokens is not None else 8000
+    build_max_tokens = max(1, min(int(configured_output_tokens), _BUILD_MAX_OUTPUT_TOKENS))
     try:
         response = await _call_build_model(
             llm, [{"role": "user", "content": prompt}], budget=budget,
-            temperature=0.3, max_tokens=8000, agent_id=agent_id,
+            temperature=0.3, max_tokens=build_max_tokens, agent_id=agent_id,
             project_id=project_id, kind="build_files")
     except Exception as exc:
         return {"built": False, "reason": f"the build model call failed ({type(exc).__name__})"}
@@ -427,7 +460,7 @@ async def generate_project(llm, request: str, *, workdir: Path, budget=None,
         try:
             reply = await _call_build_model(
                 llm, [{"role": "user", "content": repair_prompt}], budget=budget,
-                temperature=0.2, max_tokens=8000, agent_id=agent_id,
+                temperature=0.2, max_tokens=build_max_tokens, agent_id=agent_id,
                 project_id=project_id, kind="build_repair")
         except Exception as exc:
             repairs.append({"applied": False, "reason": f"repair call failed ({type(exc).__name__})"})
