@@ -31,6 +31,10 @@ SIMULATED = {"mock", "offline", "deterministic"}
 # spending a project's budget on it. Re-asking is cheap; aborting the project on
 # a missing bracket before any work has happened is not recoverable.
 READINESS_FORMAT_RETRIES = 3
+# Free/cache-only providers can reject a cold readiness prompt with HTTP 429.
+# A one-second retry caused the project to abort on the same transient limit;
+# use a small bounded backoff, still charged to the project's time budget.
+READINESS_429_RETRY_BACKOFF_SECONDS = (5.0, 15.0, 30.0)
 
 
 class ReadinessError(RuntimeError):
@@ -422,20 +426,26 @@ class ReadinessEngine:
                     if guard:
                         guard()
                     # Retry only known transient provider/transport failures.
-                    # Auth, quota, policy and unknown errors remain fail-closed.
-                    if (response.error and safe_model_error(response.error) in
-                            {"HTTP 429", "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504"}
-                            and retries < MAX_AUTOMATIC_RETRIES):
+                    # Cache-only free models need longer than one second to
+                    # recover from a cold/overloaded admission rejection; auth,
+                    # quota, policy and unknown errors remain fail-closed.
+                    error_kind = safe_model_error(response.error) if response.error else ""
+                    retry_limit = (len(READINESS_429_RETRY_BACKOFF_SECONDS)
+                                   if error_kind == "HTTP 429" else MAX_AUTOMATIC_RETRIES)
+                    retryable = error_kind in {"HTTP 429", "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504"}
+                    if response.error and retryable and retries < retry_limit:
                         retries += 1
+                        wait_seconds = (READINESS_429_RETRY_BACKOFF_SECONDS[retries - 1]
+                                        if error_kind == "HTTP 429" else RETRY_BACKOFF_SECONDS)
                         record.update(automatic_retries=retries,
                                       automatic_retries_total=int(record.get("automatic_retries_total", 0)) + 1,
-                                      retry_wait_seconds=RETRY_BACKOFF_SECONDS,
-                                      retry_reason=safe_model_error(response.error))
+                                      retry_wait_seconds=wait_seconds,
+                                      retry_reason=error_kind)
                         self._save(record)
                         if checkpoint:
                             checkpoint()
-                        await budget.wait_for(asyncio.sleep(RETRY_BACKOFF_SECONDS),
-                                              timeout=RETRY_BACKOFF_SECONDS + 0.25)
+                        await budget.wait_for(asyncio.sleep(wait_seconds),
+                                              timeout=wait_seconds + 0.25)
                         if guard:
                             guard()
                         continue

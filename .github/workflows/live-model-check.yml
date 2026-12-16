@@ -41,19 +41,12 @@ concurrency:
 jobs:
   capabilities:
     name: What this model can do
-    # When a live project is explicitly requested, a transient preflight outage
-    # is a warning, not a reason to skip the actual company run. The project has
-    # its own bounded loop and fail-closed art/browser acceptance gates.
-    continue-on-error: >-
-      ${{ (github.event_name == 'workflow_dispatch' && inputs.run_project)
-          || contains(github.event.head_commit.message, '[run-live-project]') }}
-    # A push runs this only when the commit asks for it. Gating at job level
-    # means an ordinary push shows "skipped" instead of a green job that
-    # quietly did nothing.
+    # A project run itself exercises the model. Do not spend five extra calls
+    # on the same rate-limited free endpoint immediately before the build.
+    # Run this matrix only when requested on its own.
     if: >-
-      github.event_name == 'workflow_dispatch'
+      (github.event_name == 'workflow_dispatch' && inputs.run_project == false)
       || contains(github.event.head_commit.message, '[run-live-model-check]')
-      || contains(github.event.head_commit.message, '[run-live-project]')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:

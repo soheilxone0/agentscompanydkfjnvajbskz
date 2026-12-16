@@ -307,7 +307,7 @@ async def test_readiness_retries_bounded_transient_rate_limit_then_passes(compan
 
     async def flaky(_llm, messages, **kwargs):
         attempts["n"] += 1
-        if attempts["n"] == 1:
+        if attempts["n"] <= 3:
             return LLMResponse(text="", provider="mock", model="retry-test", tokens_in=8, tokens_out=0,
                                error="HTTP 429: transient test throttling")
         kind = kwargs["kind"]
@@ -317,8 +317,8 @@ async def test_readiness_retries_bounded_transient_rate_limit_then_passes(compan
         return LLMResponse(text=text, provider="mock", model="retry-test", tokens_in=10, tokens_out=20)
 
     monkeypatch.setattr(module, "call_llm", flaky)
-    monkeypatch.setattr(module, "RETRY_BACKOFF_SECONDS", 0)
+    monkeypatch.setattr(module, "READINESS_429_RETRY_BACKOFF_SECONDS", (0, 0, 0))
     result = await engine.ensure("researcher", budget=budget())
     assert result["status"] == "passed"
-    assert attempts["n"] == 3  # one retry plus the independent review call
-    assert result["automatic_retries_total"] == 1
+    assert attempts["n"] == 5  # three rate-limit retries, answer, independent review
+    assert result["automatic_retries_total"] == 3
