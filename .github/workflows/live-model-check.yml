@@ -215,7 +215,7 @@ jobs:
           RENDER_DIR: /tmp/render
         run: |
           set +e
-          python scripts/live_project_probe.py 2>&1 | tee /tmp/project.txt
+          python -u scripts/live_project_probe.py 2>&1 | tee /tmp/project.txt
           code=${PIPESTATUS[0]}
           python - <<'PY'
           import pathlib

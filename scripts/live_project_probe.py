@@ -36,6 +36,7 @@ OUTPUT_DIR = Path("/tmp/live-project-output")
 PROJECT_MAX_ROUNDS = 8
 MAX_PACKAGE_FILES = 200
 MAX_PACKAGE_BYTES = 20_000_000
+HEARTBEAT_SECONDS = 30
 
 
 def export_accepted_game(*, status: str, state: dict, build_dir: Path,
@@ -147,7 +148,63 @@ def summary(markdown: str) -> None:
     if path:
         with open(path, "a", encoding="utf-8") as handle:
             handle.write(markdown + "\n")
-    print(markdown)
+    print(markdown, flush=True)
+
+
+def _progress_message(project, elapsed: int) -> str:
+    """Compact heartbeat for a long model call; never emits credential data."""
+    def field(obj, key, default=None):
+        return obj.get(key, default) if isinstance(obj, dict) else getattr(obj, key, default)
+
+    raw_status = field(project, "status", "unknown")
+    status = str(getattr(raw_status, "value", raw_status))
+    parts = [f"elapsed={elapsed}s", f"project={status}"]
+    metadata = field(project, "metadata", {}) or {}
+    state = metadata.get("departmental", {}) if isinstance(metadata, dict) else {}
+    stages = state.get("stages", []) if isinstance(state, dict) else []
+    current = next((stage for stage in stages if stage.get("status") == "in_progress"), None)
+    if current is None:
+        current = next((stage for stage in reversed(stages)
+                        if stage.get("status") == "needs_revision"), None)
+    if current:
+        parts.append(f"unit={current.get('name') or current.get('key') or 'unknown'}")
+        parts.append(f"attempt={current.get('attempts', 0)}")
+        build = current.get("build") or {}
+        build_note = str(build.get("run_text") or build.get("reason") or "")
+        if build_note:
+            parts.append(f"build={build_note[:180]}")
+    usage = field(project, "usage", {}) or {}
+    if isinstance(usage, dict):
+        for key in ("turns", "tokens", "seconds"):
+            if usage.get(key) is not None:
+                parts.append(f"{key}={usage[key]}")
+    return "[live-project] heartbeat: " + " | ".join(parts)
+
+
+async def _run_with_heartbeats(service, project_id: str, *, interval: float = HEARTBEAT_SECONDS):
+    """Run the project while printing persisted department progress periodically."""
+    task = asyncio.create_task(service.run_project_blocking(project_id))
+    started = time.monotonic()
+    try:
+        while not task.done():
+            done, _ = await asyncio.wait({task}, timeout=max(0.001, float(interval)))
+            if done:
+                break
+            elapsed = int(time.monotonic() - started)
+            try:
+                project = service.get_project(project_id)
+                message = _progress_message(project, elapsed) if project else (
+                    f"[live-project] heartbeat: elapsed={elapsed}s | project record unavailable")
+            except Exception as exc:
+                message = (f"[live-project] heartbeat: elapsed={elapsed}s | "
+                           f"progress read failed ({type(exc).__name__})")
+            print(message, flush=True)
+        return await task
+    except BaseException:
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        raise
 
 
 def project_diagnostics(state: dict) -> list[str]:
@@ -235,7 +292,8 @@ async def main() -> int:
 
     started = time.time()
     try:
-        await asyncio.wait_for(service.run_project_blocking(project.project_id), timeout=TIMEOUT_SECONDS)
+        await asyncio.wait_for(
+            _run_with_heartbeats(service, project.project_id), timeout=TIMEOUT_SECONDS)
     except asyncio.TimeoutError:
         summary("\n**Timed out** before the company finished.\n")
     except Exception as exc:  # the company reports its own failures too

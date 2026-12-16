@@ -4,7 +4,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from scripts.live_project_probe import (PROJECT_MAX_ROUNDS, export_accepted_game,
+from scripts.live_project_probe import (PROJECT_MAX_ROUNDS, _progress_message,
+                                        _run_with_heartbeats, export_accepted_game,
                                         project_diagnostics)
 from ai_company.core.software_acceptance import GAME_SPRITE_IDS
 
@@ -57,6 +58,38 @@ def test_live_project_is_bounded_and_reports_the_actual_blocking_gate():
     assert "**Art gate:** passed=True" in report
     assert "**Browser gate:** probed=True; passed=False" in report
     assert "ArrowRight did not move the player" in report
+
+
+def test_progress_heartbeat_reports_the_live_department_and_budget():
+    message = _progress_message({
+        "status": "running",
+        "metadata": {"departmental": {"stages": [{
+            "name": "Engineering", "key": "engineering", "status": "in_progress",
+            "attempts": 3, "build": {"run_text": "Waiting for model output"},
+        }]}},
+        "usage": {"turns": 12, "tokens": 3400, "seconds": 90},
+    }, 91)
+    assert "elapsed=91s" in message
+    assert "unit=Engineering" in message
+    assert "attempt=3" in message
+    assert "turns=12" in message
+    assert "Waiting for model output" in message
+
+
+async def test_long_project_prints_heartbeats_while_awaiting_the_model(capsys):
+    import asyncio
+
+    class SlowService:
+        def get_project(self, _project_id):
+            return {"status": "running", "metadata": {"departmental": {"stages": []}}}
+
+        async def run_project_blocking(self, _project_id):
+            await asyncio.sleep(0.03)
+            return "finished"
+
+    result = await _run_with_heartbeats(SlowService(), "proj_test", interval=0.005)
+    assert result == "finished"
+    assert "[live-project] heartbeat" in capsys.readouterr().out
 
 
 def test_live_workflow_exports_only_the_accepted_project_files(tmp_path):
