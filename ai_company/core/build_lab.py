@@ -21,6 +21,7 @@ network package fails with that reason stated rather than hanging.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -43,6 +44,46 @@ SAFE_NAME = re.compile(r"[A-Za-z0-9._-]{1,120}\Z")
 
 class BuildError(ValueError):
     """A sanitized failure the founder can read."""
+
+
+BUILD_PROVIDER_RETRY_BACKOFF_SECONDS = (5.0, 15.0, 30.0)
+_BUILD_TRANSIENT_PROVIDER_ERRORS = {"HTTP 429", "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504"}
+
+
+async def _call_build_model(llm, messages, *, budget, agent_id: str, project_id: str,
+                            kind: str, temperature: float, max_tokens: int):
+    """Retry only bounded transient provider errors, charging every actual call.
+
+    Build requests were explicitly sent with ``retries=0`` and then collapsed
+    every provider failure into "returned an error". That made a single 429
+    look like an invalid game, and the outer revision loop repeated the same
+    failure. Keep model/policy failures fail-closed, but let temporary
+    rate-limit/5xx responses recover with a small backoff.
+    """
+    from .llm import call_llm, safe_model_error
+
+    retry = 0
+    while True:
+        response = await call_llm(
+            llm, messages, temperature=temperature, max_tokens=max_tokens,
+            json_mode=True, agent_id=agent_id, project_id=project_id,
+            kind=kind, retries=0)
+        if budget is not None:
+            budget.tokens += response.tokens_in + response.tokens_out
+            budget.turns += 1
+        error_kind = safe_model_error(response.error) if response.error else ""
+        if (not response.error or error_kind not in _BUILD_TRANSIENT_PROVIDER_ERRORS
+                or retry >= len(BUILD_PROVIDER_RETRY_BACKOFF_SECONDS)):
+            return response
+        stop = budget.check() if budget is not None else None
+        if stop:
+            return response
+        delay = BUILD_PROVIDER_RETRY_BACKOFF_SECONDS[retry]
+        retry += 1
+        if budget is not None:
+            await budget.wait_for(asyncio.sleep(delay), timeout=delay + 0.25)
+        else:
+            await asyncio.sleep(delay)
 
 
 def _safe_relpath(name: str) -> PurePosixPath:
@@ -323,7 +364,7 @@ async def generate_project(llm, request: str, *, workdir: Path, budget=None,
     the parsed DOM. A failed build is returned, not raised, because a reviewer
     must be able to see the failure.
     """
-    from .llm import call_llm, parse_json
+    from .llm import parse_json, safe_model_error
 
     prompt = BUILDER_INSTRUCTION.format(request=(request or "")[:12000], max_files=MAX_FILES)
     if is_game_request(request):
@@ -336,17 +377,16 @@ async def generate_project(llm, request: str, *, workdir: Path, budget=None,
         from .visual_target import art_direction
         prompt += "\n" + art_direction(reference)
     try:
-        response = await call_llm(llm, [{"role": "user", "content": prompt}],
-                                  temperature=0.3, max_tokens=8000, json_mode=True,
-                                  agent_id=agent_id, project_id=project_id,
-                                  kind="build_files", retries=0)
+        response = await _call_build_model(
+            llm, [{"role": "user", "content": prompt}], budget=budget,
+            temperature=0.3, max_tokens=8000, agent_id=agent_id,
+            project_id=project_id, kind="build_files")
     except Exception as exc:
         return {"built": False, "reason": f"the build model call failed ({type(exc).__name__})"}
-    if budget is not None:
-        budget.tokens += response.tokens_in + response.tokens_out
-        budget.turns += 1
     if getattr(response, "error", ""):
-        return {"built": False, "reason": "the build model returned an error"}
+        provider_error = safe_model_error(response.error)
+        return {"built": False, "reason": f"the build model returned an error ({provider_error})",
+                "provider_error": provider_error}
 
     data = parse_json(response.text, {})
     files = data.get("files") if isinstance(data, dict) else None
@@ -385,18 +425,18 @@ async def generate_project(llm, request: str, *, workdir: Path, budget=None,
         if is_game_request(request):
             repair_prompt += "\n" + GAME_ART_INSTRUCTION
         try:
-            reply = await call_llm(llm, [{"role": "user", "content": repair_prompt}],
-                                   temperature=0.2, max_tokens=8000, json_mode=True,
-                                   agent_id=agent_id, project_id=project_id,
-                                   kind="build_repair", retries=0)
+            reply = await _call_build_model(
+                llm, [{"role": "user", "content": repair_prompt}], budget=budget,
+                temperature=0.2, max_tokens=8000, agent_id=agent_id,
+                project_id=project_id, kind="build_repair")
         except Exception as exc:
             repairs.append({"applied": False, "reason": f"repair call failed ({type(exc).__name__})"})
             break
-        if budget is not None:
-            budget.tokens += reply.tokens_in + reply.tokens_out
-            budget.turns += 1
         if getattr(reply, "error", ""):
-            repairs.append({"applied": False, "reason": "the repair model returned an error"})
+            provider_error = safe_model_error(reply.error)
+            repairs.append({"applied": False,
+                            "reason": f"the repair model returned an error ({provider_error})"})
+            result["provider_error"] = provider_error
             break
         patch = parse_json(reply.text, {})
         files = patch.get("files") if isinstance(patch, dict) else None

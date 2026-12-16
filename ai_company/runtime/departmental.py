@@ -356,6 +356,7 @@ class DepartmentalRun:
             "count": built.get("count", len(files)),
             "run_text": run_text,
             "reason": str(built.get("reason") or ""),
+            "provider_error": str(built.get("provider_error") or ""),
             "build": {k: build.get(k) for k in ("ran", "ok", "exit_code", "reason")},
             "inspection": {k: inspection.get(k) for k in ("inspected", "verdict", "title")},
             "art_validation": art,
@@ -761,6 +762,11 @@ class DepartmentalRun:
                         "Browser acceptance could not be executed in this environment: " + environment_limit)
                 build_issue = self._build_gate_issue(stage)
                 if build_issue:
+                    provider_error = str((stage.get("build") or {}).get("provider_error") or "")
+                    if provider_error in {"HTTP 429", "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504"}:
+                        raise GuardrailError(
+                            f"Software build stopped after bounded provider retries ({provider_error}); "
+                            "no file set was accepted. The model endpoint must become available before retrying.")
                     feedback = ("The actual software output failed its required build/art/browser check. "
                                 + build_issue + " Repair the files, rerun the same checks, and do not "
                                 "replace the game with a prose description.")

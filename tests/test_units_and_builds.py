@@ -174,6 +174,64 @@ def test_project_manifest_keeps_earlier_assets_but_excludes_probe_screenshots(tm
     assert manifest["count"] == 3
 
 
+@pytest.mark.asyncio
+async def test_builder_retries_transient_429_and_charges_each_call(tmp_path, monkeypatch):
+    import ai_company.core.build_lab as build_lab
+    import ai_company.core.llm as llm_module
+    from ai_company.core.collaboration import BudgetState
+    from ai_company.core.llm import LLMResponse
+
+    monkeypatch.setattr(build_lab, "BUILD_PROVIDER_RETRY_BACKOFF_SECONDS", (0, 0, 0))
+    attempts = {"n": 0}
+    html = "<!doctype html><html><head><title>Built</title></head><body>ready</body></html>"
+
+    async def limited_then_ready(_llm, _messages, **_kwargs):
+        attempts["n"] += 1
+        if attempts["n"] <= 3:
+            return LLMResponse(text="", provider="openai-compatible", model="free-test",
+                               error="HTTP 429: cache_only_cold", tokens_in=0, tokens_out=0)
+        return LLMResponse(text=json.dumps({"files": {"index.html": html}}),
+                           provider="openai-compatible", model="free-test",
+                           tokens_in=10, tokens_out=20)
+
+    monkeypatch.setattr(llm_module, "call_llm", limited_then_ready)
+    budget = BudgetState(max_rounds=1, max_turns=10, max_seconds=60, max_tokens=100_000)
+    result = await build_lab.generate_project(
+        object(), "Build a small app", workdir=tmp_path, budget=budget)
+
+    assert result["built"] is True, result
+    assert attempts["n"] == 4
+    assert budget.turns == 4
+    assert budget.tokens == 30
+
+
+@pytest.mark.asyncio
+async def test_builder_exposes_exhausted_provider_limit_instead_of_hiding_it(tmp_path, monkeypatch):
+    import ai_company.core.build_lab as build_lab
+    import ai_company.core.llm as llm_module
+    from ai_company.core.collaboration import BudgetState
+    from ai_company.core.llm import LLMResponse
+
+    monkeypatch.setattr(build_lab, "BUILD_PROVIDER_RETRY_BACKOFF_SECONDS", (0, 0, 0))
+    attempts = {"n": 0}
+
+    async def always_limited(_llm, _messages, **_kwargs):
+        attempts["n"] += 1
+        return LLMResponse(text="", provider="openai-compatible", model="free-test",
+                           error="HTTP 429: cache_only_cold", tokens_in=0, tokens_out=0)
+
+    monkeypatch.setattr(llm_module, "call_llm", always_limited)
+    budget = BudgetState(max_rounds=1, max_turns=10, max_seconds=60, max_tokens=100_000)
+    result = await build_lab.generate_project(
+        object(), "Build a small app", workdir=tmp_path, budget=budget)
+
+    assert result["built"] is False
+    assert result["provider_error"] == "HTTP 429"
+    assert "HTTP 429" in result["reason"]
+    assert attempts["n"] == 4
+    assert budget.turns == 4
+
+
 def test_a_page_is_not_sent_to_node_just_because_it_has_a_script(tmp_path):
     """Regression: any .js was routed to node, where document does not exist."""
     files = write_files(tmp_path, {"index.html": GAME_HTML, "game.js": GAME_JS})
