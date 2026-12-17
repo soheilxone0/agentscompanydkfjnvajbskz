@@ -1,0 +1,741 @@
+{
+  "report": {
+    "project": {
+      "project_id": "proj_69dd6464d3",
+      "name": "Real-model Workspace pilot",
+      "goal": "Design a lean online English-learning service for adult professionals. Initial assumptions: charge 50 dollars per student per month, variable teaching cost 35 dollars per student, and fixed costs 2000 dollars per month. Determine break-even, describe the offer and a validation experiment. Specialists should question and critique each other when useful, respond directly, revise a criticised draft, and ask QA to recheck before the CEO summarizes. Treat assumptions as unverified; do not publish or spend.",
+      "brief": "",
+      "constraints": [],
+      "status": "cancelled",
+      "created_by": "founder",
+      "ceo_id": "ceo",
+      "team": [
+        "ceo",
+        "qa_reviewer",
+        "financial_analyst",
+        "business_strategist",
+        "researcher",
+        "product_manager"
+      ],
+      "room_id": "room_1c7261d589",
+      "budget": {
+        "max_rounds": 3,
+        "max_turns": 20,
+        "max_seconds": 2400,
+        "max_tokens": 100000
+      },
+      "usage": {
+        "turns": 6,
+        "rounds": 1,
+        "tokens": 8263,
+        "seconds": 1012.95,
+        "max_turns": 20,
+        "max_rounds": 3,
+        "max_tokens": 100000,
+        "max_seconds": 2400,
+        "stop_reason": ""
+      },
+      "summary": "",
+      "final_report": "",
+      "stop_reason": "cancelled by founder",
+      "evolved_agents": [],
+      "metadata": {
+        "execution_mode": "workspace_agents_preview",
+        "team_supplemented_by_policy": [
+          "qa_reviewer",
+          "financial_analyst",
+          "business_strategist",
+          "researcher",
+          "product_manager"
+        ],
+        "workspace_runtime": {
+          "channel": "company-run-proj-69dd6464d3-a685eeeb",
+          "run_id": "a685eeeb0f2d45a4a6eedf40fa2dff85",
+          "workers": 6,
+          "simulated_plan": false,
+          "acceptance_verified": false
+        }
+      },
+      "workflow": [
+        {
+          "task_id": "task_19e9184c37",
+          "title": "QA / Critical Reviewer",
+          "owner": "qa_reviewer",
+          "description": "Be the last line of defence: stress-test assumptions, find contradictions, give a hard verdict.",
+          "status": "pending",
+          "order": 1
+        },
+        {
+          "task_id": "task_2d21719dfb",
+          "title": "Financial Analyst",
+          "owner": "financial_analyst",
+          "description": "Guard the unit economics: challenge every revenue and cost assumption with arithmetic.",
+          "status": "pending",
+          "order": 2
+        },
+        {
+          "task_id": "task_5b1428e61a",
+          "title": "Business Strategist",
+          "owner": "business_strategist",
+          "description": "Find the wedge: the narrow customer segment where we can win completely, and the sequence to get there.",
+          "status": "pending",
+          "order": 3
+        },
+        {
+          "task_id": "task_ee1d96a50d",
+          "title": "Researcher",
+          "owner": "researcher",
+          "description": "Supply the room with sourced evidence and mark clearly what is still only a hypothesis.",
+          "status": "pending",
+          "order": 4
+        },
+        {
+          "task_id": "task_5edefaf422",
+          "title": "Product Manager",
+          "owner": "product_manager",
+          "description": "Turn strategy into the smallest shippable scope with testable acceptance criteria.",
+          "status": "pending",
+          "order": 5
+        }
+      ],
+      "goals": [
+        {
+          "id": "criterion_1",
+          "name": "Identify a specific customer, offer and proposed monthly price",
+          "weight": 1.0,
+          "threshold": 7.0
+        },
+        {
+          "id": "criterion_2",
+          "name": "Estimate costs and calculate monthly contribution per customer",
+          "weight": 1.0,
+          "threshold": 7.0
+        },
+        {
+          "id": "criterion_3",
+          "name": "Describe a measurable validation experiment and an owner",
+          "weight": 1.0,
+          "threshold": 7.0
+        }
+      ],
+      "created_at": 1795878649,
+      "updated_at": 1795879767
+    },
+    "tasks": [
+      {
+        "task_id": "task_19e9184c37",
+        "project_id": "proj_69dd6464d3",
+        "title": "QA / Critical Reviewer",
+        "description": "Be the last line of defence: stress-test assumptions, find contradictions, give a hard verdict.",
+        "assignee": "qa_reviewer",
+        "status": "pending",
+        "priority": 2,
+        "created_by": "ceo",
+        "depends_on": [],
+        "result": "",
+        "review_notes": [],
+        "round_created": 1,
+        "updated_at": 1795878823
+      },
+      {
+        "task_id": "task_2d21719dfb",
+        "project_id": "proj_69dd6464d3",
+        "title": "Financial Analyst",
+        "description": "Guard the unit economics: challenge every revenue and cost assumption with arithmetic.",
+        "assignee": "financial_analyst",
+        "status": "pending",
+        "priority": 2,
+        "created_by": "ceo",
+        "depends_on": [],
+        "result": "",
+        "review_notes": [],
+        "round_created": 1,
+        "updated_at": 1795878823
+      },
+      {
+        "task_id": "task_5b1428e61a",
+        "project_id": "proj_69dd6464d3",
+        "title": "Business Strategist",
+        "description": "Find the wedge: the narrow customer segment where we can win completely, and the sequence to get there.",
+        "assignee": "business_strategist",
+        "status": "pending",
+        "priority": 2,
+        "created_by": "ceo",
+        "depends_on": [],
+        "result": "",
+        "review_notes": [],
+        "round_created": 1,
+        "updated_at": 1795878823
+      },
+      {
+        "task_id": "task_5edefaf422",
+        "project_id": "proj_69dd6464d3",
+        "title": "Product Manager",
+        "description": "Turn strategy into the smallest shippable scope with testable acceptance criteria.",
+        "assignee": "product_manager",
+        "status": "pending",
+        "priority": 2,
+        "created_by": "ceo",
+        "depends_on": [],
+        "result": "",
+        "review_notes": [],
+        "round_created": 1,
+        "updated_at": 1795878823
+      },
+      {
+        "task_id": "task_ee1d96a50d",
+        "project_id": "proj_69dd6464d3",
+        "title": "Researcher",
+        "description": "Supply the room with sourced evidence and mark clearly what is still only a hypothesis.",
+        "assignee": "researcher",
+        "status": "pending",
+        "priority": 2,
+        "created_by": "ceo",
+        "depends_on": [],
+        "result": "",
+        "review_notes": [],
+        "round_created": 1,
+        "updated_at": 1795878823
+      }
+    ],
+    "decisions": [],
+    "artifacts": [],
+    "evaluations": [],
+    "events": [
+      {
+        "event_id": "evt_22b348ea6f",
+        "type": "agent.turn",
+        "project_id": "proj_69dd6464d3",
+        "agent_id": "researcher",
+        "room_id": "room_1c7261d589",
+        "message": "For the evidence grading, where do we stand on our understanding of market rates without a competitive analysis? The grade should be 'hypothesis' as per our evidence grading system",
+        "payload": {
+          "message_id": "ws_ec33dbf745c1580d824f641af86a85c4",
+          "intent": "question",
+          "round": 1,
+          "tokens": 1798
+        },
+        "created_at": 1795879661
+      },
+      {
+        "event_id": "evt_c9e7ee1660",
+        "type": "room.message",
+        "project_id": "proj_69dd6464d3",
+        "agent_id": "researcher",
+        "room_id": "room_1c7261d589",
+        "message": "For the evidence grading, where do we stand on our understanding of market rates without a competitive analysis? The grade should be 'hypothesis' as per our evidence grading system",
+        "payload": {
+          "message_id": "ws_ec33dbf745c1580d824f641af86a85c4"
+        },
+        "created_at": 1795879661
+      },
+      {
+        "event_id": "evt_314feddcec",
+        "type": "agent.handoff",
+        "project_id": "proj_69dd6464d3",
+        "agent_id": "financial_analyst",
+        "room_id": "room_1c7261d589",
+        "message": "financial_analyst addressed qa_reviewer in Workspace",
+        "payload": {
+          "to": "qa_reviewer",
+          "message_id": "ws_24b27a82d1cf55a4a0f39cc8a7671aae"
+        },
+        "created_at": 1795879200
+      },
+      {
+        "event_id": "evt_2ceb1c466b",
+        "type": "agent.turn",
+        "project_id": "proj_69dd6464d3",
+        "agent_id": "financial_analyst",
+        "room_id": "room_1c7261d589",
+        "message": "Before finalizing pricing, we should conduct research on competitors' offerings to understand market rates. Without this, we cannot accurately calculate our contribution margin per",
+        "payload": {
+          "message_id": "ws_24b27a82d1cf55a4a0f39cc8a7671aae",
+          "intent": "critique",
+          "round": 1,
+          "tokens": 1730
+        },
+        "created_at": 1795879200
+      },
+      {
+        "event_id": "evt_e1b2c71f50",
+        "type": "room.message",
+        "project_id": "proj_69dd6464d3",
+        "agent_id": "financial_analyst",
+        "room_id": "room_1c7261d589",
+        "message": "Before finalizing pricing, we should conduct research on competitors' offerings to understand market rates. Without this, we cannot accurately calculate our contribution margin per",
+        "payload": {
+          "message_id": "ws_24b27a82d1cf55a4a0f39cc8a7671aae"
+        },
+        "created_at": 1795879200
+      },
+      {
+        "event_id": "evt_1c39566f69",
+        "type": "agent.turn",
+        "project_id": "proj_69dd6464d3",
+        "agent_id": "business_strategist",
+        "room_id": "room_1c7261d589",
+        "message": "Our wedge is 'corporate professionals looking for English improvement.' The evidence that makes this a viable wedge: many companies invest in language training, and adults are ofte",
+        "payload": {
+          "message_id": "ws_fd949c1b313e5a189dce6d2658bd8836",
+          "intent": "propose",
+          "round": 1,
+          "tokens": 1630
+        },
+        "created_at": 1795879057
+      },
+      {
+        "event_id": "evt_cd53fc6877",
+        "type": "room.message",
+        "project_id": "proj_69dd6464d3",
+        "agent_id": "business_strategist",
+        "room_id": "room_1c7261d589",
+        "message": "Our wedge is 'corporate professionals looking for English improvement.' The evidence that makes this a viable wedge: many companies invest in language training, and adults are ofte",
+        "payload": {
+          "message_id": "ws_fd949c1b313e5a189dce6d2658bd8836"
+        },
+        "created_at": 1795879057
+      },
+      {
+        "event_id": "evt_0e67fe1fd5",
+        "type": "agent.turn",
+        "project_id": "proj_69dd6464d3",
+        "agent_id": "qa_reviewer",
+        "room_id": "room_1c7261d589",
+        "message": "Before finalizing pricing, should we research competitors' offerings to understand market rates for similar services?",
+        "payload": {
+          "message_id": "ws_54a0664ff2ec58ef8ee12be6634cdaa5",
+          "intent": "question",
+          "round": 1,
+          "tokens": 1545
+        },
+        "created_at": 1795878932
+      },
+      {
+        "event_id": "evt_fc280c7735",
+        "type": "room.message",
+        "project_id": "proj_69dd6464d3",
+        "agent_id": "qa_reviewer",
+        "room_id": "room_1c7261d589",
+        "message": "Before finalizing pricing, should we research competitors' offerings to understand market rates for similar services?",
+        "payload": {
+          "message_id": "ws_54a0664ff2ec58ef8ee12be6634cdaa5"
+        },
+        "created_at": 1795878932
+      },
+      {
+        "event_id": "evt_26c1c73684",
+        "type": "room.message",
+        "project_id": "proj_69dd6464d3",
+        "agent_id": "workspace_coordinator",
+        "room_id": "room_1c7261d589",
+        "message": "CEO plan for the founder's request: Professional English learning for adults\nAssignments:\n- qa_reviewer: Be the last line of defence: stress-test assumptions, find contradictions, ",
+        "payload": {
+          "message_id": "ws_5fd7dc0128295d7f933044724f9e1d3d"
+        },
+        "created_at": 1795878823
+      },
+      {
+        "event_id": "evt_5436e36a0b",
+        "type": "project.staffed",
+        "project_id": "proj_69dd6464d3",
+        "agent_id": null,
+        "room_id": "room_1c7261d589",
+        "message": "Workspace team: ceo, qa_reviewer, financial_analyst, business_strategist, researcher, product_manager",
+        "payload": {
+          "team": [
+            "ceo",
+            "qa_reviewer",
+            "financial_analyst",
+            "business_strategist",
+            "researcher",
+            "product_manager"
+          ],
+          "channel": "company-run-proj-69dd6464d3-a685eeeb"
+        },
+        "created_at": 1795878823
+      },
+      {
+        "event_id": "evt_168606b0f9",
+        "type": "project.plan",
+        "project_id": "proj_69dd6464d3",
+        "agent_id": "ceo",
+        "room_id": null,
+        "message": "Plan ready: 5 specialists, 5 tasks",
+        "payload": {
+          "team": [
+            "qa_reviewer",
+            "financial_analyst",
+            "business_strategist",
+            "researcher",
+            "product_manager"
+          ],
+          "decisions": [
+            "Confirm target demographic",
+            "Finalize value proposition"
+          ]
+        },
+        "created_at": 1795878823
+      },
+      {
+        "event_id": "evt_58e298c8cb",
+        "type": "project.started",
+        "project_id": "proj_69dd6464d3",
+        "agent_id": null,
+        "room_id": null,
+        "message": "Experimental Workspace agent run started",
+        "payload": {},
+        "created_at": 1795878649
+      },
+      {
+        "event_id": "evt_55a0c1b82e",
+        "type": "project.created",
+        "project_id": "proj_69dd6464d3",
+        "agent_id": null,
+        "room_id": null,
+        "message": "Founder request received: Design a lean online English-learning service for adult professionals. Initial assumptions: charge 50 dollars per student per month, variable teaching cost 35 d",
+        "payload": {},
+        "created_at": 1795878649
+      }
+    ],
+    "intents": {},
+    "usage": {
+      "records": [
+        {
+          "usage_id": "use_a065af2e40",
+          "agent_id": "researcher",
+          "project_id": "proj_69dd6464d3",
+          "provider": "openai-compatible",
+          "model": "phi-q3-local",
+          "kind": "workspace_turn",
+          "tokens_in": 1717,
+          "tokens_out": 81,
+          "cost_usd": null,
+          "latency_ms": 461489,
+          "estimated": false,
+          "created_at": 1795879661
+        },
+        {
+          "usage_id": "use_a8b7414266",
+          "agent_id": "financial_analyst",
+          "project_id": "proj_69dd6464d3",
+          "provider": "openai-compatible",
+          "model": "phi-q3-local",
+          "kind": "workspace_turn",
+          "tokens_in": 1595,
+          "tokens_out": 135,
+          "cost_usd": null,
+          "latency_ms": 142430,
+          "estimated": false,
+          "created_at": 1795879200
+        },
+        {
+          "usage_id": "use_cfaecd0f6c",
+          "agent_id": "business_strategist",
+          "project_id": "proj_69dd6464d3",
+          "provider": "openai-compatible",
+          "model": "phi-q3-local",
+          "kind": "workspace_turn",
+          "tokens_in": 1516,
+          "tokens_out": 114,
+          "cost_usd": null,
+          "latency_ms": 125494,
+          "estimated": false,
+          "created_at": 1795879057
+        },
+        {
+          "usage_id": "use_2738295d90",
+          "agent_id": "qa_reviewer",
+          "project_id": "proj_69dd6464d3",
+          "provider": "openai-compatible",
+          "model": "phi-q3-local",
+          "kind": "workspace_turn",
+          "tokens_in": 1488,
+          "tokens_out": 57,
+          "cost_usd": null,
+          "latency_ms": 107703,
+          "estimated": false,
+          "created_at": 1795878932
+        },
+        {
+          "usage_id": "use_37df488cd5",
+          "agent_id": "ceo",
+          "project_id": "proj_69dd6464d3",
+          "provider": "openai-compatible",
+          "model": "phi-q3-local",
+          "kind": "plan",
+          "tokens_in": 1135,
+          "tokens_out": 425,
+          "cost_usd": null,
+          "latency_ms": 174096,
+          "estimated": false,
+          "created_at": 1795878823
+        }
+      ],
+      "tokens_in": 7451,
+      "tokens_out": 812,
+      "cost_usd": 0.0,
+      "unknown_cost_calls": 5
+    },
+    "evolution": [],
+    "conflicts": []
+  },
+  "messages": [
+    {
+      "message_id": "ws_5fd7dc0128295d7f933044724f9e1d3d",
+      "room_id": "room_1c7261d589",
+      "sender_id": "workspace_coordinator",
+      "sender_kind": "system",
+      "text": "CEO plan for the founder's request: Professional English learning for adults\nAssignments:\n- qa_reviewer: Be the last line of defence: stress-test assumptions, find contradictions, give a hard verdict.\n- financial_analyst: Guard the unit economics: challenge every revenue and cost assumption with arithmetic.\n- business_strategist: Find the wedge: the narrow customer segment where we can win completely, and the sequence to get there.\n- researcher: Supply the room with sourced evidence and mark clearly what is still only a hypothesis.\n- product_manager: Turn strategy into the smallest shippable scope with testable acceptance criteria.\nDiscuss the objective, challenge assumptions, and address colleagues when useful.",
+      "intent": "chair",
+      "mentions": [
+        "qa_reviewer",
+        "financial_analyst",
+        "business_strategist",
+        "researcher",
+        "product_manager"
+      ],
+      "reply_to": null,
+      "task_id": null,
+      "artifact_ids": [],
+      "round": 1,
+      "metadata": {
+        "provider": "openai-compatible",
+        "model": "phi-q3-local",
+        "simulated": false,
+        "derived_from_ceo_plan": true,
+        "source": "workspace_agents_preview",
+        "workspace_event_id": "935eee1e-df55-5ee1-ad1a-8791d22be333",
+        "workspace_channel": "company-run-proj-69dd6464d3-a685eeeb",
+        "workspace_phase": "kickoff",
+        "workspace_run_id": "a685eeeb0f2d45a4a6eedf40fa2dff85",
+        "workspace_reply_to": ""
+      },
+      "created_at": 1795878823
+    },
+    {
+      "message_id": "ws_54a0664ff2ec58ef8ee12be6634cdaa5",
+      "room_id": "room_1c7261d589",
+      "sender_id": "qa_reviewer",
+      "sender_kind": "agent",
+      "text": "Before finalizing pricing, should we research competitors' offerings to understand market rates for similar services?",
+      "intent": "question",
+      "mentions": [],
+      "reply_to": "ws_5fd7dc0128295d7f933044724f9e1d3d",
+      "task_id": null,
+      "artifact_ids": [],
+      "round": 2,
+      "metadata": {
+        "provider": "openai-compatible",
+        "model": "phi-q3-local",
+        "simulated": false,
+        "stance": "support",
+        "citations": [
+          {
+            "doc_id": "doc_5b4ee2322eca8a34f517",
+            "title": "Company Handbook",
+            "scope": "shared",
+            "chunk_id": "doc_5b4ee2322eca8a34f517_1",
+            "score": 0.3967,
+            "snippet": "## How we work 1. The founder states an intent. The CEO converts it into a project with an objective,    a team, tasks and the decisions that must be settled. 2. Specialists open with a position, then *directly* critique each other. A critique must    quote the claim it targets and state the evidence that would settle it. 3. Decisions are recorded with stances (support / object) and a rationale. Disagreement is    ex"
+          },
+          {
+            "doc_id": "doc_5b4ee2322eca8a34f517",
+            "title": "Company Handbook",
+            "scope": "shared",
+            "chunk_id": "doc_5b4ee2322eca8a34f517_2",
+            "score": 0.3222,
+            "snippet": "## Hard rules - No publishing, spending, legal commitment or data deletion without founder approval. - Never invent a source. If the knowledge base has nothing, say \"hypothesis\". - One focused contribution per turn; respect the round budget. - Every agent improves itself after each project from the evidence of what actually happened.  ## Definition of done A project is done when the deliverable exists, the QA gate ha"
+          },
+          {
+            "doc_id": "doc_8dedcfd206d88a26310d",
+            "title": "Review Checklist",
+            "scope": "qa",
+            "chunk_id": "doc_8dedcfd206d88a26310d_0",
+            "score": 0.3139,
+            "snippet": "# Quality Gate Checklist  Before approving any deliverable:  1. Every market claim is graded (A/B/C/D per the evidence rules) or explicitly labelled a hypothesis. 2. The success metric is numeric with a baseline and a date. 3. Cross-team contradictions are named: two assumptions that cannot both be true. 4. Failure modes covered: empty data, malformed data, oversized input, missing permissions. 5. Owners exist for ev"
+          }
+        ],
+        "response_round": 1,
+        "source": "workspace_agents_preview",
+        "workspace_event_id": "9550f6d1-ec48-5362-b0c0-7258d98660ed",
+        "workspace_channel": "company-run-proj-69dd6464d3-a685eeeb",
+        "workspace_phase": "discussion",
+        "workspace_run_id": "a685eeeb0f2d45a4a6eedf40fa2dff85",
+        "workspace_reply_to": "935eee1e-df55-5ee1-ad1a-8791d22be333"
+      },
+      "created_at": 1795878932
+    },
+    {
+      "message_id": "ws_fd949c1b313e5a189dce6d2658bd8836",
+      "room_id": "room_1c7261d589",
+      "sender_id": "business_strategist",
+      "sender_kind": "agent",
+      "text": "Our wedge is 'corporate professionals looking for English improvement.' The evidence that makes this a viable wedge: many companies invest in language training, and adults are often willing to pay for professional growth. The sequence: partnership with corporations for referrals or incentives, refine content for corporate language needs, and expand through partnerships.",
+      "intent": "propose",
+      "mentions": [],
+      "reply_to": "ws_5fd7dc0128295d7f933044724f9e1d3d",
+      "task_id": null,
+      "artifact_ids": [],
+      "round": 2,
+      "metadata": {
+        "provider": "openai-compatible",
+        "model": "phi-q3-local",
+        "simulated": false,
+        "stance": "support",
+        "citations": [
+          {
+            "doc_id": "doc_5b4ee2322eca8a34f517",
+            "title": "Company Handbook",
+            "scope": "shared",
+            "chunk_id": "doc_5b4ee2322eca8a34f517_1",
+            "score": 0.3994,
+            "snippet": "## How we work 1. The founder states an intent. The CEO converts it into a project with an objective,    a team, tasks and the decisions that must be settled. 2. Specialists open with a position, then *directly* critique each other. A critique must    quote the claim it targets and state the evidence that would settle it. 3. Decisions are recorded with stances (support / object) and a rationale. Disagreement is    ex"
+          },
+          {
+            "doc_id": "doc_e3d5d45f21734dc38d0b",
+            "title": "Wedge Framework",
+            "scope": "strategy",
+            "chunk_id": "doc_e3d5d45f21734dc38d0b_0",
+            "score": 0.331,
+            "snippet": "# Wedge Strategy Framework  A wedge is the narrowest market entry where you can be the obvious choice.  ## Tests for a good wedge 1. **Acute pain:** the buyer already spends money or headcount on the problem today. 2. **Narrow enough to win:** you can name the exact buyer (role, company size, trigger event). 3. **Expandable:** winning the wedge gives you data or distribution to reach the next segment. 4. **Defensible"
+          },
+          {
+            "doc_id": "doc_5b4ee2322eca8a34f517",
+            "title": "Company Handbook",
+            "scope": "shared",
+            "chunk_id": "doc_5b4ee2322eca8a34f517_2",
+            "score": 0.3255,
+            "snippet": "## Hard rules - No publishing, spending, legal commitment or data deletion without founder approval. - Never invent a source. If the knowledge base has nothing, say \"hypothesis\". - One focused contribution per turn; respect the round budget. - Every agent improves itself after each project from the evidence of what actually happened.  ## Definition of done A project is done when the deliverable exists, the QA gate ha"
+          }
+        ],
+        "response_round": 1,
+        "source": "workspace_agents_preview",
+        "workspace_event_id": "88341aa7-6f20-521b-ac6f-4d06c7e16519",
+        "workspace_channel": "company-run-proj-69dd6464d3-a685eeeb",
+        "workspace_phase": "discussion",
+        "workspace_run_id": "a685eeeb0f2d45a4a6eedf40fa2dff85",
+        "workspace_reply_to": "935eee1e-df55-5ee1-ad1a-8791d22be333"
+      },
+      "created_at": 1795879057
+    },
+    {
+      "message_id": "ws_24b27a82d1cf55a4a0f39cc8a7671aae",
+      "room_id": "room_1c7261d589",
+      "sender_id": "financial_analyst",
+      "sender_kind": "agent",
+      "text": "Before finalizing pricing, we should conduct research on competitors' offerings to understand market rates. Without this, we cannot accurately calculate our contribution margin per customer, which is crucial for setting the break-even point and determining the payback period, both essential metrics in our unit economics checklist. Moreover, the research could provide insight into potential efficiencies in inference costs, which would improve our gross margin calculation. Thus, I suggest we pause on finalizing pricing until we have this competitive analysis.",
+      "intent": "critique",
+      "mentions": [
+        "qa_reviewer"
+      ],
+      "reply_to": "ws_5fd7dc0128295d7f933044724f9e1d3d",
+      "task_id": null,
+      "artifact_ids": [],
+      "round": 2,
+      "metadata": {
+        "provider": "openai-compatible",
+        "model": "phi-q3-local",
+        "simulated": false,
+        "stance": "object",
+        "citations": [
+          {
+            "doc_id": "doc_5b4ee2322eca8a34f517",
+            "title": "Company Handbook",
+            "scope": "shared",
+            "chunk_id": "doc_5b4ee2322eca8a34f517_1",
+            "score": 0.3987,
+            "snippet": "## How we work 1. The founder states an intent. The CEO converts it into a project with an objective,    a team, tasks and the decisions that must be settled. 2. Specialists open with a position, then *directly* critique each other. A critique must    quote the claim it targets and state the evidence that would settle it. 3. Decisions are recorded with stances (support / object) and a rationale. Disagreement is    ex"
+          },
+          {
+            "doc_id": "doc_5b4ee2322eca8a34f517",
+            "title": "Company Handbook",
+            "scope": "shared",
+            "chunk_id": "doc_5b4ee2322eca8a34f517_2",
+            "score": 0.3243,
+            "snippet": "## Hard rules - No publishing, spending, legal commitment or data deletion without founder approval. - Never invent a source. If the knowledge base has nothing, say \"hypothesis\". - One focused contribution per turn; respect the round budget. - Every agent improves itself after each project from the evidence of what actually happened.  ## Definition of done A project is done when the deliverable exists, the QA gate ha"
+          },
+          {
+            "doc_id": "doc_698ad42825a190e826a7",
+            "title": "Unit Economics",
+            "scope": "finance",
+            "chunk_id": "doc_698ad42825a190e826a7_0",
+            "score": 0.3012,
+            "snippet": "# Unit Economics Checklist  - **Break-even in units:** fixed costs / contribution margin per customer. Quote the number. - **Payback period:** CAC / monthly gross margin per account. Target < 9 months. - **Gross margin:** price minus inference, storage and support cost. Inference dominates   for AI products; default to local models and cache aggressively. - **Conversion:** published trial-to-paid rates are usually op"
+          }
+        ],
+        "response_round": 1,
+        "source": "workspace_agents_preview",
+        "workspace_event_id": "35072b7d-f17d-5626-ab50-493e9abb9ea0",
+        "workspace_channel": "company-run-proj-69dd6464d3-a685eeeb",
+        "workspace_phase": "discussion",
+        "workspace_run_id": "a685eeeb0f2d45a4a6eedf40fa2dff85",
+        "workspace_reply_to": "935eee1e-df55-5ee1-ad1a-8791d22be333"
+      },
+      "created_at": 1795879200
+    },
+    {
+      "message_id": "ws_ec33dbf745c1580d824f641af86a85c4",
+      "room_id": "room_1c7261d589",
+      "sender_id": "researcher",
+      "sender_kind": "agent",
+      "text": "For the evidence grading, where do we stand on our understanding of market rates without a competitive analysis? The grade should be 'hypothesis' as per our evidence grading system, and we lack concrete data.",
+      "intent": "question",
+      "mentions": [],
+      "reply_to": "ws_5fd7dc0128295d7f933044724f9e1d3d",
+      "task_id": null,
+      "artifact_ids": [],
+      "round": 2,
+      "metadata": {
+        "provider": "openai-compatible",
+        "model": "phi-q3-local",
+        "simulated": false,
+        "stance": null,
+        "citations": [
+          {
+            "doc_id": "doc_5b4ee2322eca8a34f517",
+            "title": "Company Handbook",
+            "scope": "shared",
+            "chunk_id": "doc_5b4ee2322eca8a34f517_1",
+            "score": 0.3969,
+            "snippet": "## How we work 1. The founder states an intent. The CEO converts it into a project with an objective,    a team, tasks and the decisions that must be settled. 2. Specialists open with a position, then *directly* critique each other. A critique must    quote the claim it targets and state the evidence that would settle it. 3. Decisions are recorded with stances (support / object) and a rationale. Disagreement is    ex"
+          },
+          {
+            "doc_id": "doc_96cec2a3e498c5c389ae",
+            "title": "Evidence Grading",
+            "scope": "research",
+            "chunk_id": "doc_96cec2a3e498c5c389ae_0",
+            "score": 0.3483,
+            "snippet": "# Evidence Grading for Market Claims  Grade every claim before it enters a plan.  | Grade | Source type | Use | |---|---|---| | A | Independent study, audited data, first-party customer interviews (n>=10) | Can be cited as fact | | B | Reputable industry report with a stated methodology | Cite with the caveat | | C | Vendor marketing, blog posts, single anecdote | Label as hypothesis | | D | LLM recall without a sour"
+          },
+          {
+            "doc_id": "doc_5b4ee2322eca8a34f517",
+            "title": "Company Handbook",
+            "scope": "shared",
+            "chunk_id": "doc_5b4ee2322eca8a34f517_2",
+            "score": 0.3229,
+            "snippet": "## Hard rules - No publishing, spending, legal commitment or data deletion without founder approval. - Never invent a source. If the knowledge base has nothing, say \"hypothesis\". - One focused contribution per turn; respect the round budget. - Every agent improves itself after each project from the evidence of what actually happened.  ## Definition of done A project is done when the deliverable exists, the QA gate ha"
+          }
+        ],
+        "response_round": 1,
+        "source": "workspace_agents_preview",
+        "workspace_event_id": "9b9e5bea-93d6-512b-bfcf-45fe91cd48da",
+        "workspace_channel": "company-run-proj-69dd6464d3-a685eeeb",
+        "workspace_phase": "discussion",
+        "workspace_run_id": "a685eeeb0f2d45a4a6eedf40fa2dff85",
+        "workspace_reply_to": "935eee1e-df55-5ee1-ad1a-8791d22be333"
+      },
+      "created_at": 1795879661
+    }
+  ],
+  "structural_summary": {
+    "agent_speakers": [
+      "business_strategist",
+      "financial_analyst",
+      "qa_reviewer",
+      "researcher"
+    ],
+    "simulated_usage_records": 0,
+    "acceptance_requires_human_review": true
+  }
+}
