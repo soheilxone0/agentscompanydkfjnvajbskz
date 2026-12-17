@@ -14,6 +14,32 @@ def assessment_budget(seconds=60):
 
 
 @pytest.mark.asyncio
+async def test_unlimited_model_and_project_deadlines_allow_slow_readiness_calls(company, monkeypatch):
+    import ai_company.org.readiness as module
+
+    company["settings"].llm_timeout = None
+    calls = []
+
+    async def slow_but_valid(_llm, messages, **kwargs):
+        await asyncio.sleep(0.06)
+        kind = kwargs["kind"]
+        prompt = messages[-1]["content"]
+        text = (MockLLM._readiness_answer(prompt) if kind == "readiness_answer"
+                else MockLLM._readiness_review(prompt))
+        calls.append(kind)
+        return LLMResponse(text=text, provider="mock", model="slow-valid", tokens_in=10, tokens_out=20)
+
+    monkeypatch.setattr(module, "call_llm", slow_but_valid)
+    engine = company["engine"].readiness
+    result = await engine.ensure("researcher", budget=assessment_budget(seconds=-1))
+    assert result["status"] == "passed"
+    assert calls == ["readiness_answer", "readiness_review"]
+    assert result["deadline_kind"] == "none"
+    assert result["stage_timeout_seconds"] is None
+    assert result["recovery_after"] is None
+
+
+@pytest.mark.asyncio
 async def test_review_timeout_retains_answers_and_never_grants_readiness(company, monkeypatch):
     import ai_company.org.readiness as module
     company["settings"].llm_timeout = 0.05

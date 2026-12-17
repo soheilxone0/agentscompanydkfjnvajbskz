@@ -5,8 +5,8 @@ import json
 from pathlib import Path
 
 from scripts.live_project_probe import (PROJECT_MAX_ROUNDS, _progress_message,
-                                        _run_with_heartbeats, export_accepted_game,
-                                        project_diagnostics)
+                                        _project_timeout_from_env, _run_with_heartbeats,
+                                        export_accepted_game, project_diagnostics)
 from ai_company.core.software_acceptance import GAME_SPRITE_IDS
 
 
@@ -36,11 +36,18 @@ def _accepted_state():
     }
 
 
-def test_live_project_is_bounded_and_reports_the_actual_blocking_gate():
-    assert PROJECT_MAX_ROUNDS == 8
+def test_live_project_has_no_script_deadline_or_review_round_cap():
+    assert PROJECT_MAX_ROUNDS == -1
+    assert _project_timeout_from_env("unlimited") is None
+    assert _project_timeout_from_env("-1") is None
+    assert _project_timeout_from_env("120", default=None) == 120
+    assert _project_timeout_from_env(None) is None
+
+
+def test_live_project_reports_the_actual_blocking_gate():
     state = {"stages": [{
         "key": "engineering", "kind": "other:engineering", "name": "Engineering",
-        "status": "needs_revision", "attempts": PROJECT_MAX_ROUNDS,
+        "status": "needs_revision", "attempts": 9,
         "status_note": "The actual software output failed its browser check.",
         "escalation": {"open_items": ["ArrowRight did not move the player"]},
         "build": {
@@ -53,7 +60,7 @@ def test_live_project_is_bounded_and_reports_the_actual_blocking_gate():
     }]}
 
     report = "\\n".join(project_diagnostics(state))
-    assert "attempts=8" in report
+    assert "attempts=9" in report
     assert "accepted=False" in report
     assert "**Art gate:** passed=True" in report
     assert "**Browser gate:** probed=True; passed=False" in report

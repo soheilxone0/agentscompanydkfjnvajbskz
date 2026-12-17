@@ -134,7 +134,8 @@ def media_router(studio: MediaStudio) -> APIRouter:
                                {"role": "user", "content": prompt}],
                          temperature=0.7, max_tokens=1200, json_mode=True, retries=0,
                          agent_id=agent.agent_id, project_id=payload.project_id, kind="media_spec"),
-                timeout=min(120, settings.llm_timeout))
+                timeout=(min(120, settings.llm_timeout)
+                         if settings.llm_timeout is not None else None))
         except asyncio.TimeoutError:
             raise HTTPException(status_code=504, detail="The model did not answer in time") from None
         if response.error:

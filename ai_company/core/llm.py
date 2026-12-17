@@ -1236,7 +1236,7 @@ Objective on record: {objective or title}.
 class OpenAICompatibleLLM:
     """Any /chat/completions endpoint (OpenAI, Ollama, vLLM, LM Studio, Groq...)."""
 
-    def __init__(self, model: str, base_url: str, api_key: str = "", timeout: float = 90.0,
+    def __init__(self, model: str, base_url: str, api_key: str = "", timeout: Optional[float] = 90.0,
                  provider_label: str = "openai-compatible", db=None, network_route: str = "auto",
                  context_window: Optional[int] = None):
         from .model_network import validate_model_network_route
@@ -1379,7 +1379,7 @@ class OpenAICompatibleLLM:
 class AnthropicLLM:
     provider = "anthropic"
 
-    def __init__(self, model: str, api_key: str, base_url: str = "", timeout: float = 90.0, db=None,
+    def __init__(self, model: str, api_key: str, base_url: str = "", timeout: Optional[float] = 90.0, db=None,
                  network_route: str = "auto"):
         from .model_network import validate_model_network_route
         self.model = model

@@ -42,6 +42,19 @@ def test_default_and_explicit_environment_output_limit(monkeypatch):
     assert Settings().llm_max_tokens == 1
 
 
+def test_model_request_timeout_accepts_explicit_unlimited(monkeypatch):
+    from ai_company.core.config import Settings
+    from ai_company.core.llm import OpenAICompatibleLLM
+
+    monkeypatch.delenv("COMPANY_LLM_TIMEOUT", raising=False)
+    assert Settings().llm_timeout == 90.0
+    monkeypatch.setenv("COMPANY_LLM_TIMEOUT", "unlimited")
+    settings = Settings()
+    assert settings.llm_timeout is None
+    llm = OpenAICompatibleLLM("test-model", "https://example.invalid/v1", timeout=settings.llm_timeout)
+    assert llm.timeout is None  # httpx interprets None as no transport deadline
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("configured,expected", [(None, 8192), (300, 300), (4096, 4096), (16000, 16000)])
 async def test_readiness_answer_and_review_honor_effective_output_limit(company, monkeypatch, configured, expected):

@@ -167,24 +167,22 @@ jobs:
         || contains(github.event.head_commit.message, '[run-live-project]')
       )
     runs-on: ubuntu-latest
-    timeout-minutes: 350
+    # No workflow-defined timeout: the hosted runner still applies its own
+    # platform ceiling, but no app/model deadline is imposed by this job.
     env:
       PYTHONPATH: ${{ github.workspace }}
       COMPANY_LLM_PROVIDER: openai-compatible
       COMPANY_LLM_BASE_URL: https://api.tokenrouter.com/v1
-      # This model writes substantial reasoning and a complete code bundle.
-      # Leave enough time for its response instead of repeatedly timing out at
-      # five minutes; the project still has a hard wall-clock/turn budget.
+      # Ask for enough room for code; model timeouts and project budgets are
+      # disabled so a slow, still-running answer is not rejected as late.
       COMPANY_LLM_MAX_TOKENS: "24576"
-      COMPANY_LLM_TIMEOUT: "600"
-      # The live project caps each unit at eight review rounds. Its art and
-      # browser checks remain fail-closed; no unapproved output is published.
-      COMPANY_MAX_TURNS: "400"
-      COMPANY_MAX_SECONDS: "19800"
-      COMPANY_MAX_TOKENS: "2000000"
+      COMPANY_LLM_TIMEOUT: "unlimited"
+      COMPANY_MAX_TURNS: "-1"
+      COMPANY_MAX_SECONDS: "-1"
+      COMPANY_MAX_TOKENS: "-1"
       COMPANY_DATA_DIR: /tmp/live-project-data
       COMPANY_MEDIA_ENABLED: "0"
-      PROJECT_TIMEOUT_SECONDS: "20000"
+      PROJECT_TIMEOUT_SECONDS: "unlimited"
     steps:
       - uses: actions/checkout@v4
 

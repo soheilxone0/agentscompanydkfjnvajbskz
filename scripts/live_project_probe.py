@@ -28,12 +28,23 @@ GOAL = (
     "showing MARIO/SCORE/WORLD 1-1/TIME. It must actually run in a browser."
 )
 REFERENCE = Path(__file__).resolve().parents[1] / "image-search" / "super-mario-bros-gameplay-screenshot-1-1-3.png"
-TIMEOUT_SECONDS = int(os.getenv("PROJECT_TIMEOUT_SECONDS", "2700"))
+def _project_timeout_from_env(value: str | None, default: int | None = None) -> int | None:
+    """Parse an optional outer timeout; ``unlimited`` means no script deadline."""
+    if value is None or not value.strip():
+        return default
+    if value.strip().casefold() in {"unlimited", "none", "off", "infinite", "-1"}:
+        return None
+    try:
+        return max(1, int(value))
+    except ValueError:
+        return default
+
+
+TIMEOUT_SECONDS = _project_timeout_from_env(os.getenv("PROJECT_TIMEOUT_SECONDS"))
 OUTPUT_DIR = Path("/tmp/live-project-output")
-# A stuck reviewer/build loop must not consume the full five-hour job budget.
-# This is a fail-closed ceiling: hitting it leaves the project unapproved and
-# prevents publishing a game, while preserving diagnostics for the next fix.
-PROJECT_MAX_ROUNDS = 8
+# Do not end a live software project after an arbitrary number of revisions.
+# Approval, explicit founder cancellation, or the hosted-runner ceiling ends it.
+PROJECT_MAX_ROUNDS = -1
 MAX_PACKAGE_FILES = 200
 MAX_PACKAGE_BYTES = 20_000_000
 HEARTBEAT_SECONDS = 30
@@ -341,7 +352,7 @@ async def main() -> int:
 
     state = (getattr(finished, "metadata", {}) or {}).get("departmental", {})
     summary(f"**Departmental software acceptance verified:** {state.get('acceptance_verified') is True}\n")
-    summary(f"**Revision limit:** {PROJECT_MAX_ROUNDS} rounds per unit; exceeding it does not approve or publish work.\n")
+    summary("**Revision policy:** unlimited review rounds; the work remains blocked until approval.\n")
     for line in project_diagnostics(state):
         summary(line)
     rows = ["| Unit | Status | Attempts | Artifact |", "|---|---|---|---|"]

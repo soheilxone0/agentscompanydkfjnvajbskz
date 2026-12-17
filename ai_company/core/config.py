@@ -143,6 +143,19 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
+def _env_timeout(name: str, default: float) -> float | None:
+    """Read a request timeout; explicit ``unlimited`` disables the deadline."""
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    if raw.casefold() in {"unlimited", "none", "off", "infinite", "-1"}:
+        return None
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
 def _env_bool(name: str, default: bool) -> bool:
     raw = os.getenv(name)
     if raw is None or not raw.strip():
@@ -173,7 +186,7 @@ class Settings:
     llm_base_url: str = field(default_factory=lambda: _resolve_base_url())
     llm_api_key: str = field(default_factory=lambda: _first_env(LLM_KEY_VARS, ""), repr=False)
     llm_max_tokens: int = field(default_factory=lambda: max(1, min(131072, _env_int("COMPANY_LLM_MAX_TOKENS", DEFAULT_MODEL_OUTPUT_TOKENS))))
-    llm_timeout: float = field(default_factory=lambda: _env_float("COMPANY_LLM_TIMEOUT", 90.0))
+    llm_timeout: float | None = field(default_factory=lambda: _env_timeout("COMPANY_LLM_TIMEOUT", 90.0))
     # Every unit asks the model what it does not know, then really searches for
     # it before writing. Bounded per round inside core/research_loop.py.
     agent_research: bool = field(default_factory=lambda: _env_bool("COMPANY_AGENT_RESEARCH", True))

@@ -158,7 +158,9 @@ class ReadinessEngine:
                 old = json.loads(row["data"])
                 recovery_after = old.get("recovery_after")
                 if not isinstance(recovery_after, (int, float)):
-                    recovery_after = int(row["created_at"]) + max(30, int(self.settings.llm_timeout * 2) + 10)
+                    timeout = self.settings.llm_timeout
+                    recovery_after = (float("inf") if timeout is None else
+                                      int(row["created_at"]) + max(30, int(timeout * 2) + 10))
                 if not force or now <= recovery_after:
                     raise ReadinessError(f"Readiness assessment for {agent.agent_id} is already running")
                 old.update(status="interrupted", reason="Recovered by founder after timeout; provider usage may be unknown.", updated_at=now)
@@ -174,6 +176,13 @@ class ReadinessEngine:
                 if (row["status"] == "passed" and latest.get("fingerprint") == fingerprint
                         and self._sources_current(latest, agent)):
                     return latest
+            remaining_time = budget.seconds_left()
+            if remaining_time == float("inf"):
+                configured_timeout = self.settings.llm_timeout
+                recovery_after = (None if configured_timeout is None else
+                                  now + max(30, int(configured_timeout * 2) + 10))
+            else:
+                recovery_after = now + math.ceil(max(0, remaining_time)) + 10
             record = {"assessment_id": new_id("ready"), "agent_id": agent.agent_id, "project_id": project_id,
                       "role": agent.role, "department": agent.department, "fingerprint": fingerprint,
                       "assessment_version": ASSESSMENT_VERSION, "status": "running", "score": None,
@@ -181,8 +190,7 @@ class ReadinessEngine:
                       "questions": [], "sources": [], "reason": "", "provider": "", "model": "",
                       "review_provider": "", "review_model": "", "simulated": False,
                       "stage": "starting", "failure_kind": "", "provider_error_code": "",
-                      "recovery_after": now + (0 if budget.seconds_left() == float("inf")
-                                            else math.ceil(max(0, budget.seconds_left()))) + 10,
+                      "recovery_after": recovery_after,
                       "created_at": now, "updated_at": now}
             try:
                 conn.execute("INSERT INTO readiness_assessments(assessment_id,agent_id,project_id,fingerprint,status,data,created_at) "
@@ -338,12 +346,16 @@ class ReadinessEngine:
             controller = getattr(self.db, "resource_controller", None)
             if controller is not None:
                 try:
-                    await asyncio.wait_for(controller.wait_for_capacity(),
-                                           timeout=max(0.001, budget.seconds_left()))
+                    remaining = budget.seconds_left()
+                    wait_timeout = None if remaining == float("inf") else max(0.001, remaining)
+                    await asyncio.wait_for(controller.wait_for_capacity(), timeout=wait_timeout)
                 except asyncio.TimeoutError as exc:
                     raise ReadinessDeferred("Resource limits blocked assessment until its time budget expired") from exc
-            source_timeout = max(0.001, budget.seconds_left())
-            record.update(stage="source_retrieval", stage_timeout_seconds=round(source_timeout, 3), deadline_kind="budget")
+            remaining = budget.seconds_left()
+            source_timeout = None if remaining == float("inf") else max(0.001, remaining)
+            record.update(stage="source_retrieval",
+                          stage_timeout_seconds=(round(source_timeout, 3) if source_timeout is not None else None),
+                          deadline_kind="budget" if source_timeout is not None else "none")
             self._save(record)
             sources = await asyncio.wait_for(asyncio.to_thread(self._snapshot_sources, agent, project_id),
                                              timeout=source_timeout)
@@ -397,12 +409,21 @@ class ReadinessEngine:
                     budget.turns += 1
                     if checkpoint:
                         checkpoint()
-                    remaining_time = max(0.001, budget.seconds_left())
-                    call_timeout = max(0.001, min(model_timeout, remaining_time))
+                    remaining_time = budget.seconds_left()
+                    if model_timeout is None:
+                        call_timeout = None if remaining_time == float("inf") else max(0.001, remaining_time)
+                    else:
+                        call_timeout = max(0.001, min(model_timeout, remaining_time))
+                    if call_timeout is None:
+                        deadline_kind = "none"
+                    elif model_timeout is not None and model_timeout <= remaining_time:
+                        deadline_kind = "model"
+                    else:
+                        deadline_kind = "budget"
                     record.update(stage="answer_model" if kind == "readiness_answer" else "review_model",
                                   stage_question_id=question_id,
-                                  stage_timeout_seconds=round(call_timeout, 3),
-                                  deadline_kind="model" if model_timeout <= remaining_time else "budget",
+                                  stage_timeout_seconds=(round(call_timeout, 3) if call_timeout is not None else None),
+                                  deadline_kind=deadline_kind,
                                   stage_output_tokens=output_limit, stage_output_limit_kind=limit_kind,
                                   configured_output_tokens=configured_limit,
                                   automatic_retries=retries, retry_wait_seconds=0,
