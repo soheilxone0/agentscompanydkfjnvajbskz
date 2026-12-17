@@ -784,11 +784,15 @@ class DepartmentalRun:
                     output_limit_hit = provider_error.startswith((
                         "The answer was cut off by the output limit",
                         "The model spent its whole budget reasoning"))
-                    if (provider_error in {"HTTP 429", "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504"}
-                            or output_limit_hit):
-                        recovery = ("Increase the configured model output allowance before retrying."
-                                    if output_limit_hit else
-                                    "The model endpoint must become available before retrying.")
+                    from ..core.build_lab import BUILD_TRANSIENT_PROVIDER_ERRORS
+                    if provider_error in BUILD_TRANSIENT_PROVIDER_ERRORS or output_limit_hit:
+                        if output_limit_hit:
+                            recovery = "Increase the configured model output allowance before retrying."
+                        elif provider_error in {"ReadTimeout", "ConnectTimeout", "ConnectError", "RemoteProtocolError"}:
+                            recovery = ("The model endpoint did not complete a request within the configured "
+                                        "timeout; check provider latency/network health before retrying.")
+                        else:
+                            recovery = "The model endpoint must become available before retrying."
                         raise GuardrailError(
                             f"Software build stopped after bounded model retries ({provider_error}); "
                             f"no file set was accepted. {recovery}")

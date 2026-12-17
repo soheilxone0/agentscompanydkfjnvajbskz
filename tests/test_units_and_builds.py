@@ -235,6 +235,65 @@ async def test_builder_retries_transient_429_and_charges_each_call(tmp_path, mon
 
 
 @pytest.mark.asyncio
+async def test_builder_retries_read_timeout_and_recovers(tmp_path, monkeypatch):
+    import ai_company.core.build_lab as build_lab
+    import ai_company.core.llm as llm_module
+    from ai_company.core.collaboration import BudgetState
+    from ai_company.core.llm import LLMResponse
+
+    monkeypatch.setattr(build_lab, "BUILD_PROVIDER_RETRY_BACKOFF_SECONDS", (0, 0, 0))
+    attempts = {"n": 0}
+    html = "<!doctype html><html><head><title>Built</title></head><body>ready</body></html>"
+
+    async def timeout_then_ready(_llm, _messages, **_kwargs):
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            return LLMResponse(text="", provider="openai-compatible", model="free-test",
+                               error="ReadTimeout: provider response exceeded the request timeout")
+        return LLMResponse(text=json.dumps({"files": {"index.html": html}}),
+                           provider="openai-compatible", model="free-test",
+                           tokens_in=10, tokens_out=20)
+
+    monkeypatch.setattr(llm_module, "call_llm", timeout_then_ready)
+    budget = BudgetState(max_rounds=1, max_turns=10, max_seconds=60, max_tokens=100_000)
+    result = await build_lab.generate_project(
+        object(), "Build a small app", workdir=tmp_path, budget=budget)
+
+    assert result["built"] is True, result
+    assert attempts["n"] == 2
+    assert budget.turns == 2
+    assert budget.tokens == 30
+
+
+@pytest.mark.asyncio
+async def test_builder_stops_after_bounded_read_timeout_retries(tmp_path, monkeypatch):
+    import ai_company.core.build_lab as build_lab
+    import ai_company.core.llm as llm_module
+    from ai_company.core.collaboration import BudgetState
+    from ai_company.core.llm import LLMResponse
+
+    monkeypatch.setattr(build_lab, "BUILD_PROVIDER_RETRY_BACKOFF_SECONDS", (0, 0, 0))
+    attempts = {"n": 0}
+
+    async def always_timeout(_llm, _messages, **_kwargs):
+        attempts["n"] += 1
+        return LLMResponse(text="", provider="openai-compatible", model="free-test",
+                           error="ReadTimeout: provider response exceeded the request timeout")
+
+    monkeypatch.setattr(llm_module, "call_llm", always_timeout)
+    budget = BudgetState(max_rounds=1, max_turns=10, max_seconds=60, max_tokens=100_000)
+    result = await build_lab.generate_project(
+        object(), "Build a small app", workdir=tmp_path, budget=budget)
+
+    assert result["built"] is False
+    assert result["provider_error"] == "ReadTimeout"
+    assert result["reason"].endswith("(ReadTimeout)")
+    assert attempts["n"] == 4
+    assert budget.turns == 4
+    assert "ReadTimeout" in build_lab.BUILD_TRANSIENT_PROVIDER_ERRORS
+
+
+@pytest.mark.asyncio
 async def test_builder_exposes_exhausted_provider_limit_instead_of_hiding_it(tmp_path, monkeypatch):
     import ai_company.core.build_lab as build_lab
     import ai_company.core.llm as llm_module

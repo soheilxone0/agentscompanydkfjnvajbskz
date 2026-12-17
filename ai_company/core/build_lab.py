@@ -47,7 +47,10 @@ class BuildError(ValueError):
 
 
 BUILD_PROVIDER_RETRY_BACKOFF_SECONDS = (5.0, 15.0, 30.0)
-_BUILD_TRANSIENT_PROVIDER_ERRORS = {"HTTP 429", "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504"}
+BUILD_TRANSIENT_PROVIDER_ERRORS = frozenset({
+    "ReadTimeout", "ConnectTimeout", "ConnectError", "RemoteProtocolError",
+    "HTTP 429", "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504",
+})
 _BUILD_OUTPUT_RETRY_LIMIT = 2
 _BUILD_MAX_OUTPUT_TOKENS = 32768
 _BUILD_OUTPUT_LIMIT_ERRORS = (
@@ -102,7 +105,7 @@ async def _call_build_model(llm, messages, *, budget, agent_id: str, project_id:
                 response.error = "The answer was cut off by the output limit"
             return response
 
-        if (not response.error or error_kind not in _BUILD_TRANSIENT_PROVIDER_ERRORS
+        if (not response.error or error_kind not in BUILD_TRANSIENT_PROVIDER_ERRORS
                 or retry >= len(BUILD_PROVIDER_RETRY_BACKOFF_SECONDS)):
             return response
         stop = budget.check() if budget is not None else None
