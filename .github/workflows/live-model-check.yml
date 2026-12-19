@@ -10,10 +10,6 @@ name: Live model capability test
 on:
   workflow_dispatch:
     inputs:
-      model:
-        description: "Model id to test (blank = discover and pick a free one)"
-        required: false
-        type: string
       run_project:
         description: "Also run one real Mario project through the company"
         required: true
@@ -108,11 +104,10 @@ jobs:
         id: capabilities
         env:
           RAVINQA_LIVE_API_KEY: ${{ secrets.RAVINQA_LIVE_API_KEY }}
-          MODEL: ${{ github.event.inputs.model }}
+          MODEL: deepseek/deepseek-v4.1-flash-1214-free
         run: |
           set +e
-          args=(--base-url https://api.tokenrouter.com/v1)
-          if [ -n "$MODEL" ]; then args+=(--model "$MODEL"); fi
+          args=(--base-url https://api.tokenrouter.com/v1 --model "$MODEL")
           python scripts/check_live_model.py "${args[@]}" | tee /tmp/capabilities.txt
           code=${PIPESTATUS[0]}
           echo "exit_code=$code" >> "$GITHUB_OUTPUT"
@@ -177,6 +172,7 @@ jobs:
       # disabled so a slow, still-running answer is not rejected as late.
       COMPANY_LLM_MAX_TOKENS: "24576"
       COMPANY_LLM_TIMEOUT: "unlimited"
+      COMPANY_MAX_ROUNDS: "-1"
       COMPANY_MAX_TURNS: "-1"
       COMPANY_MAX_SECONDS: "-1"
       COMPANY_MAX_TOKENS: "-1"
@@ -185,6 +181,16 @@ jobs:
       PROJECT_TIMEOUT_SECONDS: "unlimited"
     steps:
       - uses: actions/checkout@v4
+
+      - name: Confirm the live API secret is present
+        env:
+          KEY: ${{ secrets.RAVINQA_LIVE_API_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::error::The repository secret RAVINQA_LIVE_API_KEY is not set, or this branch cannot read it."
+            exit 1
+          fi
+          echo "Live API secret is available. Its value is not printed."
 
       - uses: actions/setup-python@v5
         with:
@@ -207,7 +213,7 @@ jobs:
         id: project
         env:
           RAVINQA_LIVE_API_KEY: ${{ secrets.RAVINQA_LIVE_API_KEY }}
-          COMPANY_LLM_MODEL: ${{ github.event.inputs.model || 'deepseek/deepseek-v4.1-flash-1017-free' }}
+          COMPANY_LLM_MODEL: deepseek/deepseek-v4.1-flash-1214-free
           COMPANY_FOUNDER_TOKEN: ${{ github.run_id }}-${{ github.run_attempt }}
           RENDER_DIR: /tmp/render
         run: |
@@ -259,6 +265,15 @@ jobs:
         with:
           name: live-project-evidence
           path: /tmp/live-project-data
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Publish complete departmental deliverables
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-project-stage-outputs
+          path: /tmp/live-project-stage-outputs
           if-no-files-found: warn
           retention-days: 30
 

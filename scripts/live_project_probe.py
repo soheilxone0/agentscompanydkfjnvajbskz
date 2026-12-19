@@ -1,8 +1,8 @@
 """Run the founder's request through the real company, with the real model.
 
 Called from .github/workflows/live-model-check.yml. It starts the company, sends
-the Mario brief, waits, then reports exactly what the company produced: unit
-verdicts, the build result, a rendered frame, and the measured visual match.
+the Mario brief, waits, then reports the complete saved document from every
+stage alongside unit verdicts, the build result, rendered frame, and visual match.
 
 It exits non-zero when the company did not finish, so a green job means the
 model really built the thing -- not that a script ran without raising.
@@ -10,8 +10,10 @@ model really built the thing -- not that a script ran without raising.
 from __future__ import annotations
 
 import asyncio
+import html
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -42,6 +44,7 @@ def _project_timeout_from_env(value: str | None, default: int | None = None) -> 
 
 TIMEOUT_SECONDS = _project_timeout_from_env(os.getenv("PROJECT_TIMEOUT_SECONDS"))
 OUTPUT_DIR = Path("/tmp/live-project-output")
+STAGE_OUTPUT_DIR = Path("/tmp/live-project-stage-outputs")
 # Do not end a live software project after an arbitrary number of revisions.
 # Approval, explicit founder cancellation, or the hosted-runner ceiling ends it.
 PROJECT_MAX_ROUNDS = -1
@@ -162,6 +165,172 @@ def summary(markdown: str) -> None:
     print(markdown, flush=True)
 
 
+def _stage_document(record: dict) -> str:
+    """Render a stage's saved artifact as a readable, provenance-labelled document."""
+    name = html.escape(str(record.get("name") or record.get("key") or "Unnamed stage"))
+    status = html.escape(str(record.get("status") or "unknown"))
+    lines = [f"# {name} — {status} (snapshot)", ""]
+    if record.get("artifact_id"):
+        lines.append(f"**Artifact:** `{record['artifact_id']}`")
+    lines.append(f"**Stage key:** `{record.get('key') or 'unknown'}`")
+    lines.append(f"**Attempts:** {record.get('attempts', 0)}")
+    if record.get("version") is not None:
+        lines.append(f"**Artifact version:** {record['version']}")
+    if record.get("author"):
+        lines.append(f"**Author:** `{record['author']}`")
+    if record.get("title"):
+        lines.append(f"**Artifact title:** {html.escape(str(record['title']))}")
+    if record.get("approved"):
+        lines.append("**Approval at capture:** approved for handoff")
+    elif record.get("artifact_id"):
+        lines.append("**Approval at capture:** not yet recorded; this is the latest saved output")
+    lines.extend(["", "## Document content (verbatim)", ""])
+    content = record.get("content")
+    document = "\n".join(lines) + "\n"
+    if content:
+        body = str(content)
+        document += body
+        if not body.endswith("\n"):
+            document += "\n"
+        if record.get("note"):
+            document += "\n**Stage note (separate from the document):** " + str(record["note"]) + "\n"
+    else:
+        document += "No saved document content is available for this stage.\n"
+        if record.get("note"):
+            document += "\n**Recorded note:** " + str(record["note"]) + "\n"
+    return document
+
+
+def collect_stage_outputs(db, project_id: str, state: dict) -> list[dict]:
+    """Read the exact latest/approved departmental artifacts from the project DB."""
+    artifacts = db.list_artifacts(project_id)
+    by_id = {}
+    by_key = {}
+    for artifact in artifacts or []:
+        if not isinstance(artifact, dict):
+            continue
+        artifact_id = str(artifact.get("artifact_id") or "")
+        key = str(artifact.get("key") or "")
+        if artifact_id:
+            by_id[artifact_id] = artifact
+        if key:
+            by_key.setdefault(key, []).append(artifact)
+
+    def artifact_order(item):
+        try:
+            version = int(item.get("version") or 0)
+        except (TypeError, ValueError):
+            version = 0
+        try:
+            updated_at = int(item.get("updated_at") or item.get("created_at") or 0)
+        except (TypeError, ValueError):
+            updated_at = 0
+        return version, updated_at, str(item.get("artifact_id") or "")
+
+    records = []
+    for index, stage in enumerate((state or {}).get("stages") or [], start=1):
+        if not isinstance(stage, dict):
+            continue
+        key = str(stage.get("key") or f"stage-{index}")
+        approved_id = str(stage.get("approved_artifact_id") or "")
+        current_id = str(stage.get("artifact_id") or "")
+        artifact = by_id.get(approved_id or current_id)
+        if artifact is None:
+            candidates = by_key.get(f"department_{key}") or []
+            artifact = max(candidates, key=artifact_order) if candidates else None
+        artifact = artifact or {}
+        artifact_id = str(artifact.get("artifact_id") or approved_id or current_id)
+        escalation = stage.get("escalation") or {}
+        note = str(stage.get("status_note") or escalation.get("reason") or "")
+        name = str(stage.get("name") or key)
+        records.append({
+            "index": index,
+            "key": key,
+            "name": name,
+            "status": str(stage.get("status") or "unknown"),
+            "attempts": stage.get("attempts", 0),
+            "artifact_id": artifact_id,
+            "approved": bool(approved_id and artifact_id == approved_id),
+            "title": str(artifact.get("title") or ""),
+            "author": str(artifact.get("author") or ""),
+            "version": artifact.get("version"),
+            "content": str(artifact.get("content") or ""),
+            "citations": artifact.get("citations") or [],
+            "note": note,
+            "file_name": f"{index:02d}-{re.sub(r'[^A-Za-z0-9._-]+', '-', key).strip('.-') or 'stage'}.md",
+        })
+    return records
+
+
+def persist_stage_outputs(records: list[dict], project_id: str, output_dir: Path = STAGE_OUTPUT_DIR) -> dict:
+    """Write a durable, human-readable snapshot for the Actions artifact."""
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    expected = {record["file_name"] for record in records}
+    expected.update({"README.md", "manifest.json"})
+    for path in output_dir.glob("*.md"):
+        if path.name not in expected and path.is_file() and not path.is_symlink():
+            path.unlink()
+
+    manifest_stages = []
+    for record in records:
+        (output_dir / record["file_name"]).write_text(
+            _stage_document(record), encoding="utf-8")
+        manifest_stages.append({key: value for key, value in record.items() if key != "content"})
+    manifest = {"project_id": project_id, "stages": manifest_stages}
+    (output_dir / "manifest.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    (output_dir / "README.md").write_text(
+        "# Department stage outputs\n\n"
+        "Each numbered Markdown file contains the complete saved artifact body for one stage, "
+        "without shortening it. Approved outputs are identified as approved; otherwise the file "
+        "contains the latest saved output and clearly states that approval was not recorded. "
+        "`manifest.json` records stage status, artifact provenance, citations, and any blocker note.\n",
+        encoding="utf-8")
+    return {"output_dir": str(output_dir), "count": len(records),
+            "documents": sum(bool(record.get("content")) for record in records)}
+
+
+def publish_stage_outputs(db, project_id: str, state: dict, *,
+                          output_dir: Path = STAGE_OUTPUT_DIR,
+                          announced: set[str] | None = None,
+                          include_missing: bool = False) -> list[dict]:
+    """Persist every stage snapshot and publish each new full document to the job summary."""
+    records = collect_stage_outputs(db, project_id, state)
+    persist_stage_outputs(records, project_id, output_dir)
+    if announced is None:
+        announced = set()
+    had_announcements = bool(announced)
+
+    new_records = []
+    for record in records:
+        identity = record.get("artifact_id") or (
+            f"missing:{record.get('key')}:{record.get('status')}" if include_missing else "")
+        if not identity or identity in announced:
+            continue
+        if not record.get("artifact_id") and not include_missing:
+            continue
+        announced.add(identity)
+        new_records.append(record)
+    if new_records:
+        path = os.getenv("GITHUB_STEP_SUMMARY")
+        heading = "## Department deliverables (complete saved outputs)\n\n" if not had_announcements else ""
+        rendered = "\n" + heading + "\n".join(_stage_document(record) for record in new_records)
+        if path:
+            with open(path, "a", encoding="utf-8") as handle:
+                handle.write(rendered + "\n")
+        else:
+            # Outside Actions, show the same full text in the terminal. In Actions
+            # it goes only to the Markdown summary, never back through log commands.
+            print(rendered, flush=True)
+        for record in new_records:
+            print("[live-project] stage output published: "
+                  f"{record.get('name')} | status={record.get('status')} | "
+                  f"artifact={record.get('artifact_id') or 'none'} | "
+                  f"characters={len(record.get('content') or '')}", flush=True)
+    return records
+
+
 def _progress_message(project, elapsed: int) -> str:
     """Compact heartbeat for a long model call; never emits credential data."""
     def field(obj, key, default=None):
@@ -192,10 +361,13 @@ def _progress_message(project, elapsed: int) -> str:
     return "[live-project] heartbeat: " + " | ".join(parts)
 
 
-async def _run_with_heartbeats(service, project_id: str, *, interval: float = HEARTBEAT_SECONDS):
-    """Run the project while printing persisted department progress periodically."""
+async def _run_with_heartbeats(service, project_id: str, *, interval: float = HEARTBEAT_SECONDS,
+                              stage_announcements: set[str] | None = None,
+                              stage_output_dir: Path = STAGE_OUTPUT_DIR):
+    """Run the project, preserving and publishing departmental outputs as they appear."""
     task = asyncio.create_task(service.run_project_blocking(project_id))
     started = time.monotonic()
+    announcements = stage_announcements if stage_announcements is not None else set()
     try:
         while not task.done():
             done, _ = await asyncio.wait({task}, timeout=max(0.001, float(interval)))
@@ -206,6 +378,15 @@ async def _run_with_heartbeats(service, project_id: str, *, interval: float = HE
                 project = service.get_project(project_id)
                 message = _progress_message(project, elapsed) if project else (
                     f"[live-project] heartbeat: elapsed={elapsed}s | project record unavailable")
+                if project:
+                    metadata = (project.get("metadata", {}) if isinstance(project, dict)
+                                else getattr(project, "metadata", {})) or {}
+                    state = metadata.get("departmental", {}) if isinstance(metadata, dict) else {}
+                    db = getattr(service, "db", None)
+                    if db is not None and isinstance(state, dict):
+                        publish_stage_outputs(
+                            db, project_id, state, output_dir=stage_output_dir,
+                            announced=announcements, include_missing=False)
             except Exception as exc:
                 message = (f"[live-project] heartbeat: elapsed={elapsed}s | "
                            f"progress read failed ({type(exc).__name__})")
@@ -271,6 +452,7 @@ def project_diagnostics(state: dict) -> list[str]:
 
 async def main() -> int:
     shutil.rmtree(OUTPUT_DIR, ignore_errors=True)
+    shutil.rmtree(STAGE_OUTPUT_DIR, ignore_errors=True)
     from ai_company.core.config import get_settings
     from ai_company.core.db import get_db
     from ai_company.runtime.company_service import CompanyService
@@ -285,13 +467,13 @@ async def main() -> int:
         goal=GOAL,
         name="Super Mario Copy",
         workflow_mode="departmental",
-        # Keep the reviewers' gates strict, but cap repeated attempts. Reaching
-        # the cap fails closed with diagnostics instead of looping for hours.
+        # Keep reviewer gates strict and do not impose a local revision-round cap.
         budget={"max_rounds": PROJECT_MAX_ROUNDS},
         metadata={"ceo_intake": {"autonomous_roles_authorized": True},
                   "visual_reference": {"path": str(REFERENCE), "source": "Super Mario Bros World 1-1"}},
     )
     summary(f"## Live project\n\n**Goal:** {GOAL}\n\n**Project:** `{project.project_id}`\n")
+    summary(f"**Model:** `{settings.llm_model}` via `{settings.llm_base_url}`\n")
     # The caps this run actually received. A report that says "time budget
     # exhausted" without the number cannot be checked against the configured
     # limit, and a limit that silently did not arrive looks like a slow model.
@@ -302,9 +484,13 @@ async def main() -> int:
             f"max_turns={settings.max_turns}\n")
 
     started = time.time()
+    stage_announcements: set[str] = set()
     try:
         await asyncio.wait_for(
-            _run_with_heartbeats(service, project.project_id), timeout=TIMEOUT_SECONDS)
+            _run_with_heartbeats(service, project.project_id,
+                                 stage_announcements=stage_announcements,
+                                 stage_output_dir=STAGE_OUTPUT_DIR),
+            timeout=TIMEOUT_SECONDS)
     except asyncio.TimeoutError:
         summary("\n**Timed out** before the company finished.\n")
     except Exception as exc:  # the company reports its own failures too
@@ -351,14 +537,29 @@ async def main() -> int:
         summary(f"- (could not read the message log: {type(exc).__name__})")
 
     state = (getattr(finished, "metadata", {}) or {}).get("departmental", {})
+    stage_records = []
+    try:
+        stage_records = publish_stage_outputs(
+            db, project.project_id, state, output_dir=STAGE_OUTPUT_DIR,
+            announced=stage_announcements, include_missing=True)
+        document_count = sum(bool(record.get("content")) for record in stage_records)
+        summary(f"**Stage deliverables:** {document_count}/{len(stage_records)} saved document(s) "
+                f"published in full to this summary and `{STAGE_OUTPUT_DIR}`.\n")
+    except Exception as exc:
+        summary(f"**Stage deliverables:** could not be read ({type(exc).__name__}); "
+                "see the company evidence database artifact.\n")
     summary(f"**Departmental software acceptance verified:** {state.get('acceptance_verified') is True}\n")
     summary("**Revision policy:** unlimited review rounds; the work remains blocked until approval.\n")
     for line in project_diagnostics(state):
         summary(line)
-    rows = ["| Unit | Status | Attempts | Artifact |", "|---|---|---|---|"]
+    rows = ["| Unit | Status | Attempts | Artifact | Document characters |",
+            "|---|---|---|---|---:|"]
+    output_by_key = {record.get("key"): record for record in stage_records}
     for stage in state.get("stages") or []:
+        record = output_by_key.get(stage.get("key"), {})
         rows.append(f"| {stage.get('name')} | {stage.get('status')} | {stage.get('attempts')} "
-                    f"| `{stage.get('approved_artifact_id') or stage.get('artifact_id') or '-'}` |")
+                    f"| `{stage.get('approved_artifact_id') or stage.get('artifact_id') or '-'}` "
+                    f"| {len(record.get('content') or '')} |")
     # The order the work actually ran in, and why, so a wrong sequence is
     # visible in the report rather than inferred from a log nobody can open.
     order = ", ".join(f"{s.get('name')}(rank {s.get('order_rank', '?')})"

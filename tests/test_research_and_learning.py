@@ -44,10 +44,12 @@ async def test_the_plan_is_bounded(company):
     """A model asking for fifty searches must not cost fifty searches."""
     from ai_company.core.llm import LLMResponse
     asked = "q " * 3
+    requested_output_budgets = []
 
     class Greedy:
         async def chat(self, messages, **kwargs):
             import json
+            requested_output_budgets.append(kwargs.get("max_tokens"))
             return LLMResponse(text=json.dumps({
                 "queries": [f"{asked}{i}" for i in range(50)],
                 "pages": [f"https://example.com/{i}" for i in range(50)],
@@ -61,6 +63,9 @@ async def test_the_plan_is_bounded(company):
     assert len(plan["queries"]) == research_loop.MAX_QUERIES
     assert len(plan["pages"]) == research_loop.MAX_READS
     assert len(plan["software"]) == research_loop.MAX_SOFTWARE
+    assert research_loop.MAX_QUERIES >= 25
+    assert research_loop.MAX_READS >= 12
+    assert research_loop.EVIDENCE_CHARS >= 4000
     assert plan["build"] is True, "the research planner cannot veto the founder's software request"
 
     # For a report the same greedy answer must not spend the round on software.
@@ -69,6 +74,7 @@ async def test_the_plan_is_bounded(company):
         allow_software_for="Prepare a market research report on fruit yogurt in Iran")
     assert document["software"] == []
     assert document["build"] is False
+    assert requested_output_budgets == [2048, 2048]
 
 
 @pytest.mark.asyncio

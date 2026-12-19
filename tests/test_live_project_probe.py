@@ -6,7 +6,8 @@ from pathlib import Path
 
 from scripts.live_project_probe import (PROJECT_MAX_ROUNDS, _progress_message,
                                         _project_timeout_from_env, _run_with_heartbeats,
-                                        export_accepted_game, project_diagnostics)
+                                        export_accepted_game, project_diagnostics,
+                                        publish_stage_outputs)
 from ai_company.core.software_acceptance import GAME_SPRITE_IDS
 
 
@@ -148,3 +149,104 @@ def test_live_workflow_blocks_download_when_a_recorded_asset_is_missing(tmp_path
     assert result["exported"] is False
     assert "recorded build file is missing" in result["reason"]
     assert not output_dir.exists()
+
+
+def test_departmental_documents_are_published_in_full_and_preserved(tmp_path, monkeypatch, capsys):
+    strategy_text = "STRATEGY FULL TEXT START\n" + ("A concrete strategy decision. " * 120) + "\nSTRATEGY FULL TEXT END"
+    research_text = "Research output with explicit assumptions and evidence."
+
+    class FakeDB:
+        def list_artifacts(self, project_id):
+            assert project_id == "proj_test"
+            return [
+                {"artifact_id": "art_strategy_v1", "project_id": project_id,
+                 "key": "department_strategy", "title": "Strategy · v1", "version": 1,
+                 "content": "Old draft; must not replace the approved text."},
+                {"artifact_id": "art_strategy_v2", "project_id": project_id,
+                 "key": "department_strategy", "title": "Strategy · v2", "author": "agent-strategy",
+                 "version": 2, "content": strategy_text,
+                 "citations": [{"title": "Market source", "url": "https://example.test/source"}]},
+                {"artifact_id": "art_research_v1", "project_id": project_id,
+                 "key": "department_research", "title": "Research · v1", "version": 1,
+                 "content": research_text},
+            ]
+
+    state = {"stages": [
+        {"key": "strategy", "name": "Strategy", "status": "approved", "attempts": 2,
+         "artifact_id": "art_strategy_v2", "approved_artifact_id": "art_strategy_v2"},
+        {"key": "research", "name": "Research", "status": "needs_revision", "attempts": 1,
+         "artifact_id": "art_research_v1", "status_note": "Reviewer feedback is still open."},
+        {"key": "engineering", "name": "Engineering", "status": "pending", "attempts": 0},
+    ]}
+    summary_path = tmp_path / "job-summary.md"
+    output_dir = tmp_path / "stage-outputs"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary_path))
+    announcements = set()
+
+    records = publish_stage_outputs(FakeDB(), "proj_test", state, output_dir=output_dir,
+                                    announced=announcements, include_missing=True)
+
+    report = summary_path.read_text(encoding="utf-8")
+    strategy_file = (output_dir / "01-strategy.md").read_text(encoding="utf-8")
+    research_file = (output_dir / "02-research.md").read_text(encoding="utf-8")
+    assert strategy_text in report
+    assert strategy_text in strategy_file
+    assert "Old draft; must not replace the approved text." not in report
+    assert research_text in report
+    assert "Reviewer feedback is still open." in report
+    assert "No saved document content is available for this stage." in report
+    assert len(strategy_text) > 3000
+    assert records[0]["artifact_id"] == "art_strategy_v2"
+    assert records[0]["approved"] is True
+    assert records[1]["approved"] is False
+    manifest = json.loads((output_dir / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["project_id"] == "proj_test"
+    assert manifest["stages"][0]["citations"][0]["title"] == "Market source"
+    assert (output_dir / "README.md").is_file()
+    assert "[live-project] stage output published" in capsys.readouterr().out
+
+
+async def test_project_heartbeat_flushes_new_department_document(tmp_path, monkeypatch):
+    import asyncio
+
+    body = "Complete Strategy memo visible while the project is still running."
+    summary_path = tmp_path / "summary.md"
+    output_dir = tmp_path / "stage-outputs"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary_path))
+
+    class FakeDB:
+        def list_artifacts(self, _project_id):
+            return [{"artifact_id": "art_strategy", "key": "department_strategy",
+                     "title": "Strategy", "version": 1, "content": body}]
+
+    class SlowService:
+        db = FakeDB()
+
+        def get_project(self, _project_id):
+            return {"status": "running", "metadata": {"departmental": {"stages": [{
+                "key": "strategy", "name": "Strategy", "status": "in_progress",
+                "attempts": 1, "artifact_id": "art_strategy",
+            }]}}}
+
+        async def run_project_blocking(self, _project_id):
+            await asyncio.sleep(0.03)
+            return "finished"
+
+    result = await _run_with_heartbeats(
+        SlowService(), "proj_test", interval=0.005,
+        stage_output_dir=output_dir, stage_announcements=set())
+    assert result == "finished"
+    assert body in summary_path.read_text(encoding="utf-8")
+    assert body in (output_dir / "01-strategy.md").read_text(encoding="utf-8")
+
+
+def test_live_workflow_pins_the_requested_tokenrouter_model_and_publishes_docs():
+    workflow = (Path(__file__).resolve().parents[1] /
+                ".github" / "workflows" / "live-model-check.yml").read_text(encoding="utf-8")
+    assert "deepseek/deepseek-v4.1-flash-1214-free" in workflow
+    assert "https://api.tokenrouter.com/v1" in workflow
+    assert "COMPANY_LLM_MODEL: deepseek/deepseek-v4.1-flash-1214-free" in workflow
+    assert "COMPANY_LLM_MODEL: ${{ github.event.inputs.model" not in workflow
+    assert "deepseek-v4.1-flash-1017-free" not in workflow
+    assert "name: live-project-stage-outputs" in workflow
+    assert "path: /tmp/live-project-stage-outputs" in workflow

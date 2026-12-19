@@ -25,12 +25,12 @@ from .llm import call_llm, parse_json, safe_model_error
 
 logger = logging.getLogger(__name__)
 
-MAX_QUERIES = 5          # per research round; bounds cost and wall clock
-MAX_READS = 3            # pages actually opened and quoted
-MAX_SOFTWARE = 3         # software lookups per round
-MAX_INSTALLS = 1         # real installs per round: rare, explicit, and own folder
-MAX_BUILDS = 1           # one real build attempt per round
-EVIDENCE_CHARS = 1400    # per quoted source, enough to be useful, bounded
+MAX_QUERIES = 25         # per research pass; allow broad searches before writing
+MAX_READS = 12            # pages actually opened and quoted
+MAX_SOFTWARE = 3          # software lookups per pass
+MAX_INSTALLS = 1          # real installs per pass: rare, explicit, and own folder
+MAX_BUILDS = 1            # one real build attempt per pass
+EVIDENCE_CHARS = 4000     # useful page evidence per source without tiny excerpts
 
 PLANNER_INSTRUCTION = """You are about to write the {unit} deliverable.
 
@@ -175,7 +175,7 @@ async def plan_research(llm, *, unit: str, context: str, budget=None,
         context=(context or "")[:6000])
     try:
         response = await call_llm(llm, [{"role": "user", "content": prompt}],
-                                  temperature=0.2, max_tokens=600, json_mode=True,
+                                  temperature=0.2, max_tokens=2048, json_mode=True,
                                   agent_id=agent_id, project_id=project_id,
                                   kind="research_plan", retries=0)
     except Exception as exc:
