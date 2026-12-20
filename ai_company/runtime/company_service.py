@@ -321,11 +321,30 @@ class CompanyService:
             return False
         if project.status not in {ProjectStatus.REVIEW, ProjectStatus.FAILED}:
             return False
-        # Only when the founder asked for an open-ended run: every cap that
-        # actually bound has to be the unlimited sentinel.
-        open_ended = any(cap == UNLIMITED for cap in
-                         (budget.max_turns, budget.max_seconds, budget.max_tokens))
-        return open_ended
+        # Departmental stages save approved artifacts and reviewer state, but
+        # they are intentionally not replayable. A budget stop must stay an
+        # incomplete review rather than restarting the entire workflow.
+        if project.metadata.get("workflow_mode") == "departmental":
+            return False
+        # A prompt that cannot fit the next model input is a context/input-size
+        # failure, not a cumulative project allowance that a fresh pass can fix.
+        if "token budget insufficient for the next model input" in reason:
+            return False
+        # Continue only when the dimension that actually stopped the run was
+        # explicitly unlimited. Checking whether *any* cap was unlimited let a
+        # 350k-token departmental job restart merely because its time/turn caps
+        # were open-ended, then fail with "departmental runs are not replayed".
+        if "token budget" in reason:
+            return budget.max_tokens == UNLIMITED
+        if "turn budget" in reason:
+            return budget.max_turns == UNLIMITED
+        if "time budget" in reason:
+            return budget.max_seconds == UNLIMITED
+        if "round budget" in reason:
+            return budget.max_rounds == UNLIMITED
+        # An unclassified "budget exhausted" message does not identify which
+        # allowance ended, so it is not safe to renew automatically.
+        return False
 
     async def run_project_async(self, project: Project, request_text: Optional[str] = None,
                                 plan: Optional[Dict[str, Any]] = None,

@@ -135,8 +135,17 @@ async def test_compact_research_run_keeps_real_research_and_qa_without_unrelated
     state = result.metadata["departmental"]
     assert state["status"] == "approved"
     assert [stage["kind"] for stage in state["stages"]] == ["research"]
-    assert state["stages"][0]["producer"] == "researcher"
-    assert "qa_reviewer" in state["stages"][0]["quality_reviewers"]
+    research_stage = state["stages"][0]
+    assert research_stage["producer"] == "researcher"
+    assert research_stage["manager"] == "ceo"
+    assert research_stage["unit_reviewer"] == "business_strategist"
+    assert "qa_reviewer" in research_stage["quality_reviewers"]
+    assert any(review["reviewer"] == "business_strategist" and
+               review["lane"] == "unit review" and review["verdict"] == "approve"
+               for review in research_stage["reviews"])
+    assert any(review["reviewer"] == "qa_reviewer" and
+               review["lane"] == "quality control" and review["verdict"] == "approve"
+               for review in research_stage["reviews"])
     assert result.team == ["ceo", "business_strategist", "researcher", "qa_reviewer"]
     assert any(row["required"] and row["status"] == "complete" and row["read"] >= 2
                for row in state["research"])

@@ -152,6 +152,23 @@ def test_auto_continue_only_for_exhaustion_of_an_open_ended_run(company):
     project.stop_reason = "error: Model call failed (ConnectionError)"
     assert service._should_auto_continue(project, unlimited) is False
 
+    # Unlimited turns/time do not authorize continuation through a bounded
+    # cumulative token ceiling. This is the live research project's exact case.
+    token_capped = BudgetState(max_rounds=UNLIMITED, max_turns=UNLIMITED,
+                               max_seconds=UNLIMITED, max_tokens=350_000)
+    project.stop_reason = "token budget exhausted (350000 tokens)"
+    assert service._should_auto_continue(project, token_capped) is False
+    project.stop_reason = "token budget insufficient for the next model input"
+    assert service._should_auto_continue(project, unlimited) is False
+    project.stop_reason = "budget exhausted (unknown dimension)"
+    assert service._should_auto_continue(project, unlimited) is False
+
+    # Departmental checkpoints are not replayable, even when a cap is open.
+    project.metadata["workflow_mode"] = "departmental"
+    project.stop_reason = "turn budget exhausted (80 turns)"
+    assert service._should_auto_continue(project, unlimited) is False
+    project.metadata.pop("workflow_mode")
+
     # A project that already finished has nothing to continue.
     project.stop_reason = "turn budget exhausted (80 turns)"
     project.status = ProjectStatus.COMPLETED
