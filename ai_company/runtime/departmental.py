@@ -490,6 +490,33 @@ class DepartmentalRun:
                 # market report on fruit yogurt, and six build attempts later
                 # the project was blocked on a driving game nobody asked for.
                 allow_software_for=self.project.goal)
+            # A live environment may return an HTTP 200 challenge page from
+            # every anonymous search engine. The founder may therefore seed a
+            # small, explicit list of public HTTPS sources in project metadata.
+            # Open these through the same bounded reader and attach their real
+            # page-read citations; never treat the URLs themselves as evidence.
+            seed_pages = self.project.metadata.get("research_seed_pages")
+            if required and isinstance(seed_pages, (list, tuple)):
+                merged_pages = []
+                candidates = list(seed_pages) + list(plan.get("pages") or [])
+                for candidate in candidates:
+                    if not isinstance(candidate, str):
+                        continue
+                    page_url = candidate.strip()
+                    if (not page_url.lower().startswith("https://")
+                            or page_url in merged_pages):
+                        continue
+                    merged_pages.append(page_url)
+                    if len(merged_pages) >= research_loop.MAX_READS:
+                        break
+                if merged_pages:
+                    plan["pages"] = merged_pages
+                    # The direct source set is the resilience path when every
+                    # anonymous search host is blocked. Keep at most one live
+                    # search query for diagnostics/discovery; do not fan out 25
+                    # rate-limited requests when a useful source set is already
+                    # available to the bounded page reader.
+                    plan["queries"] = list(plan.get("queries") or [])[:1]
             # A software request always needs an implementation. The research
             # model may decide which facts to look up, but it cannot silently
             # turn the founder's requested game into a document-only project.

@@ -80,6 +80,38 @@ async def test_department_rooms_review_and_handoff_are_real_and_ordered(company)
 
 
 @pytest.mark.asyncio
+async def test_required_research_reads_seed_pages_and_saves_their_citations(company, monkeypatch):
+    from ai_company.core import research_loop
+    service, project, plan = prepare(company)
+    seed_pages = [
+        "https://primary-source.example/mayonnaise",
+        "https://retailer-source.example/mayonnaise",
+    ]
+    project.metadata["research_seed_pages"] = seed_pages
+    original_read = research_loop.web_read
+    opened = []
+
+    async def record_read(url):
+        opened.append(url)
+        return await original_read(url)
+
+    monkeypatch.setattr(research_loop, "web_read", record_read)
+    result = await service.run_project_async(project, plan=plan)
+    assert result.status.value == "completed"
+    research = next(row for row in result.metadata["departmental"]["stages"]
+                    if row["kind"] == "research")
+    assert set(seed_pages) <= set(opened)
+    assert research["status"] == "approved"
+    evidence = result.metadata["departmental"]["research"]
+    assert any(row["required"] and row["status"] == "complete" and row["read"] >= 2
+               for row in evidence)
+    artifact = service.db.get_artifact(research["approved_artifact_id"])
+    cited_urls = {citation.get("url") for citation in artifact["citations"]
+                  if isinstance(citation, dict) and citation.get("url")}
+    assert cited_urls >= set(seed_pages)
+
+
+@pytest.mark.asyncio
 async def test_rejected_manager_review_revises_before_next_unit(company, monkeypatch):
     import ai_company.core.collaboration as collaboration
     from ai_company.core.llm import LLMResponse

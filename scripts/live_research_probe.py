@@ -55,8 +55,27 @@ def _reference_date() -> str:
 
 REFERENCE_DATE = _reference_date()
 GOAL = os.getenv("PROJECT_GOAL", "").strip() or GOAL
-GOAL += f"\n\nتاریخ مرجع گزارش: {REFERENCE_DATE} UTC."
+GOAL += (
+    f"\n\nتاریخ مرجع گزارش: {REFERENCE_DATE} UTC. "
+    "منبعی که تاریخ انتشارش بعد از تاریخ مرجع است را برای ادعای به‌روز به‌کار نبر؛ "
+    "برای صفحهٔ قیمت‌فروشی که تاریخ اعتبار قیمت ندارد، صریحاً بنویس تاریخ/اعتبار درج نشده "
+    "و آن را فقط نمونهٔ مشاهده‌شده بدان، نه قیمت قطعی بازار."
+)
 PROJECT_NAME = "گزارش مارکت ریسرچ سس مایونز در ایران"
+# Direct, public HTTPS pages seed the mandatory research pass when search-engine
+# HTML is blocked by the hosted runner. The company still opens and stores each
+# cited page itself; these are candidates, not claims or pre-written evidence.
+RESEARCH_SEED_URLS = [
+    "https://www.emro.who.int/emhj-volume-27-2021/volume-27-issue-5/comparative-study-of-salt-total-fat-and-sugar-contents-of-mayonnaise-and-salad-dressings-from-the-iranian-market-in-2017-and-2019.html",
+    "https://mahramco.com/product/mayonnaise/?lang=en",
+    "https://mahramco.com/product/b-mayonnaise/?lang=en",
+    "https://mahramco.com/about-us/?lang=en",
+    "https://foodresearch.tabrizu.ac.ir/article_16359.html?lang=en",
+    "https://www.indexbox.io/blog/mixed-condiment-sause-and-seasoning-middle-east-market-overview-2024-10/",
+    "https://measomarket.com/product/%D8%B3%D8%B3-%D9%85%D8%A7%DB%8C%D9%88%D9%86%D8%B2-%DA%A9%D9%85-%DA%86%D8%B1%D8%A8-%D8%A8%D9%87%D8%B1%D9%88%D8%B2-1410-%DA%AF%D8%B1%D9%85%DB%8C",
+    "https://shop.okcs.com/category/%D8%B3%D8%B3-%D9%85%D8%A7%DB%8C%D9%88%D9%86%D8%B2",
+    "https://shahrvand.ir/fa/product/86384-%D8%B3%D8%B3-%D9%85%D8%A7%DB%8C%D9%88%D9%86%D8%B2-240-%DA%AF%D8%B1%D9%85%DB%8C-%D8%A8%D9%87%D8%B1%D9%88%D8%B2.html",
+]
 MAX_PROJECT_TOKENS = 350_000
 OUTPUT_DIR = Path(os.getenv("RESEARCH_OUTPUT_DIR", "/tmp/live-research-output"))
 STAGE_OUTPUT_DIR = Path(os.getenv("RESEARCH_STAGE_OUTPUT_DIR", "/tmp/live-project-stage-outputs"))
@@ -155,6 +174,10 @@ def _write_output(*, db, project, state: dict, final_artifact: dict | None,
                      if isinstance(row, dict) and row.get("required") is True]
     complete_rows = [row for row in research_rows
                      if row.get("status") == "complete" and int(row.get("read") or 0) >= 2]
+    search_errors = list(dict.fromkeys(
+        str(error) for row in research_rows for error in (row.get("errors") or [])
+        if str(error).startswith("search:")
+    ))
     unique_sources, sources_by_stage = _source_records(db, state)
     usage = getattr(project, "usage", {}) or {}
     if not isinstance(usage, dict):
@@ -175,6 +198,10 @@ def _write_output(*, db, project, state: dict, final_artifact: dict | None,
         and len(unique_sources) >= 2
     )
     run_date = REFERENCE_DATE
+    search_note = (
+        "موتورهای جست‌وجوی عمومی خروجی قابل‌استفاده ندادند؛ شرکت از صفحات HTTPS مستقیم که خودش باز کرد استفاده کرد."
+        if search_errors else "جست‌وجوی زنده و صفحه‌خوانی در اجرای شرکت ثبت شد."
+    )
     project_id = str(getattr(project, "project_id", "") or "")
     name = "market-research-report.md" if accepted else "incomplete-run.md"
     metadata = {
@@ -188,6 +215,8 @@ def _write_output(*, db, project, state: dict, final_artifact: dict | None,
         "research_required_passes": len(research_rows),
         "research_complete_passes": len(complete_rows),
         "research_page_reads": sum(max(0, int(row.get("read") or 0)) for row in research_rows),
+        "search_errors": search_errors,
+        "research_source_mode": "direct_seed_pages_with_live_search_attempt" if search_errors else "live_search_and_pages",
         "unique_opened_https_sources": len(unique_sources),
         "opened_source_urls": [row["url"] for row in unique_sources],
         "accepted_as_final": accepted,
@@ -216,7 +245,8 @@ def _write_output(*, db, project, state: dict, final_artifact: dict | None,
             f"**مصرف ثبت‌شده:** {token_count:,} از سقف تجمعی {budget_limit:,} توکن پروژه  \n"
             f"**صفحات وب خوانده‌شده در پاس‌های پژوهش اجباری:** "
             f"{metadata['research_page_reads']}  \n"
-            f"**منابع HTTPS متمایزِ بازشده و ثبت‌شده در citationها:** {len(unique_sources)}\n\n"
+            f"**منابع HTTPS متمایزِ بازشده و ثبت‌شده در citationها:** {len(unique_sources)}  \n"
+            f"**وضعیت جست‌وجوی زنده:** {search_note}\n\n"
             "> این گزارش از خروجی واقعی اجرای شرکت و منابعی ساخته شده که همان اجرا باز کرده است. تأییدهای دپارتمانی، بازبینی مستقلِ صحت همهٔ واقعیت‌ها نیستند؛ برای تصمیم‌های مالی/تنظیمی، منابع پیوندشده را بررسی کنید.\n\n---\n\n"
         )
         body = header + final_content + "\n\n---\n\n" + _source_appendix(sources_by_stage) + "\n"
@@ -227,7 +257,8 @@ def _write_output(*, db, project, state: dict, final_artifact: dict | None,
             f"**وضعیت:** `{status}` · گردش‌کار: `{(state or {}).get('status') or 'unknown'}`  \n"
             f"**مصرف ثبت‌شده:** {token_count:,} از سقف {budget_limit:,} توکن  \n"
             f"**پاس‌های پژوهش اجباریِ کامل:** {len(complete_rows)}/{len(research_rows)}  \n"
-            f"**صفحات خوانده‌شده:** {metadata['research_page_reads']} · منابع HTTPS ثبت‌شده: {len(unique_sources)}\n\n"
+            f"**صفحات خوانده‌شده:** {metadata['research_page_reads']} · منابع HTTPS ثبت‌شده: {len(unique_sources)}  \n"
+            f"**وضعیت جست‌وجوی زنده:** {search_note}\n\n"
             f"**مانع ثبت‌شده:** {stop_reason or 'شرایط پذیرش گزارش نهایی برآورده نشد.'}\n\n"
             "این فایل گزارش نهایی نیست. خروجی‌های مرحله‌ایِ موجود، در artifact جداگانهٔ دپارتمان‌ها حفظ شده‌اند.\n"
         )
@@ -277,7 +308,8 @@ async def main() -> int:
         workflow_mode="departmental",
         budget=requested_budget,
         metadata={"ceo_intake": {"source": "founder_request",
-                                 "autonomous_roles_authorized": True}},
+                                 "autonomous_roles_authorized": True},
+                  "research_seed_pages": list(RESEARCH_SEED_URLS)},
     )
     actual_budget = dict(getattr(project, "budget", {}) or {})
     if int(actual_budget.get("max_tokens", -1)) != MAX_PROJECT_TOKENS:

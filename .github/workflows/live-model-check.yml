@@ -230,18 +230,41 @@ jobs:
           async def verify_research_network():
               try:
                   if os.getenv("PROJECT_KIND") == "research":
-                      query = ("mayonnaise market Iran brands retail prices production statistics "
-                               "سس مایونز بازار ایران برند قیمت تولید آمار")
+                      # Anonymous search engines may return HTTP 200 challenge
+                      # pages or rate-limit CI. For this run, verify that at
+                      # least two of the explicit public source pages are
+                      # readable; the company will fetch them again itself and
+                      # persist citations on the project artifacts.
+                      from scripts.live_research_probe import RESEARCH_SEED_URLS
+                      opened = []
+                      failures = []
+                      for url in RESEARCH_SEED_URLS:
+                          try:
+                              page = await read_web_page(url)
+                          except WebResearchError as exc:
+                              failures.append(type(exc).__name__)
+                              continue
+                          if len(str(page.get("text") or "").strip()) >= 80:
+                              opened.append(url)
+                          if len(opened) >= 2:
+                              break
+                      if len(opened) < 2:
+                          raise WebResearchError(
+                              f"Only {len(opened)} candidate research pages were readable; "
+                              f"tried {len(RESEARCH_SEED_URLS)} URLs; errors={','.join(failures[:4]) or 'insufficient text'}")
+                      message = (f"Research source access verified: {len(opened)} direct pages are readable; "
+                                 "the company will fetch and cite its own page reads.")
                   else:
-                      query = "Super Mario Bros World 1-1 level layout"
-                  found = await search_web(query, limit=5)
-                  results = found.get("results") or []
-                  if not results:
-                      raise WebResearchError("Search engines answered but returned no usable results")
-                  page = await read_web_page("https://example.com/")
-                  page_chars = len(str(page.get("text") or ""))
-                  if page_chars < 40:
-                      raise WebResearchError("Public page read returned too little text")
+                      found = await search_web("Super Mario Bros World 1-1 level layout", limit=5)
+                      results = found.get("results") or []
+                      if not results:
+                          raise WebResearchError("Search engines answered but returned no usable results")
+                      page = await read_web_page("https://example.com/")
+                      page_chars = len(str(page.get("text") or ""))
+                      if page_chars < 40:
+                          raise WebResearchError("Public page read returned too little text")
+                      message = (f"Public web research verified: engine={found.get('engine')}; "
+                                 f"results={len(results)}; page_chars={page_chars}")
               except WebResearchError as exc:
                   print(f"::error::Public web research preflight failed: {exc}")
                   raise SystemExit(1)
@@ -249,8 +272,6 @@ jobs:
                   print(f"::error::Public web research preflight failed ({type(exc).__name__})")
                   raise SystemExit(1)
 
-              message = (f"Public web research verified: engine={found.get('engine')}; "
-                         f"results={len(results)}; page_chars={page_chars}")
               print(message)
               summary_path = os.getenv("GITHUB_STEP_SUMMARY")
               if summary_path:
