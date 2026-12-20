@@ -648,6 +648,8 @@ async def test_a_reviewer_is_told_the_deliverable_already_exists_on_disk(company
     instruction = prompts[-1]
     assert written in instruction
     assert "Do not ask the producer to create the file" in instruction
+    assert "exact contiguous quote of at least 200 characters" in instruction
+    assert "not only a title, label or heading" in instruction
 
 
 @pytest.mark.asyncio

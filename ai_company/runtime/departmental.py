@@ -716,8 +716,8 @@ class DepartmentalRun:
                 + on_disk + history + span +
                 "Return ONLY JSON: "
                 '{"verdict":"approve|request_changes", "findings":["specific reason"], '
-                '"required_changes":["specific change tied to founder scope"], "evidence":"exact quote of at least 12 characters from output"}. '
-                "For approval, the evidence must be a verbatim quote, not an invented citation.\n"
+                f'"required_changes":["specific change tied to founder scope"], "evidence":"exact contiguous quote of at least {_MAX_REQUIRED_QUOTE} characters from this segment body (or the entire segment if shorter)"}}. '
+                "For approval, quote verbatim from actual body prose, not only a title, label or heading; never invent a citation.\n"
                 f"[[ARTIFACT]]{segment}[[/ARTIFACT]]"
             )
             outcome = await self._turn(reviewer_id, room, instruction, purpose="department_review")
