@@ -52,7 +52,7 @@ BUILD_TRANSIENT_PROVIDER_ERRORS = frozenset({
     "HTTP 429", "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504",
 })
 _BUILD_OUTPUT_RETRY_LIMIT = 2
-_BUILD_MAX_OUTPUT_TOKENS = 32768
+_BUILD_MAX_OUTPUT_TOKENS = 35000
 _BUILD_OUTPUT_LIMIT_ERRORS = (
     "The answer was cut off by the output limit",
     "The model spent its whole budget reasoning",

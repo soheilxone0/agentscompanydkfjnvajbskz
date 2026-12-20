@@ -123,15 +123,22 @@ def test_departmental_completion_gate_rejects_missing_game_art_and_browser_proof
     assert "Browser acceptance failed" in runner._build_gate_issue(stage)
 
 
+def test_builder_allows_the_requested_35000_token_output_limit():
+    from ai_company.core.build_lab import _BUILD_MAX_OUTPUT_TOKENS
+
+    assert _BUILD_MAX_OUTPUT_TOKENS == 35000
+
+
 def test_departmental_build_output_limit_uses_agent_and_company_settings():
     from types import SimpleNamespace
     from ai_company.runtime.departmental import DepartmentalRun
 
     runner = object.__new__(DepartmentalRun)
-    runner.service = SimpleNamespace(settings=SimpleNamespace(llm_max_tokens=24576))
-    assert runner._build_output_token_limit(SimpleNamespace(max_tokens=None)) == 24576
+    runner.service = SimpleNamespace(settings=SimpleNamespace(llm_max_tokens=35000))
+    assert runner._build_output_token_limit(SimpleNamespace(max_tokens=None)) == 35000
     assert runner._build_output_token_limit(SimpleNamespace(max_tokens=8000)) == 8000
-    assert runner._build_output_token_limit(SimpleNamespace(max_tokens=32768)) == 24576
+    assert runner._build_output_token_limit(SimpleNamespace(max_tokens=32768)) == 32768
+    assert runner._build_output_token_limit(SimpleNamespace(max_tokens=40000)) == 35000
 
 
 @pytest.mark.asyncio
@@ -148,8 +155,8 @@ async def test_research_gather_passes_output_limit_into_builder(tmp_path, monkey
     monkeypatch.setattr(build_lab, "generate_project", fake_generate_project)
     await research_loop.gather(
         {"build": True}, db=object(), llm=object(), request="Build a small app",
-        max_output_tokens=24576)
-    assert seen["max_output_tokens"] == 24576
+        max_output_tokens=35000)
+    assert seen["max_output_tokens"] == 35000
 
 
 def test_art_and_real_browser_failures_are_actionable_build_faults():

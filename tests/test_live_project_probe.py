@@ -246,6 +246,7 @@ def test_live_workflow_pins_the_requested_tokenrouter_model_and_publishes_docs()
     assert "deepseek/deepseek-v4.1-flash-1214-free" in workflow
     assert "https://api.tokenrouter.com/v1" in workflow
     assert "COMPANY_LLM_MODEL: deepseek/deepseek-v4.1-flash-1214-free" in workflow
+    assert 'COMPANY_LLM_MAX_TOKENS: "35000"' in workflow
     assert "COMPANY_LLM_MODEL: ${{ github.event.inputs.model" not in workflow
     assert "deepseek-v4.1-flash-1017-free" not in workflow
     assert "name: live-project-stage-outputs" in workflow
