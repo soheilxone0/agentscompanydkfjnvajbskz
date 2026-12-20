@@ -19,8 +19,11 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import re
 import time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urlsplit
@@ -50,6 +53,26 @@ class LLMResponse:
     def json_text(self) -> str:
         """Best-effort extraction of a JSON object from the response."""
         return extract_json(self.text)
+
+
+def _parse_retry_after(value: object) -> Optional[float]:
+    """Parse an HTTP Retry-After value, capped to a bounded provider wait."""
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    try:
+        seconds = float(raw)
+    except ValueError:
+        try:
+            target = parsedate_to_datetime(raw)
+            if target.tzinfo is None:
+                target = target.replace(tzinfo=timezone.utc)
+            seconds = (target - datetime.now(timezone.utc)).total_seconds()
+        except (TypeError, ValueError, OverflowError):
+            return None
+    if not math.isfinite(seconds):
+        return None
+    return min(300.0, max(0.0, seconds))
 
 
 def estimate_tokens(text: str) -> int:
@@ -1349,6 +1372,12 @@ class OpenAICompatibleLLM:
                         raw = resp.json() if resp.content else {}
                     except ValueError:
                         raw = {}
+                    if not isinstance(raw, dict):
+                        raw = {}
+                    raw.pop("_company_retry_after_seconds", None)
+                    retry_after = _parse_retry_after(resp.headers.get("retry-after"))
+                    if retry_after is not None:
+                        raw["_company_retry_after_seconds"] = retry_after
                     error = f"HTTP {resp.status_code}"
                 else:
                     raw = resp.json() if resp.content else {}
@@ -1413,6 +1442,12 @@ class AnthropicLLM:
                         raw = resp.json() if resp.content else {}
                     except ValueError:
                         raw = {}
+                    if not isinstance(raw, dict):
+                        raw = {}
+                    raw.pop("_company_retry_after_seconds", None)
+                    retry_after = _parse_retry_after(resp.headers.get("retry-after"))
+                    if retry_after is not None:
+                        raw["_company_retry_after_seconds"] = retry_after
                     error = f"HTTP {resp.status_code}"
                 else:
                     raw = resp.json() if resp.content else {}

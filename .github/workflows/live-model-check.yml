@@ -314,7 +314,7 @@ jobs:
           def out(kind, title, msg):
               esc = msg.replace("%", "%25").replace("\r", "").replace("\n", "%0A")[:5000]
               print(f"::{kind} title={title}::{esc}")
-          keep = [l for l in text.splitlines() if l.startswith(("**Status:**", "**Stopped because:**", "**Departmental software acceptance verified:**", "**Revision limit:**", "**Implementation:**", "**Build gate:**", "**Art gate:**", "**Browser gate:**", "**Last blocker:**", "**Game package:**", "**Package contents:**", "**Visual match:**", "**Required web research:**", "**Opened HTTPS sources:**", "**Review blocker:**", "**Final report:**", "**Stage outputs:**", "**Cumulative project budget:**", "**Per-completion output ceiling:**", "| "))]
+          keep = [l for l in text.splitlines() if l.startswith(("**Status:**", "**Stopped because:**", "**Departmental software acceptance verified:**", "**Revision limit:**", "**Implementation:**", "**Build gate:**", "**Art gate:**", "**Browser gate:**", "**Last blocker:**", "**Game package:**", "**Package contents:**", "**Visual match:**", "**Required web research:**", "**Opened HTTPS sources:**", "**Readiness blocker:**", "**Review blocker:**", "**Final report:**", "**Stage outputs:**", "**Cumulative project budget:**", "**Per-completion output ceiling:**", "| "))]
           out("notice", "Project result", " | ".join(l.strip() for l in keep[:24]) or "no output")
           # A unit that was rejected has stated reasons. They are the only
           # useful content when the work stops, so they are published whole

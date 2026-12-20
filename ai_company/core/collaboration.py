@@ -315,6 +315,26 @@ class CollaborationEngine:
             guard()
             self.readiness.assert_ready(agent_id, result["assessment_id"])
         except ReadinessError as exc:
+            if tracked and record_project:
+                try:
+                    latest = self.readiness.status(self.directory.get(agent_id)).get("latest") or {}
+                except Exception:
+                    latest = {}
+                if latest:
+                    project.metadata.setdefault("readiness_failures", {})[agent_id] = {
+                        "status": str(latest.get("status") or "unknown"),
+                        "stage": str(latest.get("stage") or ""),
+                        "failure_kind": str(latest.get("failure_kind") or ""),
+                        "reason": str(latest.get("reason") or str(exc))[:300],
+                        "model": str(latest.get("model") or "")[:160],
+                        "automatic_retries_total": int(latest.get("automatic_retries_total") or 0),
+                        "retry_wait_seconds": float(latest.get("retry_wait_seconds") or 0),
+                    }
+                    if checkpoint:
+                        checkpoint()
+                    else:
+                        project.usage = budget.snapshot()
+                        self._save_project_or_cancel(project)
             raise GuardrailError(str(exc)) from None
         if tracked and record_project:
             project.metadata.setdefault("readiness", {})[agent_id] = result["assessment_id"]

@@ -322,3 +322,37 @@ async def test_readiness_retries_bounded_transient_rate_limit_then_passes(compan
     assert result["status"] == "passed"
     assert attempts["n"] == 5  # three rate-limit retries, answer, independent review
     assert result["automatic_retries_total"] == 3
+
+
+@pytest.mark.asyncio
+async def test_readiness_uses_provider_retry_after_header(company, monkeypatch):
+    import ai_company.org.readiness as module
+
+    engine = company["engine"].readiness
+    attempts = {"n": 0}
+    waits = []
+    original_sleep = asyncio.sleep
+
+    async def record_sleep(seconds):
+        waits.append(seconds)
+        await original_sleep(0)
+
+    async def throttled_once(_llm, messages, **kwargs):
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            return LLMResponse(text="", provider="mock", model="retry-after-test",
+                               error="HTTP 429", raw={"_company_retry_after_seconds": 42})
+        kind = kwargs["kind"]
+        prompt = messages[-1]["content"]
+        text = (MockLLM._readiness_answer(prompt) if kind == "readiness_answer"
+                else MockLLM._readiness_review(prompt))
+        return LLMResponse(text=text, provider="mock", model="retry-after-test",
+                           tokens_in=10, tokens_out=20)
+
+    monkeypatch.setattr(module.asyncio, "sleep", record_sleep)
+    monkeypatch.setattr(module, "call_llm", throttled_once)
+    result = await engine.ensure("researcher", budget=budget())
+    assert result["status"] == "passed"
+    assert attempts["n"] == 3
+    assert waits == [42.0]
+    assert result["automatic_retries_total"] == 1

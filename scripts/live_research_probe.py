@@ -254,6 +254,25 @@ def _render_stage_review_diagnostics(diagnostics: list[dict]) -> str:
     return "\n".join(lines).rstrip()
 
 
+def _render_readiness_failures(failures: dict) -> str:
+    if not failures:
+        return ""
+    lines = ["## Readiness blockers", ""]
+    for agent_id, raw in failures.items():
+        row = raw if isinstance(raw, dict) else {}
+        details = [str(row.get("reason") or "Readiness assessment did not pass")[:400]]
+        if row.get("stage"):
+            details.append(f"stage={row['stage']}")
+        if row.get("failure_kind"):
+            details.append(f"kind={row['failure_kind']}")
+        if row.get("automatic_retries_total") is not None:
+            details.append(f"retries={row['automatic_retries_total']}")
+        if row.get("retry_wait_seconds"):
+            details.append(f"last_wait={row['retry_wait_seconds']}s")
+        lines.append(f"- `{agent_id}` ({row.get('status') or 'unknown'}): " + "; ".join(details))
+    return "\n".join(lines)
+
+
 def _write_output(*, db, project, state: dict, final_artifact: dict | None,
                   status: str, stop_reason: str, provider: str, model: str,
                   budget_limit: int, output_dir: Path = OUTPUT_DIR) -> dict:
@@ -280,6 +299,11 @@ def _write_output(*, db, project, state: dict, final_artifact: dict | None,
         token_count = 0
     final_content = str((final_artifact or {}).get("content") or "").strip()
     stage_diagnostics = _stage_review_diagnostics(state)
+    project_metadata = getattr(project, "metadata", {}) or {}
+    readiness_failures = (project_metadata.get("readiness_failures", {})
+                          if isinstance(project_metadata, dict) else {})
+    if not isinstance(readiness_failures, dict):
+        readiness_failures = {}
     accepted = (
         status == "completed"
         and (state or {}).get("status") == "approved"
@@ -310,6 +334,7 @@ def _write_output(*, db, project, state: dict, final_artifact: dict | None,
         "unique_opened_https_sources": len(unique_sources),
         "opened_source_urls": [row["url"] for row in unique_sources],
         "stage_review_diagnostics": stage_diagnostics,
+        "readiness_failures": readiness_failures,
         "accepted_as_final": accepted,
         "acceptance_rule": "completed + approved departmental workflow + main deliverable + at least one mandatory research pass with >=2 page reads + >=2 distinct opened HTTPS sources",
         "model_provider": provider,
@@ -343,6 +368,7 @@ def _write_output(*, db, project, state: dict, final_artifact: dict | None,
         body = header + final_content + "\n\n---\n\n" + _source_appendix(sources_by_stage) + "\n"
     else:
         diagnostic_text = _render_stage_review_diagnostics(stage_diagnostics)
+        readiness_text = _render_readiness_failures(readiness_failures)
         header = (
             f"# اجرای پژوهش کامل نشد — {PROJECT_NAME}\n\n"
             f"**تاریخ مرجع:** {run_date} UTC  \n**شناسهٔ پروژه:** `{project_id}`  \n"
@@ -354,11 +380,13 @@ def _write_output(*, db, project, state: dict, final_artifact: dict | None,
             f"**مانع ثبت‌شده:** {stop_reason or 'شرایط پذیرش گزارش نهایی برآورده نشد.'}\n\n"
             "این فایل گزارش نهایی نیست. خروجی‌های مرحله‌ایِ موجود، در artifact جداگانهٔ دپارتمان‌ها حفظ شده‌اند.\n"
         )
+        diagnostic_sections = "\n\n".join(
+            section for section in (readiness_text, diagnostic_text) if section)
         if final_content:
-            body = (header + (diagnostic_text + "\n\n---\n\n" if diagnostic_text else "")
+            body = (header + (diagnostic_sections + "\n\n---\n\n" if diagnostic_sections else "")
                     + "## محتوای موجود (هنوز نهایی/پذیرفته‌شده نیست)\n\n" + final_content)
         else:
-            body = header + ("\n" + diagnostic_text + "\n" if diagnostic_text else "")
+            body = header + ("\n" + diagnostic_sections + "\n" if diagnostic_sections else "")
     (output_dir / name).write_text(body, encoding="utf-8")
     (output_dir / "README.md").write_text(
         "# خروجی اجرای مارکت ریسرچ\n\n"
@@ -474,6 +502,12 @@ async def main() -> int:
             usage = {}
     summary(f"**Required web research:** {len(complete_rows)}/{len(research_rows)} complete pass(es).\n")
     summary(f"**Opened HTTPS sources:** {result['sources']} · **tokens used:** {result['tokens_used']}/{MAX_PROJECT_TOKENS}.\n")
+    readiness_failures = metadata.get("readiness_failures", {}) if isinstance(metadata, dict) else {}
+    if isinstance(readiness_failures, dict):
+        for agent_id, failure in readiness_failures.items():
+            row = failure if isinstance(failure, dict) else {}
+            detail = str(row.get("reason") or "Readiness assessment did not pass")[:800]
+            summary(f"**Readiness blocker:** `{agent_id}` — {detail}\n")
     for diagnostic in _stage_review_diagnostics(state):
         if diagnostic.get("status") == "approved" and not diagnostic.get("blockers") and not diagnostic.get("note"):
             continue

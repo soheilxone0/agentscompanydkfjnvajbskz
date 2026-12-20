@@ -43,7 +43,11 @@ def test_incomplete_report_explains_latest_review_blockers(tmp_path):
             ],
         }],
     }
-    project = SimpleNamespace(project_id="proj_test", usage={"tokens": 343_000})
+    project = SimpleNamespace(project_id="proj_test", usage={"tokens": 343_000}, metadata={
+        "readiness_failures": {"ceo": {"status": "error", "stage": "review_model",
+                                      "failure_kind": "provider_error", "reason": "Readiness model failed (HTTP 429)",
+                                      "automatic_retries_total": 5, "retry_wait_seconds": 120}},
+    })
     output = _write_output(
         db=FakeDB({"art_latest": artifact}), project=project, state=state,
         final_artifact={"artifact_id": "main", "content": "Unapproved assembled draft."},
@@ -56,9 +60,12 @@ def test_incomplete_report_explains_latest_review_blockers(tmp_path):
     assert "Latest review blockers" in report
     assert "Add the source date." in report
     assert "Explicit founder requirement was not met." in report
+    assert "Readiness blockers" in report
+    assert "Readiness model failed (HTTP 429)" in report
     assert "old draft issue" not in report
     metadata = json.loads((tmp_path / "run.json").read_text(encoding="utf-8"))
     diagnostics = metadata["stage_review_diagnostics"][0]
     assert diagnostics["artifact_id"] == "art_latest"
     assert diagnostics["blockers"][0]["reviewer"] == "qa"
     assert diagnostics["note"] == "Token budget stopped the review cycle."
+    assert metadata["readiness_failures"]["ceo"]["automatic_retries_total"] == 5

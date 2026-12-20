@@ -32,9 +32,11 @@ SIMULATED = {"mock", "offline", "deterministic"}
 # a missing bracket before any work has happened is not recoverable.
 READINESS_FORMAT_RETRIES = 3
 # Free/cache-only providers can reject a cold readiness prompt with HTTP 429.
-# A one-second retry caused the project to abort on the same transient limit;
-# use a small bounded backoff, still charged to the project's time budget.
-READINESS_429_RETRY_BACKOFF_SECONDS = (5.0, 15.0, 30.0)
+# One short retry window may end before the endpoint releases its rate limit.
+# Keep retries bounded, use exponential backoff, and honor Retry-After when the
+# OpenAI-compatible endpoint supplies it. Wait time still counts against the
+# project deadline; API 429 responses do not count as successful readiness.
+READINESS_429_RETRY_BACKOFF_SECONDS = (5.0, 15.0, 30.0, 60.0, 120.0)
 
 
 class ReadinessError(RuntimeError):
@@ -458,6 +460,13 @@ class ReadinessEngine:
                         retries += 1
                         wait_seconds = (READINESS_429_RETRY_BACKOFF_SECONDS[retries - 1]
                                         if error_kind == "HTTP 429" else RETRY_BACKOFF_SECONDS)
+                        if error_kind == "HTTP 429" and isinstance(response.raw, dict):
+                            try:
+                                provider_wait = float(response.raw.get("_company_retry_after_seconds"))
+                            except (TypeError, ValueError):
+                                provider_wait = 0.0
+                            if math.isfinite(provider_wait):
+                                wait_seconds = max(wait_seconds, min(300.0, max(0.0, provider_wait)))
                         record.update(automatic_retries=retries,
                                       automatic_retries_total=int(record.get("automatic_retries_total", 0)) + 1,
                                       retry_wait_seconds=wait_seconds,
@@ -488,7 +497,9 @@ class ReadinessEngine:
                     raise ReadinessError(f"Readiness model output was truncated (requested {output_limit} output tokens)")
                 if response.error:
                     record.update(failure_kind="provider_error", provider_error_code=safe_model_error_code(response))
-                    raise ReadinessError(f"Readiness model failed ({safe_model_error(response.error)})")
+                    retry_note = f" after {retries} bounded automatic retries" if retries else ""
+                    raise ReadinessError(
+                        f"Readiness model failed ({safe_model_error(response.error)}){retry_note}")
                 return response
 
             groups = [[q] for q in questions] if split_questions else [questions]
