@@ -171,6 +171,58 @@ async def test_compact_research_run_keeps_real_research_and_qa_without_unrelated
 
 
 @pytest.mark.asyncio
+async def test_integrated_research_records_real_specialist_assignments_and_contributions(company, monkeypatch):
+    service, project, _ = prepare(company)
+    from scripts.live_project_probe import _run_with_heartbeats
+
+    team = ["business_strategist", "researcher", "qa_reviewer"]
+    project.metadata.update({
+        "compact_research_workflow": True,
+        "integrated_research_workflow": True,
+        "integrated_research_required_agents": list(team),
+    })
+    project.team = ["ceo"] + team
+    service.db.save_project(project)
+    plan = {
+        "team": team,
+        "tasks": [
+            {"role": "ceo", "title": "Chair", "description": "Keep scope and evidence boundaries."},
+            {"role": "business_strategist", "title": "Competitive analysis",
+             "description": "Analyse positioning and strategic implications from the opened evidence."},
+            {"role": "researcher", "title": "Evidence synthesis",
+             "description": "Write the sourced report and expose data gaps."},
+            {"role": "qa_reviewer", "title": "Evidence review",
+             "description": "Review source traceability and factual boundaries."},
+        ],
+        "success_criteria": ["Evidence-led integrated report"],
+        "_selection_source": "founder",
+    }
+
+    async def forbidden_ceo_planning(*_args, **_kwargs):
+        raise AssertionError("The founder already supplied the integrated research team and tasks.")
+
+    monkeypatch.setattr(service.engine, "plan_project", forbidden_ceo_planning)
+    result = await _run_with_heartbeats(service, project.project_id, plan=plan)
+
+    assert result.status.value == "completed", result.stop_reason
+    state = result.metadata["departmental"]
+    stage = state["stages"][0]
+    assert stage["integrated_research"] is True
+    assert stage["kind"] == "research"
+    assert stage["producer"] == "researcher"
+    assert stage["manager"] == "ceo"
+    assert stage["assignments_by_agent"]["business_strategist"]["title"] == "Competitive analysis"
+    assert any(item["agent_id"] == "business_strategist" and item["status"] == "recorded"
+               for item in stage["specialist_contributions"])
+    assert any(review["reviewer"] == "qa_reviewer" and review["verdict"] == "approve"
+               for review in stage["reviews"])
+    delivered = service.db.find_artifact(project.project_id, "main_deliverable")["content"]
+    assert "## نقش‌ها و سهم ثبت‌شدهٔ ایجنت‌ها" in delivered
+    assert "تحلیل تخصصی در گفت‌وگوی پروژه ثبت شد" in delivered
+    assert "Competitive analysis" in delivered
+
+
+@pytest.mark.asyncio
 async def test_rejected_manager_review_revises_before_next_unit(company, monkeypatch):
     import ai_company.core.collaboration as collaboration
     from ai_company.core.llm import LLMResponse

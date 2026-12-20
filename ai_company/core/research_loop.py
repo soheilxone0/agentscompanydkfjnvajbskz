@@ -431,11 +431,20 @@ async def gather(plan: Dict[str, Any], *, db=None, llm=None, request: str = "",
             break
         await read_source(url)
 
-    if required and len(evidence) < MIN_REQUIRED_PAGE_READS:
+    if required and search_page_urls:
+        # Reserve up to two page reads for search-result discovery even when
+        # direct seed pages already satisfy the minimum. Otherwise the code
+        # reserved this budget on paper but only used it after a near-total
+        # seed failure, preventing a broad/official source from supplementing a
+        # successful but narrow seed set.
+        search_read_limit = min(MIN_REQUIRED_PAGE_READS, MAX_READS - read_attempts)
         for url in search_page_urls:
-            if read_attempts >= MAX_READS or len(evidence) >= MIN_REQUIRED_PAGE_READS:
+            if read_attempts >= MAX_READS or search_read_limit <= 0:
                 break
+            was_new = url not in attempted_urls
             await read_source(url)
+            if was_new:
+                search_read_limit -= 1
 
     software: List[Dict[str, Any]] = []
     versions: List[Dict[str, Any]] = []

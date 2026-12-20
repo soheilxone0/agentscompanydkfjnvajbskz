@@ -4,8 +4,9 @@ This is the research counterpart to ``live_project_probe.py``. It is intended
 for the GitHub Actions live-model workflow, where the founder's API credential
 is injected as an Actions secret. It refuses to silently fall back to the mock
 provider, records the cumulative project-token ceiling, and only labels the
-report final when the company run completed with mandatory web research and
-page-read citations saved on the actual departmental artifacts.
+report final when the company run completed with mandatory page-read evidence,
+a substantive market-report rubric, valid opened-page citations and a traceable
+specialist-contribution record on the actual departmental artifacts.
 """
 from __future__ import annotations
 
@@ -28,6 +29,11 @@ from scripts.live_project_probe import (  # noqa: E402
     _run_with_heartbeats,
     publish_stage_outputs,
     summary,
+)
+from ai_company.core.research_standards import (  # noqa: E402
+    is_market_research_request,
+    market_research_standard,
+    validate_market_research_report,
 )
 
 GOAL = """یک گزارش جامع، مستقل و مستندِ مارکت ریسرچ دربارهٔ بازار سس مایونز در ایران تهیه کن. این «بررسی بازار» و «تحلیل بازار» باید به فارسی نوشته شود و وضعیت را تا تاریخ اجرای پروژه گزارش کند.
@@ -62,22 +68,36 @@ GOAL += (
     "و آن را فقط نمونهٔ مشاهده‌شده بدان، نه قیمت قطعی بازار."
 )
 PROJECT_NAME = "گزارش مارکت ریسرچ سس مایونز در ایران"
-# This is a founder-selected, compact team—not synthetic output. It keeps the
-# actual researcher, an independent strategy peer, QA reviewer and CEO chair,
-# while avoiding standalone strategy/content departments and repeated readiness calls.
-RESEARCH_TEAM = ["business_strategist", "researcher", "qa_reviewer"]
+# Founder-selected cross-functional team: one researcher authors the integrated
+# report, domain specialists make bounded evidence-led contributions, QA reviews
+# it, and the CEO chairs. No specialist is counted as a contributor merely
+# because their ID appears on the team list.
+RESEARCH_TEAM = [
+    "researcher", "business_strategist", "marketing_specialist",
+    "financial_analyst", "legal_risk", "qa_reviewer",
+]
 RESEARCH_PLAN = {
     "team": list(RESEARCH_TEAM),
     "tasks": [
-        {"role": "business_strategist", "title": "بازبینی تحلیلی مستقل",
-         "description": "تفکیک شواهد از فرضیه‌ها و بازبینی منطق پیشنهادهای اجرایی."},
-        {"role": "researcher", "title": "تحقیق بازار مایونز ایران",
-         "description": "صفحات منبع را بخوان، گزارش مستند فارسی را با citationهای واقعی تهیه کن."},
-        {"role": "qa_reviewer", "title": "بازبینی شواهد و ادعاها",
-         "description": "صحت ارجاع‌ها، تفکیک داده از برآورد و محدودیت‌ها را بررسی کن."},
+        {"role": "ceo", "title": "ریاست و کنترل دامنه",
+         "description": "دامنهٔ بازار، تاریخ مرجع، سقف ۵۰۰٬۰۰۰ توکن و تمایز داده/برآورد/فرضیه را در جلسه حفظ کن؛ جمع‌بندی و شکاف‌ها را پیگیری کن."},
+        {"role": "researcher", "title": "روش‌شناسی، شواهد و گزارش یکپارچه",
+         "description": "فقط بر پایهٔ صفحات همین اجرا، گزارش فارسی کامل را با دفتر منابع بنویس؛ تعریف بازار، محدودیت پوشش، شکاف‌های داده و citationهای دقیق را روشن کن."},
+        {"role": "business_strategist", "title": "رقابت، جایگاه و گزینه‌های رشد",
+         "description": "تحلیل رقبا و برندها، جایگاه‌یابی، جذابیت بازار و توصیه‌های رشد را از شواهد بازشده استخراج کن؛ فرض بحرانی و آزمون ارزان آن را مشخص کن."},
+        {"role": "marketing_specialist", "title": "بخش‌بندی مشتری و مسیرهای توزیع",
+         "description": "بخش‌های مشتری، کاربردها، خرده‌فروشی/آنلاین/خدمات غذایی و آزمون‌های کانال را فقط در حد شواهد همین اجرا بررسی کن؛ مشاهدات فروشگاهی را ملی تعمیم نده."},
+        {"role": "financial_analyst", "title": "قیمت، اندازه‌گذاری و اقتصاد واحد",
+         "description": "قیمت‌های مشاهده‌شده را با وزن/بسته، فروشنده، تاریخ و کانال مقایسه کن؛ برای اندازهٔ بازار سناریوی شفاف و ورودی‌های لازم بده و از اعداد ملیِ بی‌پشتوانه خودداری کن."},
+        {"role": "legal_risk", "title": "مقررات، برچسب و ریسک ادعاها",
+         "description": "فقط صفحات رسمیِ واقعاً بازشده را برای مقررات و استاندارد ایران بررسی کن؛ اگر منبع رسمی/متن قانون در شواهد نیست، آن را شکاف و نیاز به بررسی حقوقی معرفی کن، نه مشاورهٔ قطعی."},
+        {"role": "qa_reviewer", "title": "بازبینی مستقل ساختار و شواهد",
+         "description": "گزارش کامل را در برابر استاندارد مارکت‌ریسرچ، شناسه‌های صفحه‌خوانی‌شده، ادعاهای عددی/جاری، کیفیت منابع، تعمیم قیمت و تفکیک واقعیت از فرضیه بررسی کن؛ تأیید مدل را راستی‌آزمایی انسانی جلوه نده."},
     ],
     "success_criteria": [
-        "گزارش فارسی مستند، با حداقل دو صفحه‌خوانی واقعی و بدون عدد یا citation ساختگی",
+        "گزارش مارکت ریسرچ فارسیِ تصمیم‌ساز با ۱۳ بخش حرفه‌ای و تحلیل واقعی، نه فهرست منابع یا خلاصهٔ چت",
+        "حداقل ۸ صفحهٔ کامل و ۸ منبع HTTPS متمایزِ واقعاً بازشده؛ citationها فقط به همان صفحه‌ها ارجاع دهند",
+        "هر متخصص سهم واقعی و مأموریت روشن داشته باشد؛ دادهٔ ناموجود به‌عنوان شکاف/فرضیه گزارش شود، نه عددسازی",
     ],
     "_selection_source": "founder",
 }
@@ -91,9 +111,12 @@ RESEARCH_SEED_URLS = [
     "https://mahramco.com/about-us/?lang=en",
     "https://foodresearch.tabrizu.ac.ir/article_16359.html?lang=en",
     "https://www.indexbox.io/blog/mixed-condiment-sause-and-seasoning-middle-east-market-overview-2024-10/",
-    "https://measomarket.com/product/%D8%B3%D8%B3-%D9%85%D8%A7%DB%8C%D9%88%D9%86%D8%B2-%DA%A9%D9%85-%DA%86%D8%B1%D8%A8-%D8%A8%D9%87%D8%B1%D9%88%D8%B2-1410-%DA%AF%D8%B1%D9%85%DB%8C",
     "https://shop.okcs.com/category/%D8%B3%D8%B3-%D9%85%D8%A7%DB%8C%D9%88%D9%86%D8%B2",
     "https://shahrvand.ir/fa/product/86384-%D8%B3%D8%B3-%D9%85%D8%A7%DB%8C%D9%88%D9%86%D8%B2-240-%DA%AF%D8%B1%D9%85%DB%8C-%D8%A8%D9%87%D8%B1%D9%88%D8%B2.html",
+    # These official-site roots are only candidates. The report may cite them
+    # only if this run reads a relevant regulation or source from their pages.
+    "https://standards.gov.ir/",
+    "https://fdo.gov.ir/",
 ]
 MAX_PROJECT_TOKENS = 500_000
 OUTPUT_DIR = Path(os.getenv("RESEARCH_OUTPUT_DIR", "/tmp/live-research-output"))
@@ -227,6 +250,9 @@ def _stage_review_diagnostics(state: dict) -> list[dict]:
             "artifact_id": artifact_id,
             "attempts": stage.get("attempts", 0),
             "board_review_assignment": str(stage.get("board_review_assignment") or ""),
+            "assignments_by_agent": stage.get("assignments_by_agent") or {},
+            "specialist_contributions": stage.get("specialist_contributions") or [],
+            "market_research_quality": stage.get("market_research_quality"),
             "reviews": latest[-16:],
             "blockers": blockers[:12],
             "note": note[:1000],
@@ -273,6 +299,25 @@ def _render_readiness_failures(failures: dict) -> str:
     return "\n".join(lines)
 
 
+def _render_market_research_quality(quality: dict | None) -> str:
+    if not isinstance(quality, dict):
+        return ""
+    status = "پاس شد" if quality.get("passed") else "پاس نشد"
+    lines = [
+        "## ارزیابی محتوایی و شواهد (گیت ساختاری؛ نه راستی‌آزمایی انسانی)", "",
+        f"- نتیجه: **{status}**",
+        f"- طول گزارش: {quality.get('report_chars', 0):,} نویسه",
+        f"- صفحه‌خوانی کامل: {quality.get('page_reads', 0)}",
+        f"- منابع HTTPS متمایز: {quality.get('distinct_sources', 0)}",
+        f"- دامنه‌ها: {len(quality.get('source_domains') or [])}",
+        f"- شناسه‌های صفحهٔ معتبرِ استفاده‌شده: {len(quality.get('cited_page_ids') or [])}",
+        f"- کف پوشش شواهد: {'پاس شد' if quality.get('evidence_coverage_passed') else 'پاس نشد'}",
+    ]
+    for blocker in quality.get("blockers") or []:
+        lines.append(f"- مانع: {blocker}")
+    return "\n".join(lines)
+
+
 def _write_output(*, db, project, state: dict, final_artifact: dict | None,
                   status: str, stop_reason: str, provider: str, model: str,
                   budget_limit: int, output_dir: Path = OUTPUT_DIR) -> dict:
@@ -299,17 +344,28 @@ def _write_output(*, db, project, state: dict, final_artifact: dict | None,
         token_count = 0
     final_content = str((final_artifact or {}).get("content") or "").strip()
     stage_diagnostics = _stage_review_diagnostics(state)
+    research_page_reads = sum(max(0, int(row.get("read") or 0)) for row in research_rows)
+    research_searches = sum(max(0, int(row.get("searched") or 0)) for row in research_rows)
+    market_research_quality = None
+    market_research_required = is_market_research_request(str(getattr(project, "goal", "") or ""))
+    if market_research_required:
+        market_research_quality = validate_market_research_report(
+            final_content, searches=research_searches, page_reads=research_page_reads,
+            sources=unique_sources)
     project_metadata = getattr(project, "metadata", {}) or {}
     readiness_failures = (project_metadata.get("readiness_failures", {})
                           if isinstance(project_metadata, dict) else {})
     if not isinstance(readiness_failures, dict):
         readiness_failures = {}
+    quality_passed = not market_research_required or bool(
+        market_research_quality and market_research_quality.get("passed"))
     accepted = (
         status == "completed"
         and (state or {}).get("status") == "approved"
         and bool(final_content)
         and bool(complete_rows)
         and len(unique_sources) >= 2
+        and quality_passed
     )
     run_date = REFERENCE_DATE
     search_note = (
@@ -328,7 +384,9 @@ def _write_output(*, db, project, state: dict, final_artifact: dict | None,
         "final_report_chars": len(final_content),
         "research_required_passes": len(research_rows),
         "research_complete_passes": len(complete_rows),
-        "research_page_reads": sum(max(0, int(row.get("read") or 0)) for row in research_rows),
+        "research_page_reads": research_page_reads,
+        "research_searches": research_searches,
+        "market_research_quality": market_research_quality,
         "search_errors": search_errors,
         "research_source_mode": "direct_seed_pages_with_live_search_attempt" if search_errors else "live_search_and_pages",
         "unique_opened_https_sources": len(unique_sources),
@@ -336,7 +394,12 @@ def _write_output(*, db, project, state: dict, final_artifact: dict | None,
         "stage_review_diagnostics": stage_diagnostics,
         "readiness_failures": readiness_failures,
         "accepted_as_final": accepted,
-        "acceptance_rule": "completed + approved departmental workflow + main deliverable + at least one mandatory research pass with >=2 page reads + >=2 distinct opened HTTPS sources",
+        "acceptance_rule": (
+            "completed + approved departmental workflow + main deliverable + mandatory page-read research; "
+            "market research additionally requires >=20,000 characters, all 13 report sections, >=8 opened full-page reads, "
+            ">=8 distinct opened HTTPS pages across >=5 domains, and >=6 valid opened-page citation IDs"
+            if market_research_required else
+            "completed + approved departmental workflow + main deliverable + mandatory research and >=2 distinct opened HTTPS sources"),
         "model_provider": provider,
         "model": model,
         "project_budget_tokens": budget_limit,
@@ -350,6 +413,11 @@ def _write_output(*, db, project, state: dict, final_artifact: dict | None,
     (output_dir / "sources.json").write_text(
         json.dumps({"project_id": project_id, "sources_by_department": sources_by_stage},
                    ensure_ascii=False, indent=2), encoding="utf-8")
+    quality_summary_line = ""
+    if market_research_quality:
+        quality_summary_line = (
+            f"**گیت محتوایی:** {market_research_quality['report_chars']:,} نویسه؛ "
+            f"{len(market_research_quality['cited_page_ids'])} شناسهٔ صفحهٔ معتبر؛ تمام بخش‌های الزامی حاضر  \n")
 
     if accepted:
         header = (
@@ -362,13 +430,15 @@ def _write_output(*, db, project, state: dict, final_artifact: dict | None,
             f"**صفحات وب خوانده‌شده در پاس‌های پژوهش اجباری:** "
             f"{metadata['research_page_reads']}  \n"
             f"**منابع HTTPS متمایزِ بازشده و ثبت‌شده در citationها:** {len(unique_sources)}  \n"
+            f"{quality_summary_line}"
             f"**وضعیت جست‌وجوی زنده:** {search_note}\n\n"
-            "> این گزارش از خروجی واقعی اجرای شرکت و منابعی ساخته شده که همان اجرا باز کرده است. تأییدهای دپارتمانی، بازبینی مستقلِ صحت همهٔ واقعیت‌ها نیستند؛ برای تصمیم‌های مالی/تنظیمی، منابع پیوندشده را بررسی کنید.\n\n---\n\n"
+            "> این گزارش از خروجی واقعی اجرای شرکت و منابعی ساخته شده که همان اجرا باز کرده است. گیت برنامه‌ای فقط ساختار و منشأ citation را می‌سنجد؛ تأییدهای دپارتمانی، راستی‌آزمایی مستقلِ صحت همهٔ واقعیت‌ها نیستند. برای تصمیم‌های مالی/تنظیمی، منابع پیوندشده را بررسی کنید.\n\n---\n\n"
         )
         body = header + final_content + "\n\n---\n\n" + _source_appendix(sources_by_stage) + "\n"
     else:
         diagnostic_text = _render_stage_review_diagnostics(stage_diagnostics)
         readiness_text = _render_readiness_failures(readiness_failures)
+        quality_text = _render_market_research_quality(market_research_quality)
         header = (
             f"# اجرای پژوهش کامل نشد — {PROJECT_NAME}\n\n"
             f"**تاریخ مرجع:** {run_date} UTC  \n**شناسهٔ پروژه:** `{project_id}`  \n"
@@ -381,7 +451,7 @@ def _write_output(*, db, project, state: dict, final_artifact: dict | None,
             "این فایل گزارش نهایی نیست. خروجی‌های مرحله‌ایِ موجود، در artifact جداگانهٔ دپارتمان‌ها حفظ شده‌اند.\n"
         )
         diagnostic_sections = "\n\n".join(
-            section for section in (readiness_text, diagnostic_text) if section)
+            section for section in (quality_text, readiness_text, diagnostic_text) if section)
         if final_content:
             body = (header + (diagnostic_sections + "\n\n---\n\n" if diagnostic_sections else "")
                     + "## محتوای موجود (هنوز نهایی/پذیرفته‌شده نیست)\n\n" + final_content)
@@ -397,7 +467,8 @@ def _write_output(*, db, project, state: dict, final_artifact: dict | None,
         encoding="utf-8")
     return {"accepted": accepted, "report": str(output_dir / name),
             "project_id": project_id, "tokens_used": token_count,
-            "sources": len(unique_sources), "research_complete": len(complete_rows)}
+            "sources": len(unique_sources), "research_complete": len(complete_rows),
+            "quality": market_research_quality}
 
 
 async def main() -> int:
@@ -432,6 +503,8 @@ async def main() -> int:
         metadata={"ceo_intake": {"source": "founder_request",
                                  "autonomous_roles_authorized": False},
                   "compact_research_workflow": True,
+                  "integrated_research_workflow": True,
+                  "integrated_research_required_agents": list(RESEARCH_TEAM),
                   "research_seed_pages": list(RESEARCH_SEED_URLS)},
     )
     actual_budget = dict(getattr(project, "budget", {}) or {})
@@ -445,7 +518,7 @@ async def main() -> int:
         f"**Goal:** {GOAL}\n\n**Project:** `{project.project_id}`\n"
     )
     summary(f"**Live model:** `{settings.llm_provider} / {settings.llm_model}` via `{settings.llm_base_url}`\n")
-    summary("**Execution path:** founder-selected researcher, strategy peer and independent QA reviewer; CEO readiness/review remains enabled. Standalone strategy/content departments and redundant CEO team-planning calls are omitted.\n")
+    summary("**Execution path:** one integrated unit with researcher, business strategist, marketing specialist, financial analyst and legal-risk specialist; the CEO chairs, and QA performs an independent in-workflow review. Every specialist has a named contribution; citations must be opened pages. The standard project ceiling remains 500,000 cumulative tokens.\n")
     summary(f"**Cumulative project budget:** {MAX_PROJECT_TOKENS:,} tokens (shared by all agents and project stages).\n")
     summary(f"**Per-completion output ceiling:** {settings.llm_max_tokens} tokens.\n")
 
@@ -502,6 +575,16 @@ async def main() -> int:
             usage = {}
     summary(f"**Required web research:** {len(complete_rows)}/{len(research_rows)} complete pass(es).\n")
     summary(f"**Opened HTTPS sources:** {result['sources']} · **tokens used:** {result['tokens_used']}/{MAX_PROJECT_TOKENS}.\n")
+    if result.get("quality"):
+        quality = result["quality"]
+        summary(
+            f"**Substantive report gate:** {'PASS' if quality.get('passed') else 'FAIL'} · "
+            f"{quality.get('report_chars', 0):,} characters · {quality.get('page_reads', 0)} full reads · "
+            f"{quality.get('distinct_sources', 0)} distinct pages / "
+            f"{len(quality.get('source_domains') or [])} domains · "
+            f"{len(quality.get('cited_page_ids') or [])} opened-page IDs cited.\n")
+        for blocker in quality.get("blockers") or []:
+            summary(f"**Report-quality blocker:** {blocker}\n")
     readiness_failures = metadata.get("readiness_failures", {}) if isinstance(metadata, dict) else {}
     if isinstance(readiness_failures, dict):
         for agent_id, failure in readiness_failures.items():
@@ -521,6 +604,12 @@ async def main() -> int:
         summary(f"**Review blocker:** {diagnostic.get('stage')} — {message[:1200]}\n")
     summary(f"**Final report:** {'accepted and saved' if result['accepted'] else 'not accepted; see incomplete-run.md'} at `{result['report']}`.\n")
     summary(f"**Stage outputs:** {len(stages)} departmental snapshot(s) saved under `{STAGE_OUTPUT_DIR}`.\n")
+    if result["accepted"]:
+        # Keep the complete deliverable readable in the Actions job summary as
+        # well as in its downloadable artifact. This also makes a report
+        # reviewable when the hosted runner's artifact-blob host is unreachable.
+        report_text = Path(result["report"]).read_text(encoding="utf-8")
+        summary("\n---\n\n## گزارش کامل مارکت‌ریسرچ پذیرفته‌شده\n\n" + report_text)
 
     db.close()
     return 0 if result["accepted"] else 1

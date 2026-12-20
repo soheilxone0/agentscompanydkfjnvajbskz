@@ -172,6 +172,35 @@ async def test_required_research_searches_reads_pages_and_returns_company_citati
 
 
 @pytest.mark.asyncio
+async def test_required_research_uses_reserved_search_reads_even_after_seed_pages_succeed(company, monkeypatch):
+    reads = []
+    seed_pages = ["https://seed-one.example/report", "https://seed-two.example/report"]
+    search_pages = ["https://official-one.example/rule", "https://official-two.example/statistics"]
+
+    async def fake_search(_query):
+        return {"results": [{"url": url, "title": url, "snippet": "unverified until opened"}
+                            for url in search_pages]}
+
+    async def fake_read(url):
+        reads.append(url)
+        return {"url": url, "title": url,
+                "text": "This page was opened and contains substantive source text. " * 5}
+
+    monkeypatch.setattr(research_loop, "web_search", fake_search)
+    monkeypatch.setattr(research_loop, "web_read", fake_read)
+    evidence = await research_loop.gather(
+        {"queries": ["targeted Iran mayonnaise official source"], "pages": seed_pages,
+         "software": [], "install": [], "build": False},
+        request="Prepare a market research report on mayonnaise in Iran",
+        require_web_research=True)
+
+    assert reads == seed_pages + search_pages
+    assert evidence["read"] == 4
+    assert {row["url"] for row in research_loop.citation_rows(evidence)
+            if row["how"] == "page"} == set(seed_pages + search_pages)
+
+
+@pytest.mark.asyncio
 async def test_required_research_failure_is_labeled_incomplete_not_as_evidence(company, monkeypatch):
     request = "Prepare a market research report on fruit yogurt in Iran"
 
