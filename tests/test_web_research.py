@@ -30,6 +30,41 @@ def test_search_results_parse_titles_snippets_and_drop_unsafe_urls():
         web._search_target("https://duckduckgo.com/l/?uddg=http%3A%2F%2F127.0.0.1%2F")
 
 
+def test_search_parser_accepts_alternative_engine_title_classes():
+    parser = web._SearchResults()
+    parser.feed('<a class="snippet-title" href="https://example.org/mayo">Iran mayonnaise market</a>')
+    assert parser.rows[0]["url"] == "https://example.org/mayo"
+    assert parser.rows[0]["_known_result"] == "1"
+    assert "mayonnaise" in parser.rows[0]["title"]
+
+
+@pytest.mark.asyncio
+async def test_search_falls_through_an_http_200_page_with_no_results(monkeypatch):
+    original = httpx.AsyncClient
+    engines = (
+        {"id": "duckduckgo", "url": "https://html.duckduckgo.com/html/", "method": "post",
+         "param": "q", "label": "DuckDuckGo"},
+        {"id": "brave", "url": "https://search.brave.com/search", "method": "get",
+         "param": "q", "label": "Brave"},
+    )
+
+    def client_factory(*args, **kwargs):
+        def handler(request):
+            if request.url.host == "html.duckduckgo.com":
+                return httpx.Response(200, content=b"<html><body>bot check</body></html>")
+            return httpx.Response(200, content=(
+                b'<a class="snippet-title" href="https://example.org/mayo">'
+                b"Iran mayonnaise market data</a>"))
+        return original(*args, transport=httpx.MockTransport(handler), **kwargs)
+
+    monkeypatch.setattr(web, "SEARCH_ENGINES", engines)
+    monkeypatch.setattr(httpx, "AsyncClient", client_factory)
+    result = await web.search_web("mayonnaise market Iran")
+    assert result["engine"] == "brave"
+    assert result["tried"] == ["duckduckgo:no_usable_results"]
+    assert result["results"][0]["url"] == "https://example.org/mayo"
+
+
 @pytest.mark.asyncio
 async def test_search_and_page_read_extract_untrusted_text(monkeypatch):
     original = httpx.AsyncClient

@@ -42,7 +42,20 @@ GOAL = """یک گزارش جامع، مستقل و مستندِ مارکت ری�
 
 قواعد شواهد: از منابعی که همین اجرای شرکت واقعاً باز و خوانده است استفاده کن؛ ادعاهای عددی و ادعاهای جاری را با شناسهٔ منبع همان‌طور که در متن شواهد آمده (مثل [P1]) ارجاع بده. اولویت با منابع اولیه و معتبر ایرانی (نهادهای رسمی، استاندارد/مقررات، گزارش شرکت‌ها، آمار منتشرشده) و سپس منابع تجاری معتبر است. تاریخ انتشار/دسترسی را ذکر کن هرگاه در صفحه موجود باشد. بین دادهٔ منبع، برآورد تحلیلی و فرضیه تمایز روشن بگذار. اگر دادهٔ عمومی معتبر برای اندازهٔ بازار، سهم برند یا روند پیدا نشد، این را صریحاً بگو، از ساختن عدد خودداری کن و دقیقاً بگو برای محاسبه چه داده‌ای لازم است. هیچ منبع یا citation نساز و search snippet را معادل صفحهٔ خوانده‌شده معرفی نکن."""
 
+def _reference_date() -> str:
+    configured = os.getenv("PROJECT_AS_OF_DATE", "").strip()
+    try:
+        parsed = datetime.strptime(configured, "%Y-%m-%d").date()
+        if parsed.isoformat() == configured:
+            return configured
+    except ValueError:
+        pass
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+REFERENCE_DATE = _reference_date()
 GOAL = os.getenv("PROJECT_GOAL", "").strip() or GOAL
+GOAL += f"\n\nتاریخ مرجع گزارش: {REFERENCE_DATE} UTC."
 PROJECT_NAME = "گزارش مارکت ریسرچ سس مایونز در ایران"
 MAX_PROJECT_TOKENS = 350_000
 OUTPUT_DIR = Path(os.getenv("RESEARCH_OUTPUT_DIR", "/tmp/live-research-output"))
@@ -161,7 +174,7 @@ def _write_output(*, db, project, state: dict, final_artifact: dict | None,
         and bool(complete_rows)
         and len(unique_sources) >= 2
     )
-    run_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    run_date = REFERENCE_DATE
     project_id = str(getattr(project, "project_id", "") or "")
     name = "market-research-report.md" if accepted else "incomplete-run.md"
     metadata = {
@@ -185,7 +198,7 @@ def _write_output(*, db, project, state: dict, final_artifact: dict | None,
         "tokens_used": token_count,
         "usage": usage,
         "stop_reason": stop_reason,
-        "run_date_utc": run_date,
+        "report_reference_date_utc": run_date,
     }
     (output_dir / "run.json").write_text(
         json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -196,7 +209,7 @@ def _write_output(*, db, project, state: dict, final_artifact: dict | None,
     if accepted:
         header = (
             f"# {PROJECT_NAME}\n\n"
-            f"**تاریخ اجرای پژوهش (UTC):** {run_date}  \n"
+            f"**تاریخ مرجع گزارش (UTC):** {run_date}  \n"
             f"**وضعیت پروژه:** تکمیل‌شده و تأییدشده در گردش‌کار دپارتمانی شرکت  \n"
             f"**شناسهٔ پروژه:** `{project_id}`  \n"
             f"**مدل اجرا:** `{provider} · {model}`  \n"
@@ -210,7 +223,7 @@ def _write_output(*, db, project, state: dict, final_artifact: dict | None,
     else:
         header = (
             f"# اجرای پژوهش کامل نشد — {PROJECT_NAME}\n\n"
-            f"**تاریخ:** {run_date} UTC  \n**شناسهٔ پروژه:** `{project_id}`  \n"
+            f"**تاریخ مرجع:** {run_date} UTC  \n**شناسهٔ پروژه:** `{project_id}`  \n"
             f"**وضعیت:** `{status}` · گردش‌کار: `{(state or {}).get('status') or 'unknown'}`  \n"
             f"**مصرف ثبت‌شده:** {token_count:,} از سقف {budget_limit:,} توکن  \n"
             f"**پاس‌های پژوهش اجباریِ کامل:** {len(complete_rows)}/{len(research_rows)}  \n"

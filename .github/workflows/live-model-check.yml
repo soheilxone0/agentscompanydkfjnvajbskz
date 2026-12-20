@@ -197,6 +197,7 @@ jobs:
       PROJECT_TIMEOUT_SECONDS: "unlimited"
       PROJECT_KIND: ${{ (github.event.inputs.project_kind == 'research' || contains(github.event.head_commit.message, '[market-research]')) && 'research' || 'game' }}
       PROJECT_GOAL: ${{ github.event.inputs.project_goal || '' }}
+      PROJECT_AS_OF_DATE: "2026-11-27"
     steps:
       - uses: actions/checkout@v4
 

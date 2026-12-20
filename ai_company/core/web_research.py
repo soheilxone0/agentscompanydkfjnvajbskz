@@ -25,9 +25,9 @@ from ..core.tls import client_options
 SEARCH_URL = "https://html.duckduckgo.com/html/"
 
 # One search host is a single point of failure: a corporate network, a national
-# block or a provider outage silently removes all research. Each engine is tried
-# in order and the first that answers wins. They are separate hosts on purpose,
-# so a block of one is not a block of all.
+# block, a bot-check page or a provider outage silently removes all research.
+# Each engine is tried in order until usable result links are parsed. They are
+# separate hosts on purpose, so a block of one is not a block of all.
 SEARCH_ENGINES = (
     {"id": "duckduckgo", "url": "https://html.duckduckgo.com/html/", "method": "post",
      "param": "q", "label": "DuckDuckGo"},
@@ -48,24 +48,49 @@ class WebResearchError(ValueError):
 
 
 class _SearchResults(HTMLParser):
+    """Extract result links across search engines, preferring result-specific anchors.
+
+    Search engines do not share DuckDuckGo's ``result__a`` class. Keep that
+    selector, recognize the common title selectors used by the configured
+    alternatives, and retain other titled links as a last-resort fallback. The
+    caller removes links that still point at a search-engine host.
+    """
+    TITLE_CLASSES = {
+        "result__a", "snippet-title", "result-link", "w-gl__result-title",
+        "oblink", "result-title", "result-header", "result__title",
+        "web-result-link",
+    }
+    SNIPPET_CLASSES = {
+        "result__snippet", "snippet-description", "result-description",
+        "w-gl__description", "obdesc", "result-snippet",
+    }
+
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.rows: list[dict[str, str]] = []
         self._current: dict[str, str] | None = None
         self._capture = ""
+        self._snippet_index = -1
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
         classes = set((attrs.get("class") or "").split())
-        if tag == "a" and "result__a" in classes:
-            self._current = {"url": attrs.get("href", ""), "title": ""}
-            self._capture = "title"
-        elif tag in {"a", "div", "span"} and "result__snippet" in classes:
+        if tag in {"a", "div", "span"} and classes & self.SNIPPET_CLASSES:
             self._capture = "snippet"
+            self._snippet_index = len(self.rows) - 1
+            return
+        if tag == "a" and attrs.get("href"):
+            known_result = bool(classes & self.TITLE_CLASSES)
+            self._current = {
+                "url": attrs.get("href", ""), "title": "", "snippet": "",
+                "_known_result": "1" if known_result else "0",
+            }
+            self._capture = "title"
 
     def handle_data(self, data):
-        if self._capture == "snippet" and self.rows:
-            self.rows[-1]["snippet"] = (self.rows[-1].get("snippet", "") + " " + data).strip()[:800]
+        if self._capture == "snippet" and 0 <= self._snippet_index < len(self.rows):
+            row = self.rows[self._snippet_index]
+            row["snippet"] = (row.get("snippet", "") + " " + data).strip()[:800]
         elif self._current is not None and self._capture == "title":
             self._current["title"] = (self._current.get("title", "") + " " + data).strip()[:300]
 
@@ -77,6 +102,7 @@ class _SearchResults(HTMLParser):
             self._capture = ""
         elif tag in {"a", "div", "span"} and self._capture == "snippet":
             self._capture = ""
+            self._snippet_index = -1
 
 
 class _Text(HTMLParser):
@@ -188,28 +214,32 @@ async def _download_response(url: str, *, max_bytes: int, accept: str) -> tuple[
     return bytes(data), content_type, url
 
 
-def _search_target(href: str) -> str:
+def _search_target(href: str, *, base_url: str = SEARCH_URL) -> str:
     href = html.unescape(href)
-    candidate = urljoin(SEARCH_URL, href)
+    candidate = urljoin(base_url, href)
     query = parse_qs(urlsplit(candidate).query)
-    if urlsplit(candidate).hostname in {"duckduckgo.com", "www.duckduckgo.com"} and query.get("uddg"):
+    if urlsplit(candidate).hostname in {"duckduckgo.com", "www.duckduckgo.com", "html.duckduckgo.com"} and query.get("uddg"):
         candidate = unquote(query["uddg"][0])
     return _clean_url(candidate)
 
 
 async def search_web(query: str, *, limit: int = 8) -> dict[str, Any]:
-    """Search the public web, trying each engine until one answers.
+    """Search the public web, falling back until an engine yields usable links.
 
-    The returned dict records which engine answered, so a report never implies
-    DuckDuckGo when it was Mojeek, and a caller can see that one host was
-    blocked rather than concluding the web is gone.
+    An HTTP 200 is not a successful search: it can be a bot-check page or a
+    changed results template. Parse each response before choosing an engine so
+    an empty DuckDuckGo shell does not prevent trying Brave, Startpage, or
+    Mojeek. ``engine`` records the source of the actual result links.
     """
     clean = " ".join(str(query).split())[:300]
     if len(clean) < 2:
         raise WebResearchError("Enter at least two search characters")
     failures: list[str] = []
-    response = None
     answered_by = ""
+    results: list[dict[str, str]] = []
+    result_limit = max(1, min(limit, MAX_RESULTS))
+    search_hosts = {urlsplit(engine["url"]).hostname or "" for engine in SEARCH_ENGINES}
+
     for engine in SEARCH_ENGINES:
         try:
             async with httpx.AsyncClient(**client_options({"timeout": httpx.Timeout(15.0), "follow_redirects": False, "headers": {"User-Agent": "Ravinqa-WebResearch/1.0", "Accept": "text/html"}})) as client:
@@ -226,28 +256,41 @@ async def search_web(query: str, *, limit: int = 8) -> dict[str, Any]:
         if not attempt.text.strip():
             failures.append(f"{engine['id']}:empty")
             continue
-        response, answered_by = attempt, engine["id"]
+
+        parser = _SearchResults()
+        parser.feed(attempt.text)
+        seen = set()
+        engine_results = []
+        # Keep result-class anchors ahead of generic links, which are only a
+        # fallback for engines whose markup changed or uses different classes.
+        for row in sorted(parser.rows, key=lambda item: item.get("_known_result") != "1"):
+            try:
+                url = _search_target(row.get("url", ""), base_url=engine["url"])
+            except WebResearchError:
+                continue
+            host = (urlsplit(url).hostname or "").lower().rstrip(".")
+            if any(host == blocked or host.endswith("." + blocked)
+                   for blocked in search_hosts if blocked):
+                continue
+            title = " ".join(str(row.get("title") or "").split())[:300]
+            if len(title) < 4 or url in seen:
+                continue
+            seen.add(url)
+            engine_results.append({"title": title, "url": url,
+                                   "snippet": str(row.get("snippet") or "")[:800]})
+            if len(engine_results) >= result_limit:
+                break
+        if not engine_results:
+            failures.append(f"{engine['id']}:no_usable_results")
+            continue
+        answered_by = engine["id"]
+        results = engine_results
         break
-    if response is None:
+
+    if not answered_by:
         raise WebResearchError(
-            "Public web search is unreachable from this machine "
-            f"({', '.join(failures) or 'no engine answered'}). Check that the server can reach the internet.")
-    parser = _SearchResults()
-    parser.feed(response.text)
-    results = []
-    seen = set()
-    for row in parser.rows:
-        try:
-            url = _search_target(row["url"])
-        except WebResearchError:
-            continue
-        if url in seen:
-            continue
-        seen.add(url)
-        results.append({"title": row.get("title", "")[:300], "url": url,
-                        "snippet": row.get("snippet", "")[:800]})
-        if len(results) >= max(1, min(limit, MAX_RESULTS)):
-            break
+            "No usable public search results were returned "
+            f"({', '.join(failures) or 'no search engine answered'}).")
     label = next((e["label"] for e in SEARCH_ENGINES if e["id"] == answered_by), answered_by)
     return {"query": clean, "results": results, "provider": label,
             "engine": answered_by, "tried": failures}
