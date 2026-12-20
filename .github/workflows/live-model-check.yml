@@ -170,12 +170,15 @@ jobs:
       COMPANY_LLM_BASE_URL: https://api.tokenrouter.com/v1
       # Ask for enough room for code; model timeouts and project budgets are
       # disabled so a slow, still-running answer is not rejected as late.
+      # The founder selected 350,000 as the cumulative project token budget;
+      # each individual completion remains capped at the requested 35,000.
       COMPANY_LLM_MAX_TOKENS: "35000"
       COMPANY_LLM_TIMEOUT: "unlimited"
+      COMPANY_AGENT_RESEARCH: "1"
       COMPANY_MAX_ROUNDS: "-1"
       COMPANY_MAX_TURNS: "-1"
       COMPANY_MAX_SECONDS: "-1"
-      COMPANY_MAX_TOKENS: "-1"
+      COMPANY_MAX_TOKENS: "350000"
       COMPANY_DATA_DIR: /tmp/live-project-data
       COMPANY_MEDIA_ENABLED: "0"
       PROJECT_TIMEOUT_SECONDS: "unlimited"
@@ -200,6 +203,41 @@ jobs:
 
       - name: Install the runtime
         run: python -m pip install -r requirements.txt
+
+      - name: Verify public web search and page-reading access
+        run: |
+          python - <<'PY'
+          import asyncio
+          import os
+          from ai_company.core.web_research import WebResearchError, read_web_page, search_web
+
+          async def verify_research_network():
+              try:
+                  found = await search_web("Super Mario Bros World 1-1 level layout", limit=5)
+                  results = found.get("results") or []
+                  if not results:
+                      raise WebResearchError("Search engines answered but returned no usable results")
+                  page = await read_web_page("https://example.com/")
+                  page_chars = len(str(page.get("text") or ""))
+                  if page_chars < 40:
+                      raise WebResearchError("Public page read returned too little text")
+              except WebResearchError as exc:
+                  print(f"::error::Public web research preflight failed: {exc}")
+                  raise SystemExit(1)
+              except Exception as exc:
+                  print(f"::error::Public web research preflight failed ({type(exc).__name__})")
+                  raise SystemExit(1)
+
+              message = (f"Public web research verified: engine={found.get('engine')}; "
+                         f"results={len(results)}; page_chars={page_chars}")
+              print(message)
+              summary_path = os.getenv("GITHUB_STEP_SUMMARY")
+              if summary_path:
+                  with open(summary_path, "a", encoding="utf-8") as summary:
+                      summary.write("### Web research connectivity\n\n" + message + "\n")
+
+          asyncio.run(verify_research_network())
+          PY
 
       - name: Install headless Chromium for real-browser acceptance
         run: python -m playwright install --with-deps chromium

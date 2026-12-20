@@ -6,6 +6,7 @@ from pathlib import Path
 
 from scripts.live_project_probe import (PROJECT_MAX_ROUNDS, _progress_message,
                                         _project_timeout_from_env, _run_with_heartbeats,
+                                        _emit_stage_document_annotations,
                                         export_accepted_game, project_diagnostics,
                                         publish_stage_outputs)
 from ai_company.core.software_acceptance import GAME_SPRITE_IDS
@@ -240,6 +241,20 @@ async def test_project_heartbeat_flushes_new_department_document(tmp_path, monke
     assert body in (output_dir / "01-strategy.md").read_text(encoding="utf-8")
 
 
+def test_stage_output_annotations_escape_multiline_model_text(capsys):
+    _emit_stage_document_annotations({
+        "index": 1, "key": "strategy", "name": "Strategy", "status": "approved",
+        "attempts": 1, "artifact_id": "art_test", "approved": True,
+        "content": "first line\n::error title=Injected::not a workflow command %0A second line",
+    })
+    output = capsys.readouterr().out
+    assert output.count("\\n") == 0
+    assert output.count("\n") == 1
+    assert "::notice title=Department output 1 part 1/1::" in output
+    assert "%0A::error title=Injected::" in output
+    assert "%250A" in output
+
+
 def test_live_workflow_pins_the_requested_tokenrouter_model_and_publishes_docs():
     workflow = (Path(__file__).resolve().parents[1] /
                 ".github" / "workflows" / "live-model-check.yml").read_text(encoding="utf-8")
@@ -247,6 +262,9 @@ def test_live_workflow_pins_the_requested_tokenrouter_model_and_publishes_docs()
     assert "https://api.tokenrouter.com/v1" in workflow
     assert "COMPANY_LLM_MODEL: deepseek/deepseek-v4.1-flash-1214-free" in workflow
     assert 'COMPANY_LLM_MAX_TOKENS: "35000"' in workflow
+    assert 'COMPANY_MAX_TOKENS: "350000"' in workflow
+    assert 'COMPANY_AGENT_RESEARCH: "1"' in workflow
+    assert "Verify public web search and page-reading access" in workflow
     assert "COMPANY_LLM_MODEL: ${{ github.event.inputs.model" not in workflow
     assert "deepseek-v4.1-flash-1017-free" not in workflow
     assert "name: live-project-stage-outputs" in workflow

@@ -201,6 +201,22 @@ def _stage_document(record: dict) -> str:
     return document
 
 
+def _workflow_command_data(value: str) -> str:
+    """Escape model text before embedding it in one GitHub workflow-command line."""
+    return str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def _emit_stage_document_annotations(record: dict, *, chunk_chars: int = 6000) -> None:
+    """Publish a full stage document as live GitHub annotations, in safe chunks."""
+    document = _stage_document(record)
+    size = max(1000, int(chunk_chars))
+    chunks = [document[index:index + size] for index in range(0, len(document), size)] or [""]
+    stage_number = int(record.get("index") or 0)
+    for part, chunk in enumerate(chunks, start=1):
+        title = f"Department output {stage_number} part {part}/{len(chunks)}"
+        print(f"::notice title={title}::{_workflow_command_data(chunk)}", flush=True)
+
+
 def collect_stage_outputs(db, project_id: str, state: dict) -> list[dict]:
     """Read the exact latest/approved departmental artifacts from the project DB."""
     artifacts = db.list_artifacts(project_id)
@@ -324,6 +340,7 @@ def publish_stage_outputs(db, project_id: str, state: dict, *,
             # it goes only to the Markdown summary, never back through log commands.
             print(rendered, flush=True)
         for record in new_records:
+            _emit_stage_document_annotations(record)
             print("[live-project] stage output published: "
                   f"{record.get('name')} | status={record.get('status')} | "
                   f"artifact={record.get('artifact_id') or 'none'} | "
