@@ -494,7 +494,8 @@ class CompanyService:
         task.add_done_callback(_cleanup)
         return RunHandle(project_id=project_id, status="running")
 
-    async def run_project_blocking(self, project_id: str, request_text: Optional[str] = None) -> Project:
+    async def run_project_blocking(self, project_id: str, request_text: Optional[str] = None,
+                                   plan: Optional[Dict[str, Any]] = None) -> Project:
         project = self.get_project(project_id)
         if project.status == ProjectStatus.CANCELLED:
             raise ProjectConfigurationError("Cancelled projects cannot be restarted; create a new project")
@@ -510,7 +511,8 @@ class CompanyService:
         if task:
             self._runs[project_id] = task
         try:
-            return await self.run_project_async(project, request_text, workspace_run_id=workspace_run_id)
+            return await self.run_project_async(project, request_text, plan=plan,
+                                                workspace_run_id=workspace_run_id)
         finally:
             self._finish_workspace_claim(project_id, workspace_run_id, "cancelled")
             if self._runs.get(project_id) is task:

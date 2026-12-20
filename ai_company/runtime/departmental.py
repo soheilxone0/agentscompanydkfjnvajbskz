@@ -137,6 +137,7 @@ class DepartmentalRun:
         return order
 
     def _stages(self, team: List[str], ceo_id: str) -> List[Dict[str, Any]]:
+        compact_research = self.project.metadata.get("compact_research_workflow") is True
         profiles = {a.agent_id: a for a in (self._agent(t) for t in team if t != ceo_id)}
         working = [a for a in profiles.values() if a.agent_id != "qa_reviewer"]
         groups: Dict[str, List[Any]] = {}
@@ -147,10 +148,18 @@ class DepartmentalRun:
             if kind == "quality":
                 self.quality_reviewers.append(agent.agent_id)
                 continue
+            if compact_research and kind == "strategy":
+                # The compact report still uses strategy as an independent peer
+                # reviewer, but does not create a separate strategy department.
+                continue
             groups.setdefault(kind, []).append(agent)
-        # If the strategy specialist is absent, the CEO takes that role and
-        # the assignment is reported as a fallback rather than a new employee.
-        groups.setdefault("strategy", [])
+        if compact_research:
+            if "research" not in groups:
+                raise GuardrailError("Compact research mode requires a researcher")
+        else:
+            # If the strategy specialist is absent, the CEO takes that role and
+            # the assignment is reported as a fallback rather than a new employee.
+            groups.setdefault("strategy", [])
         # Order the specialist groups by what can be done when, not by agent id.
         # Sorting them alphabetically put Delivery before Engineering, so the
         # delivery unit was asked to certify a build that did not exist.
@@ -162,7 +171,8 @@ class DepartmentalRun:
         def group_rank(kind: str) -> tuple:
             dept = kind.split(":", 1)[1] if ":" in kind else kind
             return (department_rank(dept, ""), kind)
-        ordered = (["strategy"] + (["research"] if "research" in groups else []) +
+        ordered = (["research"] if compact_research else
+                   ["strategy"] + (["research"] if "research" in groups else []) +
                    sorted((k for k in groups if k.startswith("other:")), key=group_rank) +
                    (["content"] if "content" in groups else []))
         stages: List[Dict[str, Any]] = []
@@ -1169,8 +1179,15 @@ class DepartmentalRun:
         team = list(dict.fromkeys(plan.get("team") or []))
         for member in team:
             self._agent(member)  # fail visibly if a selected member became unavailable
+        compact_research = self.project.metadata.get("compact_research_workflow") is True
+        if compact_research:
+            expected_team = {"business_strategist", "researcher", "qa_reviewer"}
+            if set(team) != expected_team or (self.project.team and set(self.project.team) != expected_team):
+                raise GuardrailError(
+                    "Compact research mode requires the founder-selected researcher, strategy peer and independent QA reviewer")
         policy_added = []
-        for aid in ("business_strategist", "researcher", "qa_reviewer"):
+        required_team = ("business_strategist", "researcher", "qa_reviewer")
+        for aid in required_team:
             if aid not in team and self.directory.try_get(aid) and self.directory.get(aid).status == AgentStatus.ACTIVE:
                 team.append(aid)
                 policy_added.append(aid)

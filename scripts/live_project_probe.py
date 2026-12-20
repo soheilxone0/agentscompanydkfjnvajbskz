@@ -380,9 +380,12 @@ def _progress_message(project, elapsed: int) -> str:
 
 async def _run_with_heartbeats(service, project_id: str, *, interval: float = HEARTBEAT_SECONDS,
                               stage_announcements: set[str] | None = None,
-                              stage_output_dir: Path = STAGE_OUTPUT_DIR):
+                              stage_output_dir: Path = STAGE_OUTPUT_DIR,
+                              plan: dict | None = None):
     """Run the project, preserving and publishing departmental outputs as they appear."""
-    task = asyncio.create_task(service.run_project_blocking(project_id))
+    runner = (service.run_project_blocking(project_id, plan=plan)
+              if plan is not None else service.run_project_blocking(project_id))
+    task = asyncio.create_task(runner)
     started = time.monotonic()
     announcements = stage_announcements if stage_announcements is not None else set()
     try:

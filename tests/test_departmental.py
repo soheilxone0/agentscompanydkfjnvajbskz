@@ -112,6 +112,39 @@ async def test_required_research_reads_seed_pages_and_saves_their_citations(comp
 
 
 @pytest.mark.asyncio
+async def test_compact_research_run_keeps_real_research_and_qa_without_unrelated_departments(company, monkeypatch):
+    service, project, _ = prepare(company)
+    project.metadata["compact_research_workflow"] = True
+    project.team = ["business_strategist", "researcher", "qa_reviewer"]
+    service.db.save_project(project)
+    plan = {
+        "team": ["business_strategist", "researcher", "qa_reviewer"], "tasks": [],
+        "success_criteria": ["Report evidence with page-read citations and stated limitations."],
+        "_selection_source": "founder",
+    }
+
+    async def forbidden_ceo_planning(*_args, **_kwargs):
+        raise AssertionError("The founder already supplied the minimal research team.")
+
+    monkeypatch.setattr(service.engine, "plan_project", forbidden_ceo_planning)
+    from scripts.live_project_probe import _run_with_heartbeats
+    result = await _run_with_heartbeats(service, project.project_id, plan=plan)
+
+    assert result.status.value == "completed", (
+        result.stop_reason, result.metadata.get("departmental", {}).get("stages", [{}])[0])
+    state = result.metadata["departmental"]
+    assert state["status"] == "approved"
+    assert [stage["kind"] for stage in state["stages"]] == ["research"]
+    assert state["stages"][0]["producer"] == "researcher"
+    assert "qa_reviewer" in state["stages"][0]["quality_reviewers"]
+    assert result.team == ["ceo", "business_strategist", "researcher", "qa_reviewer"]
+    assert any(row["required"] and row["status"] == "complete" and row["read"] >= 2
+               for row in state["research"])
+    report = service.db.find_artifact(project.project_id, "main_deliverable")
+    assert report and "## Research" in report["content"]
+
+
+@pytest.mark.asyncio
 async def test_rejected_manager_review_revises_before_next_unit(company, monkeypatch):
     import ai_company.core.collaboration as collaboration
     from ai_company.core.llm import LLMResponse

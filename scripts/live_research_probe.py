@@ -62,6 +62,25 @@ GOAL += (
     "و آن را فقط نمونهٔ مشاهده‌شده بدان، نه قیمت قطعی بازار."
 )
 PROJECT_NAME = "گزارش مارکت ریسرچ سس مایونز در ایران"
+# This is a founder-selected, compact team—not synthetic output. It keeps the
+# actual researcher, an independent strategy peer, QA reviewer and CEO chair,
+# while avoiding standalone strategy/content departments and repeated readiness calls.
+RESEARCH_TEAM = ["business_strategist", "researcher", "qa_reviewer"]
+RESEARCH_PLAN = {
+    "team": list(RESEARCH_TEAM),
+    "tasks": [
+        {"role": "business_strategist", "title": "بازبینی تحلیلی مستقل",
+         "description": "تفکیک شواهد از فرضیه‌ها و بازبینی منطق پیشنهادهای اجرایی."},
+        {"role": "researcher", "title": "تحقیق بازار مایونز ایران",
+         "description": "صفحات منبع را بخوان، گزارش مستند فارسی را با citationهای واقعی تهیه کن."},
+        {"role": "qa_reviewer", "title": "بازبینی شواهد و ادعاها",
+         "description": "صحت ارجاع‌ها، تفکیک داده از برآورد و محدودیت‌ها را بررسی کن."},
+    ],
+    "success_criteria": [
+        "گزارش فارسی مستند، با حداقل دو صفحه‌خوانی واقعی و بدون عدد یا citation ساختگی",
+    ],
+    "_selection_source": "founder",
+}
 # Direct, public HTTPS pages seed the mandatory research pass when search-engine
 # HTML is blocked by the hosted runner. The company still opens and stores each
 # cited page itself; these are candidates, not claims or pre-written evidence.
@@ -305,10 +324,12 @@ async def main() -> int:
     project = service.create_project(
         goal=GOAL,
         name=PROJECT_NAME,
+        team=list(RESEARCH_TEAM),
         workflow_mode="departmental",
         budget=requested_budget,
         metadata={"ceo_intake": {"source": "founder_request",
-                                 "autonomous_roles_authorized": True},
+                                 "autonomous_roles_authorized": False},
+                  "compact_research_workflow": True,
                   "research_seed_pages": list(RESEARCH_SEED_URLS)},
     )
     actual_budget = dict(getattr(project, "budget", {}) or {})
@@ -322,6 +343,7 @@ async def main() -> int:
         f"**Goal:** {GOAL}\n\n**Project:** `{project.project_id}`\n"
     )
     summary(f"**Live model:** `{settings.llm_provider} / {settings.llm_model}` via `{settings.llm_base_url}`\n")
+    summary("**Execution path:** founder-selected researcher, strategy peer and independent QA reviewer; CEO readiness/review remains enabled. Standalone strategy/content departments and redundant CEO team-planning calls are omitted.\n")
     summary("**Cumulative project budget:** 350,000 tokens (shared by all agents and project stages).\n")
     summary(f"**Per-completion output ceiling:** {settings.llm_max_tokens} tokens.\n")
 
@@ -334,6 +356,7 @@ async def main() -> int:
             interval=HEARTBEAT_SECONDS,
             stage_announcements=stage_announcements,
             stage_output_dir=STAGE_OUTPUT_DIR,
+            plan=RESEARCH_PLAN,
         )
         if TIMEOUT_SECONDS is None:
             await task
