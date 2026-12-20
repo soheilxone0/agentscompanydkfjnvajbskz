@@ -254,6 +254,20 @@ class DepartmentalRun:
         from ..core.research_loop import wants_software
         return wants_software(self.project.goal or "") and self._owns_build(stage)
 
+    def _research_required_for_stage(self, stage: Dict[str, Any]) -> bool:
+        """Assign a project's mandatory web research to one accountable unit."""
+        from ..core.research_loop import requires_web_research
+        if requires_web_research(self.project.goal or ""):
+            stages = self.state.get("stages") or []
+            research_stage = next((row for row in stages
+                                   if row.get("kind") == "research"
+                                   or requires_web_research("", str(row.get("name") or ""))), None)
+            owner = research_stage or (stages[0] if stages else stage)
+            return owner.get("key") == stage.get("key")
+        # A designated research unit should still research its own remit even
+        # when the project title does not itself contain a freshness signal.
+        return requires_web_research("", str(stage.get("name") or stage.get("key") or ""))
+
     def _build_gate_issue(self, stage: Dict[str, Any]) -> str:
         if not self._software_build_required(stage):
             return ""
@@ -394,9 +408,11 @@ class DepartmentalRun:
         workdir = workspace_root(self.db, self.project.project_id)
         existing_source = _files_block(workdir, limit=10_000) if any(workdir.iterdir()) else ""
         evidence = await research_loop.gather(
-            {"queries": [], "pages": [], "software": [], "install": [], "build": True},
+            {"queries": [], "pages": [], "software": [], "install": [], "build": True,
+             "research_required": False},
             db=self.db, llm=llm,
-            request=self._build_request(stage, previous_text), budget=self.budget,
+            request=self._build_request(stage, previous_text), require_web_research=False,
+            budget=self.budget,
             agent_id=agent.agent_id, project_id=self.project.project_id,
             reference=self._visual_reference(), revision_feedback=feedback,
             existing_source=existing_source,
@@ -427,20 +443,39 @@ class DepartmentalRun:
 
 
     async def _research(self, stage: Dict[str, Any], previous_text: str):
-        """Ask the producer what it lacks, then really search for it.
+        """Research before the unit writes; required research cannot disappear silently.
 
-        Bounded by MAX_QUERIES/MAX_READS inside research_loop, charged to the
-        same budget, and silently skipped when disabled or when the planner
-        returns nothing. A failure here must never end the project.
+        Bounded by MAX_QUERIES/MAX_READS inside research_loop. A failure never
+        ends the project, but required work is labelled incomplete in the
+        producer's prompt and recorded on the run.
         """
         from ..core import research_loop
         from ..core.llm import build_llm
         from ..core.llm import resolve_model_config
+        required = self._research_required_for_stage(stage)
         try:
             if not getattr(self.service.settings, "agent_research", True):
+                if not required:
+                    if self._software_build_required(stage):
+                        return await self._build_software_again(stage, previous_text, "")
+                    return "", []
+                unavailable = research_loop.unavailable_evidence(
+                    "web research is disabled by the company configuration")
+                self.state.setdefault("research", []).append({
+                    "stage": stage.get("key"), "required": True, "status": "failed",
+                    "searched": 0, "read": 0, "reason": "research disabled by configuration"})
+                self.checkpoint()
+                await self.engine._emit(
+                    "research.skipped", project_id=self.project.project_id,
+                    message=f"{stage['name']}: required web research is disabled",
+                    payload={"stage": stage.get("key"), "required": True,
+                             "status": "failed", "read": 0})
+                block = research_loop.render(unavailable)
                 if self._software_build_required(stage):
-                    return await self._build_software_again(stage, previous_text, "")
-                return "", []
+                    build_block, build_citations = await self._build_software_again(
+                        stage, previous_text, "")
+                    return "\n\n".join(part for part in (block, build_block) if part), build_citations
+                return block, []
             agent = self._agent(stage["producer"])
             cfg = self.engine._model_config(agent, self.project)
             llm = build_llm(self.service.settings, cfg, db=self.db)
@@ -449,6 +484,7 @@ class DepartmentalRun:
                 context=f"{self.project.goal}\n\n{previous_text}"[:6000],
                 budget=self.budget, agent_id=agent.agent_id,
                 project_id=self.project.project_id,
+                request=self.project.goal, require_web_research=required,
                 # The request, not the planner, decides whether software is in
                 # scope. A model answered "build: true" and listed ffmpeg for a
                 # market report on fruit yogurt, and six build attempts later
@@ -471,6 +507,7 @@ class DepartmentalRun:
             build_request = self._build_request(stage, previous_text) if plan.get("build") else self.project.goal
             evidence = await research_loop.gather(
                 plan, db=self.db, llm=llm, request=build_request,
+                research_request=self.project.goal, require_web_research=required,
                 budget=self.budget, agent_id=agent.agent_id,
                 project_id=self.project.project_id,
                 reference=self._visual_reference() if plan.get("build") else None,
@@ -488,17 +525,32 @@ class DepartmentalRun:
                              "build": record.get("build"), "inspection": record.get("inspection"),
                              "art_validation": record.get("art_validation"),
                              "browser_probe": record.get("browser_probe")})
+            status = evidence.get("research_status") or "not_required"
             self.state.setdefault("research", []).append({
-                "stage": stage.get("key"), "searched": evidence.get("searched"),
-                "read": evidence.get("read"), "software": evidence.get("software_found"),
+                "stage": stage.get("key"), "required": required, "status": status,
+                "searched": evidence.get("searched"), "read": evidence.get("read"),
+                "software": evidence.get("software_found"),
                 "built": bool(built.get("built")), "build_ok": evidence.get("build_ok"),
+                "planner_fallback": evidence.get("planner_fallback"),
+                "fallback_search": evidence.get("fallback_search"),
                 "errors": evidence.get("errors", [])})
             self.checkpoint()
+            if status == "failed":
+                event_type = "research.skipped"
+            elif required and status != "complete":
+                event_type = "research.incomplete"
+            elif (not required and not evidence.get("searched") and not evidence.get("read")
+                  and not evidence.get("software_found") and not built):
+                event_type = "research.skipped"
+            else:
+                event_type = "research.completed"
             await self.engine._emit(
-                "research.completed", project_id=self.project.project_id,
+                event_type, project_id=self.project.project_id,
                 message=(f"{stage['name']}: {evidence.get('searched')} جست‌وجو، "
-                         f"{evidence.get('read')} صفحه، {evidence.get('software_found')} نرم‌افزار"),
-                payload={"stage": stage.get("key"), "errors": evidence.get("errors", [])})
+                         f"{evidence.get('read')} صفحه؛ research {status}"),
+                payload={"stage": stage.get("key"), "required": required, "status": status,
+                         "searched": evidence.get("searched"), "read": evidence.get("read"),
+                         "errors": evidence.get("errors", [])})
             return block, research_loop.citation_rows(evidence)
         except Exception as exc:
             import logging
@@ -510,7 +562,8 @@ class DepartmentalRun:
             logging.getLogger(__name__).warning("Research skipped for %s (%s)", stage.get("name"),
                                                 reason, exc_info=True)
             self.state.setdefault("research", []).append({
-                "stage": stage.get("key"), "skipped": True, "reason": reason})
+                "stage": stage.get("key"), "skipped": True, "required": required,
+                "status": "failed", "reason": reason})
             if self._software_build_required(stage) and not stage.get("build"):
                 stage["build"] = {"ok": False, "built": False, "files": [],
                                    "run_text": f"Mandatory software build did not run: {reason}",
@@ -520,9 +573,14 @@ class DepartmentalRun:
                 await self.engine._emit(
                     "research.skipped", project_id=self.project.project_id,
                     message=f"{stage['name']}: research skipped ({type(exc).__name__})",
-                    payload={"stage": stage.get("key"), "reason": reason})
+                    payload={"stage": stage.get("key"), "required": required,
+                             "status": "failed", "reason": reason})
             except Exception:
                 pass
+            if required:
+                unavailable = research_loop.unavailable_evidence(
+                    f"research workflow failed ({type(exc).__name__})")
+                return research_loop.render(unavailable), []
             return "", []
 
     def _review_window(self, reviewer_id: str) -> int:

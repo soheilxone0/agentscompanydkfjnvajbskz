@@ -393,42 +393,69 @@ class CollaborationEngine:
     async def _research_before_deliverable(self, project: Project, owner: AgentProfile, room: Room,
                                           round_no: int, budget: BudgetState,
                                           instruction: str) -> tuple[str, list]:
-        """Ask the authoring agent what it lacks, then really look it up.
+        """Research before writing; explicit research requests cannot be skipped silently.
 
-        Shared by the flat path; departmental mode has its own per-stage call
-        because it knows the stage name and the preceding handoff. Bounded by
-        research_loop's own caps and charged to the same budget check as any
-        other turn, so this cannot become an unbounded crawler.
+        Shared by the flat path; departmental mode has its own per-stage call.
+        Search and page-read limits are enforced inside research_loop.
         """
         settings = getattr(self, "settings", None)
-        if not getattr(settings, "agent_research", True):
-            return "", []
         from ..core import research_loop
         from ..core.llm import build_llm
 
+        required = research_loop.requires_web_research(project.goal, owner.role or "")
+        if not getattr(settings, "agent_research", True):
+            if not required:
+                return "", []
+            unavailable = research_loop.unavailable_evidence(
+                "web research is disabled by the company configuration")
+            await self._emit("research.skipped", project_id=project.project_id,
+                             agent_id=owner.agent_id,
+                             message="Required web research was disabled for this run",
+                             payload={"required": True, "status": "failed", "read": 0})
+            return research_loop.render(unavailable), []
+
         if budget.seconds_left() <= 0 or budget.tokens_left() <= 0:
-            return "", []
+            if not required:
+                return "", []
+            unavailable = research_loop.unavailable_evidence("the project budget was exhausted")
+            await self._emit("research.skipped", project_id=project.project_id,
+                             agent_id=owner.agent_id,
+                             message="Required web research could not start: project budget exhausted",
+                             payload={"required": True, "status": "failed", "read": 0})
+            return research_loop.render(unavailable), []
+
         cfg = self._model_config(owner, project)
         llm = build_llm(settings, cfg, db=self.db)
         transcript, _ = self._room_context(room.room_id, owner.agent_id)
         plan = await research_loop.plan_research(
             llm, unit=(owner.role or "Specialist"), context=(instruction + "\n\n" + transcript)[:6000],
-            budget=budget, agent_id=owner.agent_id, project_id=project.project_id)
+            budget=budget, agent_id=owner.agent_id, project_id=project.project_id,
+            request=project.goal, require_web_research=required)
         if not any(plan.values()):
             return "", []
-        evidence = await research_loop.gather(plan, db=self.db)
-        if not evidence.get("searched") and not evidence.get("read"):
+        evidence = await research_loop.gather(
+            plan, db=self.db, request=project.goal, research_request=project.goal,
+            require_web_research=required)
+        status = evidence.get("research_status") or "not_required"
+        if (not required and not evidence.get("searched") and not evidence.get("read")
+                and not evidence.get("software_found") and not evidence.get("built")):
             await self._emit("research.skipped", project_id=project.project_id,
                              agent_id=owner.agent_id,
                              message="Research planned but every source failed",
                              payload={"errors": evidence.get("errors", [])})
             return "", []
+
         block = research_loop.render(evidence)
+        event_type = ("research.skipped" if status == "failed" else
+                      "research.incomplete" if required and status != "complete" else
+                      "research.completed")
         await self._emit(
-            "research.completed", project_id=project.project_id, agent_id=owner.agent_id,
+            event_type, project_id=project.project_id, agent_id=owner.agent_id,
             message=(f"Before deliverable: {evidence.get('searched')} searches, "
-                     f"{evidence.get('read')} pages, {evidence.get('software_found')} software"),
-            payload={"errors": evidence.get("errors", [])})
+                     f"{evidence.get('read')} pages; research {status}"),
+            payload={"required": required, "status": status,
+                     "searched": evidence.get("searched"), "read": evidence.get("read"),
+                     "errors": evidence.get("errors", [])})
         return block, research_loop.citation_rows(evidence)
 
     def _model_config(self, agent: AgentProfile, project: Optional[Project] = None) -> ModelConfig:
@@ -1901,6 +1928,10 @@ keep each task description under 20 words. Return valid JSON without comments.""
                              agent_id=owner.agent_id,
                              message=f"Research skipped before deliverable ({type(exc).__name__})",
                              payload={"reason": f"{type(exc).__name__}: {str(exc)[:180]}"})
+            from ..core import research_loop
+            if research_loop.requires_web_research(project.goal, owner.role or ""):
+                research_block = research_loop.render(
+                    research_loop.unavailable_evidence(f"research workflow failed ({type(exc).__name__})"))
         if research_block:
             instruction = instruction + research_block
         try:
@@ -1910,12 +1941,17 @@ keep each task description under 20 words. Return valid JSON without comments.""
         except GuardrailError:
             raise
         artifact_output_truncated = (outcome.message.metadata or {}).get("output_truncated") is True
+        artifact_citations = list((outcome.message.metadata or {}).get("citations", []) or [])
+        # The flat/default workflow used to inject research into the prompt but
+        # discard its source records when saving the artifact. Keep the actual
+        # web citations attached to the founder-facing deliverable.
+        artifact_citations.extend(research_citations)
         artifact = Artifact(
             project_id=project.project_id, key="main_deliverable",
             title=f"{project.name} · deliverable v{(existing or {}).get('version', 0) + 1}",
             content=extract_body(outcome.message.text), author=owner.agent_id,
             version=(existing or {}).get("version", 0) + 1,
-            citations=(outcome.message.metadata or {}).get("citations", []),
+            citations=artifact_citations,
         )
         if not self.db.save_artifact_if_project_active(artifact):
             raise asyncio.CancelledError("Project was cancelled before its artifact could be saved")

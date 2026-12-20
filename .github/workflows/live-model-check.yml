@@ -1,8 +1,8 @@
 name: Live model capability test
 
-# Proves what the founder's key and model can actually do, then runs one real
-# project through the whole company with that model. Nothing is faked: if the
-# model cannot write software, the job fails and says so.
+# Proves what the founder's key and model can actually do, then can run one
+# real project through the whole company with that model. Nothing is faked: a
+# project run must save its requested deliverable before the job is accepted.
 #
 # The key lives in the repository secret RAVINQA_LIVE_API_KEY and is only ever
 # read inside a GitHub runner. It appears in no log, no artifact and no commit.
@@ -11,10 +11,22 @@ on:
   workflow_dispatch:
     inputs:
       run_project:
-        description: "Also run one real Mario project through the company"
+        description: "Also run one real project through the company"
         required: true
         type: boolean
         default: false
+      project_kind:
+        description: "Project acceptance mode"
+        required: true
+        type: choice
+        options:
+          - game
+          - research
+        default: game
+      project_goal:
+        description: "Optional founder request; blank uses the selected built-in brief"
+        required: false
+        type: string
   push:
     branches:
       - arena/232097dc-agentscompanydkfjnvajbskz
@@ -22,6 +34,7 @@ on:
       - .github/workflows/live-model-check.yml
       - scripts/check_live_model.py
       - scripts/live_project_probe.py
+      - scripts/live_research_probe.py
       # A fix to the company itself is exactly what the founder wants tested,
       # so the core runtime counts too. Without this, a marker commit that only
       # changed ai_company/ started no run at all.
@@ -182,6 +195,8 @@ jobs:
       COMPANY_DATA_DIR: /tmp/live-project-data
       COMPANY_MEDIA_ENABLED: "0"
       PROJECT_TIMEOUT_SECONDS: "unlimited"
+      PROJECT_KIND: ${{ (github.event.inputs.project_kind == 'research' || contains(github.event.head_commit.message, '[market-research]')) && 'research' || 'game' }}
+      PROJECT_GOAL: ${{ github.event.inputs.project_goal || '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -213,7 +228,12 @@ jobs:
 
           async def verify_research_network():
               try:
-                  found = await search_web("Super Mario Bros World 1-1 level layout", limit=5)
+                  if os.getenv("PROJECT_KIND") == "research":
+                      query = ("mayonnaise market Iran brands retail prices production statistics "
+                               "سس مایونز بازار ایران برند قیمت تولید آمار")
+                  else:
+                      query = "Super Mario Bros World 1-1 level layout"
+                  found = await search_web(query, limit=5)
                   results = found.get("results") or []
                   if not results:
                       raise WebResearchError("Search engines answered but returned no usable results")
@@ -240,23 +260,31 @@ jobs:
           PY
 
       - name: Install headless Chromium for real-browser acceptance
+        if: env.PROJECT_KIND == 'game'
         run: python -m playwright install --with-deps chromium
 
       - name: Install the canvas used to photograph the built game
+        if: env.PROJECT_KIND == 'game'
         run: |
           mkdir -p /tmp/render && cd /tmp/render
           npm install --silent @napi-rs/canvas
 
-      - name: Run the founder's Mario request
+      - name: Run the founder's requested project
         id: project
         env:
           RAVINQA_LIVE_API_KEY: ${{ secrets.RAVINQA_LIVE_API_KEY }}
           COMPANY_LLM_MODEL: deepseek/deepseek-v4.1-flash-1214-free
           COMPANY_FOUNDER_TOKEN: ${{ github.run_id }}-${{ github.run_attempt }}
           RENDER_DIR: /tmp/render
+          RESEARCH_OUTPUT_DIR: /tmp/live-research-output
+          RESEARCH_STAGE_OUTPUT_DIR: /tmp/live-project-stage-outputs
         run: |
           set +e
-          python -u scripts/live_project_probe.py 2>&1 | tee /tmp/project.txt
+          if [ "$PROJECT_KIND" = "research" ]; then
+            python -u scripts/live_research_probe.py 2>&1 | tee /tmp/project.txt
+          else
+            python -u scripts/live_project_probe.py 2>&1 | tee /tmp/project.txt
+          fi
           code=${PIPESTATUS[0]}
           python - <<'PY'
           import pathlib
@@ -264,7 +292,7 @@ jobs:
           def out(kind, title, msg):
               esc = msg.replace("%", "%25").replace("\r", "").replace("\n", "%0A")[:5000]
               print(f"::{kind} title={title}::{esc}")
-          keep = [l for l in text.splitlines() if l.startswith(("**Status:**", "**Stopped because:**", "**Departmental software acceptance verified:**", "**Revision limit:**", "**Implementation:**", "**Build gate:**", "**Art gate:**", "**Browser gate:**", "**Last blocker:**", "**Game package:**", "**Package contents:**", "**Visual match:**", "| "))]
+          keep = [l for l in text.splitlines() if l.startswith(("**Status:**", "**Stopped because:**", "**Departmental software acceptance verified:**", "**Revision limit:**", "**Implementation:**", "**Build gate:**", "**Art gate:**", "**Browser gate:**", "**Last blocker:**", "**Game package:**", "**Package contents:**", "**Visual match:**", "**Required web research:**", "**Opened HTTPS sources:**", "**Final report:**", "**Stage outputs:**", "**Cumulative project budget:**", "**Per-completion output ceiling:**", "| "))]
           out("notice", "Project result", " | ".join(l.strip() for l in keep[:24]) or "no output")
           # A unit that was rejected has stated reasons. They are the only
           # useful content when the work stops, so they are published whole
@@ -312,6 +340,15 @@ jobs:
         with:
           name: live-project-stage-outputs
           path: /tmp/live-project-stage-outputs
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Publish Iranian mayonnaise market-research report
+        if: always() && env.PROJECT_KIND == 'research'
+        uses: actions/upload-artifact@v4
+        with:
+          name: iran-mayonnaise-market-research
+          path: /tmp/live-research-output
           if-no-files-found: warn
           retention-days: 30
 

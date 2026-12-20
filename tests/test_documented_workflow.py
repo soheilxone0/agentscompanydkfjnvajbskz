@@ -14,6 +14,28 @@ import asyncio
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def mock_web_research(monkeypatch):
+    """Keep workflow tests offline while exercising search-then-read plumbing."""
+    from ai_company.core import research_loop
+
+    async def fake_search(_query):
+        return {"results": [
+            {"url": "https://school-source-one.example/management", "title": "School source one",
+             "snippet": "Publicly available school management evidence."},
+            {"url": "https://school-source-two.example/management", "title": "School source two",
+             "snippet": "A second public education source."},
+        ]}
+
+    async def fake_read(url):
+        return {"url": url, "title": "School management evidence",
+                "text": "This public education source describes school management practice, "
+                        "the methods used, and the limits of the reported findings. " * 6}
+
+    monkeypatch.setattr(research_loop, "web_search", fake_search)
+    monkeypatch.setattr(research_loop, "web_read", fake_read)
+
+
 def prepare(company):
     service = company["service"]
     for agent_id, role, department in [

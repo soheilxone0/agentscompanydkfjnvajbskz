@@ -36,7 +36,8 @@ async def test_an_agent_may_ask_for_nothing(company):
                                tokens_in=5, tokens_out=5)
 
     plan = await research_loop.plan_research(Quiet(), unit="Strategy", context="document")
-    assert plan == {"queries": [], "pages": [], "software": [], "install": [], "build": False}
+    assert plan == {"queries": [], "pages": [], "software": [], "install": [], "build": False,
+                    "research_required": False, "planner_fallback": False}
 
 
 @pytest.mark.asyncio
@@ -85,7 +86,116 @@ async def test_a_broken_planner_never_fails_the_unit(company):
             raise RuntimeError("provider died")
 
     plan = await research_loop.plan_research(Explodes(), unit="Legal", context="x")
-    assert plan == {"queries": [], "pages": [], "software": [], "install": [], "build": False}
+    assert plan == {"queries": [], "pages": [], "software": [], "install": [], "build": False,
+                    "research_required": False, "planner_fallback": False}
+
+
+def test_web_research_requirement_detection_covers_english_and_persian_requests():
+    assert research_loop.requires_web_research("Prepare a market research report on fruit yogurt in Iran")
+    assert research_loop.requires_web_research("Give me the latest competitor pricing")
+    assert research_loop.requires_web_research("برای بازار ایران پژوهش انجام بده")
+    assert research_loop.requires_web_research("", "Research")
+    assert not research_loop.requires_web_research("Write a short welcome email")
+    assert not research_loop.requires_web_research("Build a playable browser game")
+
+
+@pytest.mark.asyncio
+async def test_an_empty_required_planner_gets_a_request_derived_search_query(company):
+    from ai_company.core.llm import LLMResponse
+
+    prompts = []
+
+    class Quiet:
+        async def chat(self, messages, **kwargs):
+            prompts.append(messages[-1]["content"])
+            return LLMResponse(text='{"queries":[],"pages":[],"software":[]}',
+                               tokens_in=5, tokens_out=5)
+
+    request = "Prepare a market research report on fruit yogurt in Iran"
+    plan = await research_loop.plan_research(
+        Quiet(), unit="Research", context="x", request=request)
+    assert plan["research_required"] is True
+    assert plan["planner_fallback"] is True
+    assert plan["queries"] == [request]
+    assert "Research requirement for this task: MANDATORY" in prompts[0]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_required_planner_uses_a_fallback_query(company):
+    class Explodes:
+        async def chat(self, messages, **kwargs):
+            raise RuntimeError("provider died")
+
+    request = "Prepare a market research report on fruit yogurt in Iran"
+    plan = await research_loop.plan_research(
+        Explodes(), unit="Research", context="x", request=request)
+    assert plan["research_required"] is True
+    assert plan["planner_fallback"] is True
+    assert plan["queries"] == [request]
+
+
+@pytest.mark.asyncio
+async def test_required_research_searches_reads_pages_and_returns_company_citations(company, monkeypatch):
+    request = "Prepare a market research report on fruit yogurt in Iran"
+    searches, reads = [], []
+
+    async def fake_search(query):
+        searches.append(query)
+        return {"results": [
+            {"url": "https://source-one.example/report", "title": "Source One", "snippet": "market data"},
+            {"url": "https://source-two.example/report", "title": "Source Two", "snippet": "industry data"},
+        ]}
+
+    async def fake_read(url):
+        reads.append(url)
+        return {"url": url, "title": f"Read {url}",
+                "text": ("The source describes the fruit yogurt market, its recent sales "
+                        "and the underlying methodology. " * 8)}
+
+    monkeypatch.setattr(research_loop, "web_search", fake_search)
+    monkeypatch.setattr(research_loop, "web_read", fake_read)
+    evidence = await research_loop.gather(
+        {"queries": [], "pages": [], "software": [], "install": [], "build": False},
+        request=request, require_web_research=True)
+
+    assert len(searches) == 1 and searches[0] == request
+    assert len(reads) == research_loop.MIN_REQUIRED_PAGE_READS
+    assert evidence["searched"] == 1 and evidence["read"] == 2
+    assert evidence["research_status"] == "complete"
+    assert all(row["text"] for row in evidence["evidence"])
+    citations = research_loop.citation_rows(evidence)
+    assert [row["chunk_id"] for row in citations] == ["P1", "P2"]
+    assert all(row["how"] == "page" for row in citations)
+    rendered = research_loop.render(evidence)
+    assert "REQUIRED WEB RESEARCH COMPLETED IN THIS COMPANY RUN" in rendered
+    assert "source describes the fruit yogurt market" in rendered
+
+
+@pytest.mark.asyncio
+async def test_required_research_failure_is_labeled_incomplete_not_as_evidence(company, monkeypatch):
+    request = "Prepare a market research report on fruit yogurt in Iran"
+
+    async def fake_search(_query):
+        return {"results": [{"url": "https://source.example/report", "title": "Search result",
+                             "snippet": "unverified snippet"}]}
+
+    async def blocked_read(_url):
+        raise RuntimeError("host blocked")
+
+    monkeypatch.setattr(research_loop, "web_search", fake_search)
+    monkeypatch.setattr(research_loop, "web_read", blocked_read)
+    evidence = await research_loop.gather(
+        {"queries": ["fruit yogurt Iran market"], "pages": [], "software": [],
+         "install": [], "build": False, "research_required": True},
+        request=request, require_web_research=True)
+
+    assert evidence["research_status"] == "incomplete"
+    assert evidence["read"] == 0 and evidence["searched"] == 1
+    block = research_loop.render(evidence)
+    assert "REQUIRED WEB RESEARCH IS INCOMPLETE" in block
+    assert "Do not describe this deliverable" in block
+    assert "as researched or verified" in block
+    assert "unverified snippet" in block
 
 
 @pytest.mark.asyncio
@@ -544,6 +654,12 @@ def test_the_default_workflow_includes_research():
     assert "_research_before_deliverable" in source, "the flat path must have a research hook"
     assert source.count("_research_before_deliverable") >= 2, \
         "it must be defined and called"
+    assert "artifact_citations.extend(research_citations)" in source, \
+        "web evidence must be attached to the artifact in the default workflow"
+    ui = (Path(__file__).resolve().parents[1] / "ai_company" / "ui" / "app.js").read_text(encoding="utf-8")
+    assert "(main?.citations||[]).map(citationHtml)" in ui, \
+        "the founder must see source citations alongside the default deliverable"
+    assert 'target="_blank" rel="noopener noreferrer"' in ui
     # the default is flat, so this is the path a founder gets without choosing
     from ai_company.api.app import ProjectCreate
 
