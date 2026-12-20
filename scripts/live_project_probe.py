@@ -180,10 +180,31 @@ def _stage_document(record: dict) -> str:
         lines.append(f"**Author:** `{record['author']}`")
     if record.get("title"):
         lines.append(f"**Artifact title:** {html.escape(str(record['title']))}")
+    if record.get("manager") or record.get("producer"):
+        lines.append(f"**Manager / author:** `{record.get('manager') or 'unknown'}` / `{record.get('producer') or record.get('author') or 'unknown'}`")
+    if record.get("board_review_assignment"):
+        lines.append(f"**Board review handling:** `{record['board_review_assignment']}`")
     if record.get("approved"):
         lines.append("**Approval at capture:** approved for handoff")
     elif record.get("artifact_id"):
         lines.append("**Approval at capture:** not yet recorded; this is the latest saved output")
+    if record.get("note"):
+        lines.extend(["", "**Stage blocker:** " + str(record["note"])])
+    if record.get("open_items"):
+        lines.extend(["", "**Open items:** " + " · ".join(str(item) for item in record["open_items"])])
+    if record.get("reviews"):
+        lines.extend(["", "## Reviews of this artifact", ""])
+        for review in record["reviews"]:
+            reviewer = review.get("reviewer") or "unknown reviewer"
+            lane = review.get("lane") or "review"
+            verdict = review.get("verdict") or "unknown"
+            lines.append(f"- **{lane} — {reviewer}: `{verdict}`**")
+            for reason in review.get("gate_reasons") or []:
+                lines.append(f"  - Gate: {reason}")
+            for item in review.get("required_changes") or []:
+                lines.append(f"  - Required change: {item}")
+            for finding in review.get("findings") or []:
+                lines.append(f"  - Finding: {finding}")
     lines.extend(["", "## Document content (verbatim)", ""])
     content = record.get("content")
     document = "\n".join(lines) + "\n"
@@ -192,8 +213,6 @@ def _stage_document(record: dict) -> str:
         document += body
         if not body.endswith("\n"):
             document += "\n"
-        if record.get("note"):
-            document += "\n**Stage note (separate from the document):** " + str(record["note"]) + "\n"
     else:
         document += "No saved document content is available for this stage.\n"
         if record.get("note"):
@@ -258,6 +277,22 @@ def collect_stage_outputs(db, project_id: str, state: dict) -> list[dict]:
         artifact_id = str(artifact.get("artifact_id") or approved_id or current_id)
         escalation = stage.get("escalation") or {}
         note = str(stage.get("status_note") or escalation.get("reason") or "")
+        latest_reviews = []
+        for review in stage.get("reviews") or []:
+            if not isinstance(review, dict):
+                continue
+            review_artifact = str(review.get("artifact_id") or "")
+            if artifact_id and review_artifact and review_artifact != artifact_id:
+                continue
+            latest_reviews.append({
+                "reviewer": str(review.get("reviewer") or ""),
+                "lane": str(review.get("lane") or ""),
+                "verdict": str(review.get("verdict") or "unknown"),
+                "model_verdict": str(review.get("model_verdict") or ""),
+                "findings": [str(item)[:300] for item in (review.get("findings") or [])[:4]],
+                "required_changes": [str(item)[:400] for item in (review.get("required_changes") or [])[:6]],
+                "gate_reasons": [str(item)[:400] for item in (review.get("gate_reasons") or [])[:6]],
+            })
         name = str(stage.get("name") or key)
         records.append({
             "index": index,
@@ -269,9 +304,14 @@ def collect_stage_outputs(db, project_id: str, state: dict) -> list[dict]:
             "approved": bool(approved_id and artifact_id == approved_id),
             "title": str(artifact.get("title") or ""),
             "author": str(artifact.get("author") or ""),
+            "manager": str(stage.get("manager") or ""),
+            "producer": str(stage.get("producer") or ""),
+            "board_review_assignment": str(stage.get("board_review_assignment") or ""),
             "version": artifact.get("version"),
             "content": str(artifact.get("content") or ""),
             "citations": artifact.get("citations") or [],
+            "reviews": latest_reviews[-16:],
+            "open_items": [str(item)[:800] for item in (stage.get("open_items") or [])[:12]],
             "note": note,
             "file_name": f"{index:02d}-{re.sub(r'[^A-Za-z0-9._-]+', '-', key).strip('.-') or 'stage'}.md",
         })
@@ -301,7 +341,7 @@ def persist_stage_outputs(records: list[dict], project_id: str, output_dir: Path
         "Each numbered Markdown file contains the complete saved artifact body for one stage, "
         "without shortening it. Approved outputs are identified as approved; otherwise the file "
         "contains the latest saved output and clearly states that approval was not recorded. "
-        "`manifest.json` records stage status, artifact provenance, citations, and any blocker note.\n",
+        "`manifest.json` records stage status, artifact provenance, citations, blocker notes, and the latest review requests for the saved artifact.\n",
         encoding="utf-8")
     return {"output_dir": str(output_dir), "count": len(records),
             "documents": sum(bool(record.get("content")) for record in records)}

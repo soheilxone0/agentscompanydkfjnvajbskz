@@ -184,6 +184,76 @@ def _source_appendix(by_stage: list[dict]) -> str:
     return "\n".join(lines).rstrip()
 
 
+def _stage_review_diagnostics(state: dict) -> list[dict]:
+    """Keep the latest artifact's actual review blockers in the human report."""
+    diagnostics = []
+    for stage in (state or {}).get("stages") or []:
+        if not isinstance(stage, dict):
+            continue
+        artifact_id = str(stage.get("artifact_id") or stage.get("approved_artifact_id") or "")
+        latest = []
+        for review in stage.get("reviews") or []:
+            if not isinstance(review, dict):
+                continue
+            review_artifact = str(review.get("artifact_id") or "")
+            if artifact_id and review_artifact and review_artifact != artifact_id:
+                continue
+            latest.append({
+                "reviewer": str(review.get("reviewer") or "unknown"),
+                "lane": str(review.get("lane") or "review"),
+                "verdict": str(review.get("verdict") or "unknown"),
+                "model_verdict": str(review.get("model_verdict") or ""),
+                "required_changes": [str(x)[:400] for x in (review.get("required_changes") or [])[:6]],
+                "gate_reasons": [str(x)[:400] for x in (review.get("gate_reasons") or [])[:6]],
+                "findings": [str(x)[:300] for x in (review.get("findings") or [])[:4]],
+            })
+        blockers = []
+        for review in latest:
+            if review["verdict"] == "approve":
+                continue
+            details = list(dict.fromkeys(
+                review["required_changes"] + review["gate_reasons"] + review["findings"]))
+            blockers.append({"reviewer": review["reviewer"], "lane": review["lane"],
+                             "verdict": review["verdict"], "details": details[:12] or
+                             ["Review failed without a specific recorded reason"]})
+        status = str(stage.get("status") or "unknown")
+        note = str(stage.get("status_note") or (stage.get("escalation") or {}).get("reason") or "")
+        if status != "approved" and not blockers and not note:
+            note = "No review result was recorded for the latest saved artifact."
+        diagnostics.append({
+            "stage": str(stage.get("name") or stage.get("key") or "Department"),
+            "stage_key": str(stage.get("key") or ""),
+            "status": status,
+            "artifact_id": artifact_id,
+            "attempts": stage.get("attempts", 0),
+            "board_review_assignment": str(stage.get("board_review_assignment") or ""),
+            "reviews": latest[-16:],
+            "blockers": blockers[:12],
+            "note": note[:1000],
+        })
+    return diagnostics
+
+
+def _render_stage_review_diagnostics(diagnostics: list[dict]) -> str:
+    unresolved = [row for row in diagnostics
+                  if row.get("status") != "approved" or row.get("blockers") or row.get("note")]
+    if not unresolved:
+        return ""
+    lines = ["## Latest review blockers and execution notes", ""]
+    for row in unresolved:
+        lines.append(f"### {row.get('stage') or 'Department'} — `{row.get('status')}` · "
+                     f"attempts: {row.get('attempts', 0)} · artifact: `{row.get('artifact_id') or 'none'}`")
+        for blocker in row.get("blockers") or []:
+            detail = "; ".join(blocker.get("details") or []) or "No specific change was recorded."
+            lines.append(f"- {blocker.get('reviewer')} ({blocker.get('lane')}): {detail}")
+        if row.get("note"):
+            lines.append(f"- Execution note: {row['note']}")
+        if not row.get("blockers") and not row.get("note"):
+            lines.append("- No review blocker was recorded for the latest artifact.")
+        lines.append("")
+    return "\n".join(lines).rstrip()
+
+
 def _write_output(*, db, project, state: dict, final_artifact: dict | None,
                   status: str, stop_reason: str, provider: str, model: str,
                   budget_limit: int, output_dir: Path = OUTPUT_DIR) -> dict:
@@ -209,6 +279,7 @@ def _write_output(*, db, project, state: dict, final_artifact: dict | None,
     except (TypeError, ValueError):
         token_count = 0
     final_content = str((final_artifact or {}).get("content") or "").strip()
+    stage_diagnostics = _stage_review_diagnostics(state)
     accepted = (
         status == "completed"
         and (state or {}).get("status") == "approved"
@@ -238,6 +309,7 @@ def _write_output(*, db, project, state: dict, final_artifact: dict | None,
         "research_source_mode": "direct_seed_pages_with_live_search_attempt" if search_errors else "live_search_and_pages",
         "unique_opened_https_sources": len(unique_sources),
         "opened_source_urls": [row["url"] for row in unique_sources],
+        "stage_review_diagnostics": stage_diagnostics,
         "accepted_as_final": accepted,
         "acceptance_rule": "completed + approved departmental workflow + main deliverable + at least one mandatory research pass with >=2 page reads + >=2 distinct opened HTTPS sources",
         "model_provider": provider,
@@ -270,6 +342,7 @@ def _write_output(*, db, project, state: dict, final_artifact: dict | None,
         )
         body = header + final_content + "\n\n---\n\n" + _source_appendix(sources_by_stage) + "\n"
     else:
+        diagnostic_text = _render_stage_review_diagnostics(stage_diagnostics)
         header = (
             f"# اجرای پژوهش کامل نشد — {PROJECT_NAME}\n\n"
             f"**تاریخ مرجع:** {run_date} UTC  \n**شناسهٔ پروژه:** `{project_id}`  \n"
@@ -282,15 +355,16 @@ def _write_output(*, db, project, state: dict, final_artifact: dict | None,
             "این فایل گزارش نهایی نیست. خروجی‌های مرحله‌ایِ موجود، در artifact جداگانهٔ دپارتمان‌ها حفظ شده‌اند.\n"
         )
         if final_content:
-            body = header + "\n---\n\n## محتوای موجود (هنوز نهایی/پذیرفته‌شده نیست)\n\n" + final_content
+            body = (header + (diagnostic_text + "\n\n---\n\n" if diagnostic_text else "")
+                    + "## محتوای موجود (هنوز نهایی/پذیرفته‌شده نیست)\n\n" + final_content)
         else:
-            body = header
+            body = header + ("\n" + diagnostic_text + "\n" if diagnostic_text else "")
     (output_dir / name).write_text(body, encoding="utf-8")
     (output_dir / "README.md").write_text(
         "# خروجی اجرای مارکت ریسرچ\n\n"
         f"- `{name}`: " + ("گزارش نهاییِ پذیرفته‌شده و دارای منابعِ ثبت‌شده.\n" if accepted
                             else "تشخیص/گزارش ناقص؛ گزارش نهایی تولید نشده است.\n")
-        + "- `run.json`: وضعیت پروژه، سقف و مصرف واقعی توکن و معیار پذیرش.\n"
+        + "- `run.json`: وضعیت پروژه، سقف و مصرف واقعی توکن، معیار پذیرش و موانع بازبینی آخرین artifact.\n"
         + "- `sources.json`: منابع بازشده، شناسه‌های citation و artifactهای دپارتمانی مبدأ.\n",
         encoding="utf-8")
     return {"accepted": accepted, "report": str(output_dir / name),
@@ -400,6 +474,17 @@ async def main() -> int:
             usage = {}
     summary(f"**Required web research:** {len(complete_rows)}/{len(research_rows)} complete pass(es).\n")
     summary(f"**Opened HTTPS sources:** {result['sources']} · **tokens used:** {result['tokens_used']}/{MAX_PROJECT_TOKENS}.\n")
+    for diagnostic in _stage_review_diagnostics(state):
+        if diagnostic.get("status") == "approved" and not diagnostic.get("blockers") and not diagnostic.get("note"):
+            continue
+        details = []
+        for blocker in diagnostic.get("blockers") or []:
+            detail = "; ".join(blocker.get("details") or []) or "no specific change recorded"
+            details.append(f"{blocker.get('reviewer')} ({blocker.get('lane')}): {detail}")
+        if diagnostic.get("note"):
+            details.append(diagnostic["note"])
+        message = " | ".join(details) or "No review result was recorded for the latest artifact."
+        summary(f"**Review blocker:** {diagnostic.get('stage')} — {message[:1200]}\n")
     summary(f"**Final report:** {'accepted and saved' if result['accepted'] else 'not accepted; see incomplete-run.md'} at `{result['report']}`.\n")
     summary(f"**Stage outputs:** {len(stages)} departmental snapshot(s) saved under `{STAGE_OUTPUT_DIR}`.\n")
 

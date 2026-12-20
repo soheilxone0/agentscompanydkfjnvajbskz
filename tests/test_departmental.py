@@ -114,6 +114,16 @@ async def test_required_research_reads_seed_pages_and_saves_their_citations(comp
 @pytest.mark.asyncio
 async def test_compact_research_run_keeps_real_research_and_qa_without_unrelated_departments(company, monkeypatch):
     service, project, _ = prepare(company)
+    import ai_company.core.collaboration as collaboration
+    original = collaboration.call_llm
+    review_calls = []
+
+    async def count_reviews(llm, messages, **kwargs):
+        if kwargs.get("kind") == "department_review":
+            review_calls.append(kwargs.get("agent_id"))
+        return await original(llm, messages, **kwargs)
+
+    monkeypatch.setattr(collaboration, "call_llm", count_reviews)
     project.metadata["compact_research_workflow"] = True
     project.team = ["business_strategist", "researcher", "qa_reviewer"]
     service.db.save_project(project)
@@ -146,6 +156,13 @@ async def test_compact_research_run_keeps_real_research_and_qa_without_unrelated
     assert any(review["reviewer"] == "qa_reviewer" and
                review["lane"] == "quality control" and review["verdict"] == "approve"
                for review in research_stage["reviews"])
+    assert research_stage["board_review_assignment"] == "strategy_peer_reused"
+    assert {review["reviewer"] for review in research_stage["reviews"]} == {
+        "business_strategist", "qa_reviewer", "ceo"}
+    assert review_calls == ["business_strategist", "qa_reviewer", "ceo"]
+    board_messages = service.db.list_messages(state["board_room_id"], limit=100)
+    assert any(message["metadata"].get("kind") == "department_board_review_reused"
+               for message in board_messages)
     assert result.team == ["ceo", "business_strategist", "researcher", "qa_reviewer"]
     assert any(row["required"] and row["status"] == "complete" and row["read"] >= 2
                for row in state["research"])
@@ -211,8 +228,31 @@ async def test_unapproved_output_never_reaches_next_unit(company, monkeypatch):
     assert strategy["status"] == "approved"
     assert research["status"] == "needs_revision" and research["approved_artifact_id"] is None
     assert content["status"] == "pending" and content["handoff_from"] is None
+    assert result.metadata["reflection"]["skipped"] is True
     assert not service.db.list_messages(content["room_id"])
     assert service.db.find_artifact(project.project_id, "main_deliverable") is None
+
+
+@pytest.mark.asyncio
+async def test_budget_guardrail_is_saved_as_a_stage_blocker_and_skips_reflection(company, monkeypatch):
+    import ai_company.runtime.departmental as departmental
+    from ai_company.core.collaboration import GuardrailError
+
+    service, project, plan = prepare(company)
+
+    async def stop_at_review(self, reviewer_id, room, stage, artifact, **kwargs):
+        raise GuardrailError("token budget insufficient for the next model input")
+
+    monkeypatch.setattr(departmental.DepartmentalRun, "_review", stop_at_review)
+    result = await service.run_project_async(project, plan=plan)
+
+    assert result.status.value == "review"
+    blocked = result.metadata["departmental"]["stages"][0]
+    assert blocked["status"] == "needs_revision"
+    assert "token budget insufficient" in blocked["status_note"]
+    assert blocked["open_items"] == [result.stop_reason]
+    assert blocked["escalation"]["decision"] == "blocked_execution"
+    assert result.metadata["reflection"]["skipped"] is True
 
 
 def test_founder_can_enter_department_and_private_chat_is_isolated(client, company):

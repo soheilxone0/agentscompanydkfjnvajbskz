@@ -1023,38 +1023,67 @@ class DepartmentalRun:
                     revision=attempt))
             if all(review["verdict"] == "approve" for review in reviews):
                 assert self.board is not None
-                await self._turn(manager, self.board,
-                    f"Present the {stage['name']} output and departmental review to the other managers. "
-                    f"State unresolved risks and what the next unit needs.\nOutput:\n{artifact.content}")
-                strategy = self.state["stages"][0]["manager"]
-                # Prefer the strategy and next-unit managers, but never count
-                # the producer, unit manager or a prior QA reviewer as an
-                # independent board reviewer. If necessary, use a clearly
-                # labelled peer instead of pretending QA is another manager.
-                excluded = set(stage["quality_reviewers"]) | {artifact.author, manager}
-                preferred = [strategy] + ([next_stage["manager"]] if next_stage else [])
-                board_reviewers = list(dict.fromkeys(a for a in preferred if a not in excluded))
-                if not board_reviewers:
-                    board_reviewers = list(dict.fromkeys(
-                        s["manager"] for s in self.state["stages"] if s["manager"] not in excluded))[:1]
-                lane = "managers board"
-                if not board_reviewers:
-                    peers = (next_stage["members"] if next_stage else []) + self.project.team
-                    board_reviewers = list(dict.fromkeys(a for a in peers if a not in excluded))[:1]
-                    lane = "peer board fallback"
-                if not board_reviewers:
-                    raise GuardrailError("No independent board or peer reviewer is available; handoff blocked")
-                stage["board_review_assignment"] = "peer_fallback" if lane == "peer board fallback" else "manager"
-                for reviewer in board_reviewers:
+                if self.project.metadata.get("compact_research_workflow") is True:
+                    # The fixed founder-selected team has exactly one
+                    # independent strategy peer. That peer has already reviewed
+                    # this exact artifact in the unit-review lane, alongside QA
+                    # and the CEO manager. Asking the same strategist to read
+                    # the whole report a second time as a synthetic board vote
+                    # adds no independent assurance and can consume the tokens
+                    # needed to finish the report. Record the reuse explicitly.
+                    peer_review = next((review for review in reviews
+                        if review.get("lane") == "unit review"
+                        and review.get("reviewer") == "business_strategist"
+                        and review.get("verdict") == "approve"), None)
+                    if not peer_review:
+                        raise GuardrailError(
+                            "Compact research cannot hand off without an approved independent strategy peer review")
+                    reviewer = peer_review["reviewer"]
                     if reviewer not in self.board.members:
                         self.board.members.append(reviewer)
                         self.db.save_room(self.board)
-                    review = await self._review(
-                        reviewer, self.board, stage, artifact,
-                        lane=lane, output_truncated=truncated,
-                        previous_requests=asked_before.get(reviewer),
-                        revision=attempt)
-                    reviews.append(review)
+                    stage["board_review_assignment"] = "strategy_peer_reused"
+                    self.engine._system_message(
+                        self.board.room_id,
+                        f"Compact research board sign-off reuses {reviewer}'s approved independent unit review "
+                        f"of artifact {artifact.artifact_id}; no duplicate model review was run.",
+                        project_id=self.project.project_id,
+                        metadata={"kind": "department_board_review_reused",
+                                  "artifact_id": artifact.artifact_id, "reviewer": reviewer,
+                                  "evaluation_id": peer_review.get("evaluation_id")})
+                else:
+                    await self._turn(manager, self.board,
+                        f"Present the {stage['name']} output and departmental review to the other managers. "
+                        f"State unresolved risks and what the next unit needs.\nOutput:\n{artifact.content}")
+                    strategy = self.state["stages"][0]["manager"]
+                    # Prefer the strategy and next-unit managers, but never count
+                    # the producer, unit manager or a prior QA reviewer as an
+                    # independent board reviewer. If necessary, use a clearly
+                    # labelled peer instead of pretending QA is another manager.
+                    excluded = set(stage["quality_reviewers"]) | {artifact.author, manager}
+                    preferred = [strategy] + ([next_stage["manager"]] if next_stage else [])
+                    board_reviewers = list(dict.fromkeys(a for a in preferred if a not in excluded))
+                    if not board_reviewers:
+                        board_reviewers = list(dict.fromkeys(
+                            s["manager"] for s in self.state["stages"] if s["manager"] not in excluded))[:1]
+                    lane = "managers board"
+                    if not board_reviewers:
+                        peers = (next_stage["members"] if next_stage else []) + self.project.team
+                        board_reviewers = list(dict.fromkeys(a for a in peers if a not in excluded))[:1]
+                        lane = "peer board fallback"
+                    if not board_reviewers:
+                        raise GuardrailError("No independent board or peer reviewer is available; handoff blocked")
+                    stage["board_review_assignment"] = "peer_fallback" if lane == "peer board fallback" else "manager"
+                    for reviewer in board_reviewers:
+                        if reviewer not in self.board.members:
+                            self.board.members.append(reviewer)
+                            self.db.save_room(self.board)
+                        review = await self._review(
+                            reviewer, self.board, stage, artifact,
+                            lane=lane, output_truncated=truncated,
+                            previous_requests=asked_before.get(reviewer),
+                            revision=attempt)
+                        reviews.append(review)
             if all(review["verdict"] == "approve" for review in reviews):
                 await self._approve_stage(stage, artifact, reviews, room)
                 return artifact
@@ -1266,6 +1295,19 @@ class DepartmentalRun:
                     break
         except GuardrailError as exc:
             stop_reason = str(exc)
+            blocked_stage = next((stage for stage in reversed(self.state["stages"])
+                                  if stage.get("status") not in {"pending", "approved"}), None)
+            if blocked_stage:
+                blocked_stage["status"] = "needs_revision"
+                blocked_stage["status_note"] = (
+                    "Execution stopped before approval was recorded: " + stop_reason[:1000])
+                blocked_stage["open_items"] = [stop_reason[:1000]]
+                blocked_stage["escalation"] = {
+                    "decision": "blocked_execution", "reason": stop_reason[:1000],
+                    "attempts": blocked_stage.get("attempts"),
+                    "artifact_id": blocked_stage.get("artifact_id"),
+                }
+                self.checkpoint()
         if not stop_reason:
             from ..core.research_loop import wants_software
             acceptance_issue = self._project_acceptance_issue()
@@ -1300,15 +1342,25 @@ class DepartmentalRun:
         self.checkpoint()
         # Reflection is evidence-linked and shares the remaining project
         # budget. It changes bounded working practices, not model weights;
-        # a recorded change is not proof of improvement.
-        try:
-            reflection = await self.engine.evolution.evolve_team(self.project, self.board.room_id, [],
-                list(self.stage_tasks.values()), budget=self.budget, checkpoint=self.checkpoint, manage=True)
-            self.project.metadata["reflection"] = reflection
-            self.project.evolved_agents = reflection["updated"]
-        except Exception:
-            self.project.metadata["reflection"] = {"enabled": self.service.settings.evolution_enabled,
-                                                     "error": "Reflection failed", "updated": []}
+        # a recorded change is not proof of improvement. Do not spend the
+        # founder's remaining research budget reflecting on an unapproved
+        # output: preserve the blocker and leave the project inspectable.
+        if self.project.status == ProjectStatus.COMPLETED:
+            try:
+                reflection = await self.engine.evolution.evolve_team(self.project, self.board.room_id, [],
+                    list(self.stage_tasks.values()), budget=self.budget, checkpoint=self.checkpoint, manage=True)
+                self.project.metadata["reflection"] = reflection
+                self.project.evolved_agents = reflection["updated"]
+            except Exception:
+                self.project.metadata["reflection"] = {"enabled": self.service.settings.evolution_enabled,
+                                                         "error": "Reflection failed", "updated": []}
+        else:
+            self.project.metadata["reflection"] = {
+                "enabled": self.service.settings.evolution_enabled,
+                "skipped": True,
+                "reason": "The departmental deliverable was not approved; remaining budget was preserved for recovery.",
+                "updated": [],
+            }
         self.checkpoint()
         await self.engine._emit("project.finished", project_id=self.project.project_id,
                                 message=f"Departmental project: {self.project.status.value}",

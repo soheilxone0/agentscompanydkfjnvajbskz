@@ -176,7 +176,11 @@ def test_departmental_documents_are_published_in_full_and_preserved(tmp_path, mo
         {"key": "strategy", "name": "Strategy", "status": "approved", "attempts": 2,
          "artifact_id": "art_strategy_v2", "approved_artifact_id": "art_strategy_v2"},
         {"key": "research", "name": "Research", "status": "needs_revision", "attempts": 1,
-         "artifact_id": "art_research_v1", "status_note": "Reviewer feedback is still open."},
+         "artifact_id": "art_research_v1", "status_note": "Reviewer feedback is still open.",
+         "reviews": [{"artifact_id": "art_research_v1", "reviewer": "qa_reviewer",
+                      "lane": "quality control", "verdict": "request_changes",
+                      "gate_reasons": ["Missing a dated price observation."],
+                      "required_changes": ["Label the price date as unavailable."]}]},
         {"key": "engineering", "name": "Engineering", "status": "pending", "attempts": 0},
     ]}
     summary_path = tmp_path / "job-summary.md"
@@ -195,6 +199,8 @@ def test_departmental_documents_are_published_in_full_and_preserved(tmp_path, mo
     assert "Old draft; must not replace the approved text." not in report
     assert research_text in report
     assert "Reviewer feedback is still open." in report
+    assert "Missing a dated price observation." in report
+    assert "Label the price date as unavailable." in report
     assert "No saved document content is available for this stage." in report
     assert len(strategy_text) > 3000
     assert records[0]["artifact_id"] == "art_strategy_v2"
@@ -203,6 +209,7 @@ def test_departmental_documents_are_published_in_full_and_preserved(tmp_path, mo
     manifest = json.loads((output_dir / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["project_id"] == "proj_test"
     assert manifest["stages"][0]["citations"][0]["title"] == "Market source"
+    assert manifest["stages"][1]["reviews"][0]["reviewer"] == "qa_reviewer"
     assert (output_dir / "README.md").is_file()
     assert "[live-project] stage output published" in capsys.readouterr().out
 
