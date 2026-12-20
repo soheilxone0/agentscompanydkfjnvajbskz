@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#10263d">
+    <meta name="description" content="A small, browser-playable World 1-1 side-scrolling platform game with original pixel art.">
+    <link rel="icon" href="data:,">
+    <title>World 1-1 — Mushroom Trail</title>
+    <link rel="stylesheet" href="./style.css">
+    <script src="./game.js" defer></script>
+  </head>
+  <body>
+    <main class="page-shell">
+      <header class="page-header">
+        <a class="brand" href="#top" aria-label="Mushroom Trail home">
+          <span class="brand-mark" aria-hidden="true">1UP</span>
+          <span class="brand-copy">
+            <span class="eyebrow">A tiny browser platformer</span>
+            <span class="brand-name">Mushroom Trail</span>
+          </span>
+        </a>
+        <a class="research-link" href="./RESEARCH.md">Research notes <span aria-hidden="true">↗</span></a>
+      </header>
+
+      <section class="intro" id="top" aria-labelledby="page-title">
+        <div>
+          <p class="eyebrow intro-kicker"><span class="status-dot"></span> PLAYABLE BUILD · WORLD 1-1</p>
+          <h1 id="page-title">A familiar little <span>adventure.</span></h1>
+          <p class="intro-copy">Run, jump, collect coins, and make it to the flag. Built from scratch for your browser, with crisp pixel art and no external game assets.</p>
+        </div>
+        <div class="intro-stamp" aria-hidden="true">
+          <span>STAGE</span>
+          <strong>01</strong>
+          <span>1—1</span>
+        </div>
+      </section>
+
+      <section class="cabinet" aria-labelledby="game-heading">
+        <div class="cabinet-heading">
+          <div>
+            <p class="eyebrow">THE STARTING MEADOW</p>
+            <h2 id="game-heading">World 1-1 <span class="heading-mark">✦</span></h2>
+          </div>
+          <div class="cabinet-badge"><span class="badge-dot"></span> READY TO PLAY</div>
+        </div>
+
+        <div class="game-frame">
+          <div class="hud" aria-label="Game status">
+            <div class="hud-cell hud-player"><span class="hud-label">PLAYER</span><span class="hud-value">MARIO</span></div>
+            <div class="hud-cell"><span class="hud-label">SCORE</span><span class="hud-value" id="score">000000</span></div>
+            <div class="hud-cell"><span class="hud-label">COINS</span><span class="hud-value coin-value"><span class="coin-glyph" aria-hidden="true">●</span><span id="coins">00</span></span></div>
+            <div class="hud-cell"><span class="hud-label">WORLD</span><span class="hud-value">1-1</span></div>
+            <div class="hud-cell"><span class="hud-label">TIME</span><span class="hud-value" id="time">400</span></div>
+            <div class="hud-cell"><span class="hud-label">LIVES</span><span class="hud-value" id="lives">3</span></div>
+          </div>
+
+          <div class="screen-wrap">
+            <canvas id="game" width="512" height="480" tabindex="0" aria-label="World 1-1 platform game. Use the arrow keys or A and D to move, and Space or Up to jump.">
+              Your browser does not support the HTML canvas used by this game.
+            </canvas>
+            <div class="screen-overlay" id="overlay" role="dialog" aria-modal="true" aria-labelledby="overlay-title" aria-describedby="overlay-copy">
+              <div class="overlay-card">
+                <span class="overlay-icon" aria-hidden="true">★</span>
+                <p class="eyebrow" id="overlay-kicker">READY, PLAYER ONE</p>
+                <h2 id="overlay-title">WORLD 1-1</h2>
+                <p id="overlay-copy">A sunny run, a few tricky jumps, and a flag at the far end. You’ve got this.</p>
+                <button class="primary-button" id="start-button" type="button"><span id="start-label">START GAME</span><span aria-hidden="true">↵</span></button>
+                <p class="overlay-hint">Press Enter to begin</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="screen-footer">
+            <span><span class="footer-key">1—1</span> TRAINING MEADOW</span>
+            <span class="footer-live"><span class="status-dot"></span> GAME READY</span>
+          </div>
+        </div>
+
+        <div class="control-panel">
+          <div class="control-copy">
+            <p class="eyebrow">HOW TO PLAY</p>
+            <p><kbd>←</kbd> <kbd>→</kbd> move <span class="separator">/</span> <kbd>Space</kbd> jump <span class="separator">/</span> <kbd>↓</kbd> use the shortcut pipe</p>
+            <p class="control-subcopy">A / D also move · W or ↑ also jumps · stomp a Goomba from above</p>
+          </div>
+          <div class="touch-controls" role="group" aria-label="Touch controls">
+            <button class="touch-button" type="button" data-action="left" aria-label="Move left">◀</button>
+            <button class="touch-button" type="button" data-action="right" aria-label="Move right">▶</button>
+            <button class="touch-button touch-jump" type="button" data-action="jump" aria-label="Jump">JUMP</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="info-grid" aria-label="Game details">
+        <article class="info-card">
+          <span class="info-index">01 / OBJECTIVE</span>
+          <h3>Find the flag.</h3>
+          <p>Cross the meadow, hop over the gaps, and reach the flagpole to clear the course.</p>
+        </article>
+        <article class="info-card">
+          <span class="info-index">02 / PICKUPS</span>
+          <h3>Every coin counts.</h3>
+          <p>Grab the coins in the air or bump a gold block from underneath to add to your score.</p>
+        </article>
+        <article class="info-card">
+          <span class="info-index">03 / BUILT FOR WEB</span>
+          <h3>Just press play.</h3>
+          <p>Keyboard and touch controls, responsive pixel scaling, and a timer that stays fair across frame rates.</p>
+        </article>
+      </section>
+
+      <footer class="page-footer">
+        <span>Original code and original pixel-art sprites. No downloaded game graphics or music.</span>
+        <span>Fan-made prototype · not affiliated with Nintendo</span>
+      </footer>
+    </main>
+  </body>
+</html>
