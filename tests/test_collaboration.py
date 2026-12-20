@@ -215,6 +215,43 @@ async def test_planning_retries_unstaffed_output_and_records_policy_provenance(c
 
 
 @pytest.mark.asyncio
+async def test_ceo_plan_retries_a_transient_429_before_failing_the_project(company, monkeypatch):
+    import json
+    from ai_company.core import collaboration as module
+    from ai_company.core.llm import LLMResponse
+
+    service = company["service"]
+    project = service.create_project(goal="Design an online business")
+    plan_calls = []
+    async def respond(_llm, _messages, **kwargs):
+        if kwargs.get("kind") != "plan":
+            raise AssertionError(f"Unexpected CEO planning test call: {kwargs.get('kind')}")
+        plan_calls.append(kwargs)
+        if len(plan_calls) == 1:
+            return LLMResponse(text="", provider="openai-compatible", model="test",
+                               tokens_in=0, tokens_out=0, error="HTTP 429")
+        return LLMResponse(text=json.dumps({"team": ["researcher"], "tasks": []}),
+                           provider="openai-compatible", model="test", tokens_in=10, tokens_out=10)
+
+    async def no_wait(_seconds):
+        return None
+
+    monkeypatch.setattr(module, "call_llm", respond)
+    monkeypatch.setattr(module.asyncio, "sleep", no_wait)
+    budget = module.BudgetState(max_rounds=3, max_turns=20, max_tokens=100000, max_seconds=60)
+    result = await service.engine.plan_project(project, project.goal, budget,
+                                               checkpoint=lambda: None)
+
+    assert len(plan_calls) == 2
+    assert budget.turns == 4  # two readiness calls, the failed plan call, and its retry
+    assert result["_ceo_proposed_team"] == ["researcher"]
+    retry = next(event for event in service.db.list_events(project_id=project.project_id)
+                 if event["type"] == "model.retrying")
+    assert retry["payload"]["error"] == "HTTP 429"
+    assert retry["payload"]["wait_seconds"] == 5.0
+
+
+@pytest.mark.asyncio
 async def test_planning_fails_after_two_unstaffed_model_responses_without_fabricating_team(company, monkeypatch):
     from ai_company.core import collaboration as module
     from ai_company.core.llm import LLMResponse

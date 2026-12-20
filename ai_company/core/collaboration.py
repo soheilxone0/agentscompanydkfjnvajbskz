@@ -129,6 +129,10 @@ _TRANSIENT_MODEL_ERRORS = {
     "HTTP 429", "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504",
 }
 _TRANSIENT_RETRY_LIMIT = 4
+# Free hosted models can reject a cold request for a minute even while the key
+# and model are valid. Match readiness's bounded 429 recovery for the CEO's
+# initial plan; quota/auth failures remain fail-closed after these waits.
+_CEO_PLANNING_429_RETRY_BACKOFF_SECONDS = (5.0, 15.0, 30.0)
 # How many of those retries may be spent on a reply that ran out of room. The
 # budget doubles each time, so two is already four times the original.
 _STARVED_RETRY_LIMIT = 2
@@ -1276,32 +1280,64 @@ keep each task description under 20 words. Return valid JSON without comments.""
                 self.readiness.assert_ready(ceo.agent_id, ceo_readiness["assessment_id"])
             except ReadinessError as exc:
                 raise GuardrailError(str(exc)) from None
-            budget.turns += 1
-            if document_study_id:
-                # Persist before the provider call: a crash must not silently
-                # replay an uncertain planning request when resuming intake.
-                processing["phase"] = "planning_call"
-                document_checkpoint()
-            elif checkpoint is not None:
-                checkpoint()  # count attempts even when the provider fails
-            try:
-                response = await budget.wait_for(call_llm(
-                    llm,
-                    [{"role": "system", "content": ceo.system_prompt}, {"role": "user", "content": prompt + correction}],
-                    temperature=ceo_config.temperature if ceo_config.temperature is not None else round(ceo.creativity * 2, 2),
-                    max_tokens=min(ceo_config.max_tokens or self.settings.llm_max_tokens, max(1, remaining)), json_mode=True,
-                    agent_id=ceo.agent_id, project_id=project.project_id, kind="plan", retries=0,
-                    preflight=planning_preflight,
-                ), timeout=self.settings.llm_timeout)
-            except asyncio.TimeoutError as exc:
-                budget.stop_reason = f"time budget exhausted ({budget.max_seconds}s)"
-                raise GuardrailError(budget.stop_reason) from exc
-            budget.tokens += response.tokens_in + response.tokens_out
-            planning_preflight()
-            if document_study_id:
-                document_checkpoint()
-            elif checkpoint is not None:
-                checkpoint()  # a remote cancellation prevents another attempt
+            transient_retries = 0
+            while True:
+                if transient_retries:
+                    stop = budget.check()
+                    if stop:
+                        budget.stop_reason = stop
+                        raise GuardrailError(stop)
+                available_tokens = budget.tokens_left()
+                if available_tokens <= input_upper:
+                    budget.stop_reason = "token budget insufficient for CEO planning prompt"
+                    raise GuardrailError(budget.stop_reason)
+                output_limit = min(ceo_config.max_tokens or self.settings.llm_max_tokens,
+                                  max(1, available_tokens - input_upper))
+                budget.turns += 1
+                if document_study_id:
+                    # Persist before the provider call: a crash must not silently
+                    # replay an uncertain planning request when resuming intake.
+                    processing["phase"] = "planning_call"
+                    document_checkpoint()
+                elif checkpoint is not None:
+                    checkpoint()  # count attempts even when the provider fails
+                try:
+                    response = await budget.wait_for(call_llm(
+                        llm,
+                        [{"role": "system", "content": ceo.system_prompt}, {"role": "user", "content": prompt + correction}],
+                        temperature=ceo_config.temperature if ceo_config.temperature is not None else round(ceo.creativity * 2, 2),
+                        max_tokens=output_limit, json_mode=True,
+                        agent_id=ceo.agent_id, project_id=project.project_id, kind="plan", retries=0,
+                        preflight=planning_preflight,
+                    ), timeout=self.settings.llm_timeout)
+                except asyncio.TimeoutError as exc:
+                    budget.stop_reason = f"time budget exhausted ({budget.max_seconds}s)"
+                    raise GuardrailError(budget.stop_reason) from exc
+                budget.tokens += response.tokens_in + response.tokens_out
+                planning_preflight()
+                if document_study_id:
+                    document_checkpoint()
+                elif checkpoint is not None:
+                    checkpoint()  # a remote cancellation prevents another attempt
+
+                error_kind = safe_model_error(response.error) if response.error else ""
+                retry_limit = (len(_CEO_PLANNING_429_RETRY_BACKOFF_SECONDS)
+                               if error_kind == "HTTP 429" else _TRANSIENT_RETRY_LIMIT)
+                if not response.error or error_kind not in _TRANSIENT_MODEL_ERRORS or transient_retries >= retry_limit:
+                    break
+                transient_retries += 1
+                wait_seconds = (
+                    _CEO_PLANNING_429_RETRY_BACKOFF_SECONDS[transient_retries - 1]
+                    if error_kind == "HTTP 429" else min(30.0, 2.0 * transient_retries)
+                )
+                await self._emit(
+                    "model.retrying", project_id=project.project_id,
+                    message=(f"CEO planning received {error_kind}; retrying "
+                             f"{transient_retries}/{retry_limit} after {wait_seconds:g}s"),
+                    payload={"agent_id": ceo.agent_id, "kind": "plan", "error": error_kind,
+                             "attempt": transient_retries, "wait_seconds": wait_seconds})
+                await budget.wait_for(asyncio.sleep(wait_seconds))
+                planning_preflight()
             if response.error:
                 raise ModelRunError(f"CEO planning failed ({safe_model_error(response.error)})")
             plan = parse_json(response.text, {})
