@@ -183,7 +183,7 @@ jobs:
       COMPANY_LLM_BASE_URL: https://api.tokenrouter.com/v1
       # Ask for enough room for code; model timeouts and project budgets are
       # disabled so a slow, still-running answer is not rejected as late.
-      # The founder selected 350,000 as the cumulative project token budget;
+      # The founder approved 500,000 tokens as the cumulative project budget;
       # each individual completion remains capped at the requested 35,000.
       COMPANY_LLM_MAX_TOKENS: "35000"
       COMPANY_LLM_TIMEOUT: "unlimited"
@@ -191,7 +191,7 @@ jobs:
       COMPANY_MAX_ROUNDS: "-1"
       COMPANY_MAX_TURNS: "-1"
       COMPANY_MAX_SECONDS: "-1"
-      COMPANY_MAX_TOKENS: "350000"
+      COMPANY_MAX_TOKENS: "500000"
       COMPANY_DATA_DIR: /tmp/live-project-data
       COMPANY_MEDIA_ENABLED: "0"
       PROJECT_TIMEOUT_SECONDS: "unlimited"

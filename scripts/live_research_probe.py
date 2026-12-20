@@ -95,7 +95,7 @@ RESEARCH_SEED_URLS = [
     "https://shop.okcs.com/category/%D8%B3%D8%B3-%D9%85%D8%A7%DB%8C%D9%88%D9%86%D8%B2",
     "https://shahrvand.ir/fa/product/86384-%D8%B3%D8%B3-%D9%85%D8%A7%DB%8C%D9%88%D9%86%D8%B2-240-%DA%AF%D8%B1%D9%85%DB%8C-%D8%A8%D9%87%D8%B1%D9%88%D8%B2.html",
 ]
-MAX_PROJECT_TOKENS = 350_000
+MAX_PROJECT_TOKENS = 500_000
 OUTPUT_DIR = Path(os.getenv("RESEARCH_OUTPUT_DIR", "/tmp/live-research-output"))
 STAGE_OUTPUT_DIR = Path(os.getenv("RESEARCH_STAGE_OUTPUT_DIR", "/tmp/live-project-stage-outputs"))
 TIMEOUT_SECONDS = _project_timeout_from_env(os.getenv("PROJECT_TIMEOUT_SECONDS"))
@@ -412,7 +412,7 @@ async def main() -> int:
         summary("## Market-research project preflight\n\n**Project not started:** no live model credential/configuration is available; refusing mock-provider output.\n")
         return 2
     if int(settings.max_tokens_budget) != MAX_PROJECT_TOKENS:
-        summary(f"## Market-research project preflight\n\n**Project not started:** configured cumulative token ceiling is {settings.max_tokens_budget}, expected {MAX_PROJECT_TOKENS}.\n")
+        summary(f"## Market-research project preflight\n\n**Project not started:** configured cumulative token ceiling is {settings.max_tokens_budget}, expected {MAX_PROJECT_TOKENS:,}.\n")
         return 2
 
     db = get_db(refresh=True)
@@ -436,7 +436,7 @@ async def main() -> int:
     )
     actual_budget = dict(getattr(project, "budget", {}) or {})
     if int(actual_budget.get("max_tokens", -1)) != MAX_PROJECT_TOKENS:
-        summary("## Market-research project preflight\n\n**Project not started:** the created project did not receive the exact 350,000-token cumulative budget.\n")
+        summary(f"## Market-research project preflight\n\n**Project not started:** the created project did not receive the exact {MAX_PROJECT_TOKENS:,}-token cumulative budget.\n")
         db.close()
         return 2
 
@@ -446,7 +446,7 @@ async def main() -> int:
     )
     summary(f"**Live model:** `{settings.llm_provider} / {settings.llm_model}` via `{settings.llm_base_url}`\n")
     summary("**Execution path:** founder-selected researcher, strategy peer and independent QA reviewer; CEO readiness/review remains enabled. Standalone strategy/content departments and redundant CEO team-planning calls are omitted.\n")
-    summary("**Cumulative project budget:** 350,000 tokens (shared by all agents and project stages).\n")
+    summary(f"**Cumulative project budget:** {MAX_PROJECT_TOKENS:,} tokens (shared by all agents and project stages).\n")
     summary(f"**Per-completion output ceiling:** {settings.llm_max_tokens} tokens.\n")
 
     started = time.time()

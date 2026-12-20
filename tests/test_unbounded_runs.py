@@ -155,8 +155,8 @@ def test_auto_continue_only_for_exhaustion_of_an_open_ended_run(company):
     # Unlimited turns/time do not authorize continuation through a bounded
     # cumulative token ceiling. This is the live research project's exact case.
     token_capped = BudgetState(max_rounds=UNLIMITED, max_turns=UNLIMITED,
-                               max_seconds=UNLIMITED, max_tokens=350_000)
-    project.stop_reason = "token budget exhausted (350000 tokens)"
+                               max_seconds=UNLIMITED, max_tokens=500_000)
+    project.stop_reason = "token budget exhausted (500000 tokens)"
     assert service._should_auto_continue(project, token_capped) is False
     project.stop_reason = "token budget insufficient for the next model input"
     assert service._should_auto_continue(project, unlimited) is False

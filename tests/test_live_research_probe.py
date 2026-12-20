@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
-from scripts.live_research_probe import _write_output
+from scripts.live_research_probe import MAX_PROJECT_TOKENS, _write_output
 
 
 class FakeDB:
@@ -52,7 +52,7 @@ def test_incomplete_report_explains_latest_review_blockers(tmp_path):
         db=FakeDB({"art_latest": artifact}), project=project, state=state,
         final_artifact={"artifact_id": "main", "content": "Unapproved assembled draft."},
         status="review", stop_reason="token budget insufficient for the next model input",
-        provider="test", model="mock", budget_limit=350_000, output_dir=tmp_path,
+        provider="test", model="mock", budget_limit=MAX_PROJECT_TOKENS, output_dir=tmp_path,
     )
 
     assert output["accepted"] is False
@@ -64,6 +64,7 @@ def test_incomplete_report_explains_latest_review_blockers(tmp_path):
     assert "Readiness model failed (HTTP 429)" in report
     assert "old draft issue" not in report
     metadata = json.loads((tmp_path / "run.json").read_text(encoding="utf-8"))
+    assert metadata["project_budget_tokens"] == MAX_PROJECT_TOKENS
     diagnostics = metadata["stage_review_diagnostics"][0]
     assert diagnostics["artifact_id"] == "art_latest"
     assert diagnostics["blockers"][0]["reviewer"] == "qa"

@@ -10,6 +10,7 @@ from scripts.live_project_probe import (PROJECT_MAX_ROUNDS, _progress_message,
                                         export_accepted_game, project_diagnostics,
                                         publish_stage_outputs)
 from ai_company.core.software_acceptance import GAME_SPRITE_IDS
+from scripts.live_research_probe import MAX_PROJECT_TOKENS
 
 
 def _accepted_state():
@@ -269,7 +270,8 @@ def test_live_workflow_pins_the_requested_tokenrouter_model_and_publishes_docs()
     assert "https://api.tokenrouter.com/v1" in workflow
     assert "COMPANY_LLM_MODEL: deepseek/deepseek-v4.1-flash-1214-free" in workflow
     assert 'COMPANY_LLM_MAX_TOKENS: "35000"' in workflow
-    assert 'COMPANY_MAX_TOKENS: "350000"' in workflow
+    assert MAX_PROJECT_TOKENS == 500_000
+    assert f'COMPANY_MAX_TOKENS: "{MAX_PROJECT_TOKENS}"' in workflow
     assert 'COMPANY_AGENT_RESEARCH: "1"' in workflow
     assert "Verify public web search and page-reading access" in workflow
     assert "COMPANY_LLM_MODEL: ${{ github.event.inputs.model" not in workflow
