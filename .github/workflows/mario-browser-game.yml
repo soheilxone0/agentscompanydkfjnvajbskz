@@ -1,0 +1,42 @@
+name: Mario browser game acceptance
+
+on:
+  push:
+    paths:
+      - games/mario-world-1-1/**
+      - .github/workflows/mario-browser-game.yml
+  pull_request:
+    paths:
+      - games/mario-world-1-1/**
+      - .github/workflows/mario-browser-game.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  browser-smoke:
+    name: Real Chromium smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Playwright
+        working-directory: games/mario-world-1-1
+        run: npm install --no-save --no-package-lock playwright@1.65.1
+
+      - name: Install Chromium
+        working-directory: games/mario-world-1-1
+        run: npx playwright install --with-deps chromium
+
+      - name: Exercise the real game in Chromium
+        working-directory: games/mario-world-1-1
+        run: |
+          node tests/smoke-test.mjs
+          echo "## Mario browser acceptance" >> "$GITHUB_STEP_SUMMARY"
+          echo "Real Chromium verified load, movement, coin pickup, question-block interaction, timer, and a clean browser console." >> "$GITHUB_STEP_SUMMARY"

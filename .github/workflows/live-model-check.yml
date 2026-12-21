@@ -1,0 +1,387 @@
+name: Live model capability test
+
+# Proves what the founder's key and model can actually do, then can run one
+# real project through the whole company with that model. Nothing is faked: a
+# project run must save its requested deliverable before the job is accepted.
+#
+# The key lives in the repository secret RAVINQA_LIVE_API_KEY and is only ever
+# read inside a GitHub runner. It appears in no log, no artifact and no commit.
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_project:
+        description: "Also run one real project through the company"
+        required: true
+        type: boolean
+        default: false
+      project_kind:
+        description: "Project acceptance mode"
+        required: true
+        type: choice
+        options:
+          - game
+          - research
+        default: game
+      project_goal:
+        description: "Optional founder request; blank uses the selected built-in brief"
+        required: false
+        type: string
+  push:
+    branches:
+      - arena/232097dc-agentscompanydkfjnvajbskz
+    paths:
+      - .github/workflows/live-model-check.yml
+      - scripts/check_live_model.py
+      - scripts/live_project_probe.py
+      - scripts/live_research_probe.py
+      # A fix to the company itself is exactly what the founder wants tested,
+      # so the core runtime counts too. Without this, a marker commit that only
+      # changed ai_company/ started no run at all.
+      - ai_company/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live-model-check
+  cancel-in-progress: false
+
+jobs:
+  capabilities:
+    name: What this model can do
+    # A project run itself exercises the model. Do not spend five extra calls
+    # on the same rate-limited free endpoint immediately before the build.
+    # Run this matrix only when requested on its own.
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.run_project == false)
+      || contains(github.event.head_commit.message, '[run-live-model-check]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTHONPATH: ${{ github.workspace }}
+      COMPANY_DATA_DIR: /tmp/live-model-data
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Does the secret exist
+        env:
+          KEY: ${{ secrets.RAVINQA_LIVE_API_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::error::The repository secret RAVINQA_LIVE_API_KEY is not set, or this branch cannot read it."
+            echo "Add it under Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          echo "Secret is present (${#KEY} characters). It is not printed."
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install the runtime
+        run: python -m pip install -r requirements.txt
+
+      - name: List the models this key can reach
+        id: models
+        env:
+          RAVINQA_LIVE_API_KEY: ${{ secrets.RAVINQA_LIVE_API_KEY }}
+        run: |
+          set +e
+          python scripts/check_live_model.py --list --base-url https://api.tokenrouter.com/v1 \
+            | tee /tmp/models.txt
+          echo "### Models available" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          cat /tmp/models.txt >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          # The founder reads this run from outside the runner, where logs and
+          # artifacts sit behind a host that may not be reachable. Annotations
+          # travel with the run itself, so the names are repeated there.
+          python - <<'PY'
+          import os, pathlib
+          lines = [l.strip() for l in pathlib.Path("/tmp/models.txt").read_text().splitlines() if l.strip()]
+          names = [l for l in lines if not l.startswith(("models", "endpoint", "key", "free"))]
+          free = [l for l in lines if l.startswith("free")]
+          def out(kind, title, msg):
+              esc = msg.replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+              print(f"::{kind} title={title}::{esc}")
+          if free:
+              out("notice", "Free models on this key", free[0])
+          out("notice", f"Models on this key ({len(names)})", ", ".join(names) or "none")
+          PY
+          exit 0
+
+      - name: Test every capability the pipeline needs
+        id: capabilities
+        env:
+          RAVINQA_LIVE_API_KEY: ${{ secrets.RAVINQA_LIVE_API_KEY }}
+          MODEL: deepseek/deepseek-v4.1-flash-1214-free
+        run: |
+          set +e
+          args=(--base-url https://api.tokenrouter.com/v1 --model "$MODEL")
+          python scripts/check_live_model.py "${args[@]}" | tee /tmp/capabilities.txt
+          code=${PIPESTATUS[0]}
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          echo "### Capabilities" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          cat /tmp/capabilities.txt >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          # Repeat each verdict as an annotation: those are readable even when
+          # the log and artifact hosts are not.
+          python - <<'PY'
+          import pathlib
+          lines = [l.rstrip() for l in pathlib.Path("/tmp/capabilities.txt").read_text().splitlines()]
+          model = next((l.split(None, 1)[1] for l in lines if l.startswith("model ")), "unknown")
+          def out(kind, title, msg):
+              esc = msg.replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+              print(f"::{kind} title={title}::{esc}")
+          for line in lines:
+              body = line.strip()
+              if body.startswith("[PASS]"):
+                  out("notice", f"{model} -- {body[7:27].strip()}", body)
+              elif body.startswith("[FAIL]"):
+                  out("error", f"{model} -- {body[7:27].strip()} FAILED", body)
+          verdict = next((l for l in lines if "capabilities present" in l), "")
+          total = next((l for l in lines if "available" in l and l.startswith("models")), "")
+          out("notice", "Verdict", f"{model} | {total.strip()} | {verdict.strip()}")
+          # What the model actually wrote, so a failed verdict can be judged
+          # by someone who is not inside the runner.
+          reply = pathlib.Path("/tmp/long_reply.txt")
+          if reply.exists():
+              body = reply.read_text(encoding="utf-8", errors="ignore")
+              head = " ".join(body.split())[:500]
+              out("notice", "The reply it actually wrote", head or "(empty)")
+          PY
+          exit $code
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-model-capabilities
+          path: |
+            /tmp/capabilities.txt
+            /tmp/models.txt
+          if-no-files-found: warn
+
+  project:
+    name: One real project through the company
+    needs: capabilities
+    if: >-
+      always() && (
+        (github.event_name == 'workflow_dispatch' && inputs.run_project)
+        || contains(github.event.head_commit.message, '[run-live-project]')
+      )
+    runs-on: ubuntu-latest
+    # No workflow-defined timeout: the hosted runner still applies its own
+    # platform ceiling, but no app/model deadline is imposed by this job.
+    env:
+      PYTHONPATH: ${{ github.workspace }}
+      COMPANY_LLM_PROVIDER: openai-compatible
+      COMPANY_LLM_BASE_URL: https://api.tokenrouter.com/v1
+      # The project has no cumulative wall-clock cap, but a single provider
+      # request is hard-limited to five minutes so an unresponsive endpoint
+      # cannot hold the runner indefinitely. The founder approved 500,000
+      # cumulative tokens; each completion remains capped at 35,000.
+      COMPANY_LLM_MAX_TOKENS: "35000"
+      COMPANY_LLM_TIMEOUT: "300"
+      COMPANY_AGENT_RESEARCH: "1"
+      COMPANY_MAX_ROUNDS: "-1"
+      COMPANY_MAX_TURNS: "-1"
+      COMPANY_MAX_SECONDS: "-1"
+      COMPANY_MAX_TOKENS: "500000"
+      COMPANY_DATA_DIR: /tmp/live-project-data
+      COMPANY_MEDIA_ENABLED: "0"
+      PROJECT_TIMEOUT_SECONDS: "unlimited"
+      PROJECT_KIND: ${{ (github.event.inputs.project_kind == 'research' || contains(github.event.head_commit.message, '[market-research]')) && 'research' || 'game' }}
+      PROJECT_GOAL: ${{ github.event.inputs.project_goal || '' }}
+      PROJECT_AS_OF_DATE: "2026-11-27"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Confirm the live API secret is present
+        env:
+          KEY: ${{ secrets.RAVINQA_LIVE_API_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::error::The repository secret RAVINQA_LIVE_API_KEY is not set, or this branch cannot read it."
+            exit 1
+          fi
+          echo "Live API secret is available. Its value is not printed."
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install the runtime
+        run: python -m pip install -r requirements.txt
+
+      - name: Verify public web search and page-reading access
+        run: |
+          python - <<'PY'
+          import asyncio
+          import os
+          from ai_company.core.web_research import WebResearchError, read_web_page, search_web
+
+          async def verify_research_network():
+              try:
+                  if os.getenv("PROJECT_KIND") == "research":
+                      # Anonymous search engines may return HTTP 200 challenge
+                      # pages or rate-limit CI. For this run, verify that at
+                      # least two of the explicit public source pages are
+                      # readable; the company will fetch them again itself and
+                      # persist citations on the project artifacts.
+                      from scripts.live_research_probe import RESEARCH_SEED_URLS
+                      opened = []
+                      failures = []
+                      for url in RESEARCH_SEED_URLS:
+                          try:
+                              page = await read_web_page(url)
+                          except WebResearchError as exc:
+                              failures.append(type(exc).__name__)
+                              continue
+                          if len(str(page.get("text") or "").strip()) >= 80:
+                              opened.append(url)
+                          if len(opened) >= 2:
+                              break
+                      if len(opened) < 2:
+                          raise WebResearchError(
+                              f"Only {len(opened)} candidate research pages were readable; "
+                              f"tried {len(RESEARCH_SEED_URLS)} URLs; errors={','.join(failures[:4]) or 'insufficient text'}")
+                      message = (f"Research source access verified: {len(opened)} direct pages are readable; "
+                                 "the company will fetch and cite its own page reads.")
+                  else:
+                      found = await search_web("Super Mario Bros World 1-1 level layout", limit=5)
+                      results = found.get("results") or []
+                      if not results:
+                          raise WebResearchError("Search engines answered but returned no usable results")
+                      page = await read_web_page("https://example.com/")
+                      page_chars = len(str(page.get("text") or ""))
+                      if page_chars < 40:
+                          raise WebResearchError("Public page read returned too little text")
+                      message = (f"Public web research verified: engine={found.get('engine')}; "
+                                 f"results={len(results)}; page_chars={page_chars}")
+              except WebResearchError as exc:
+                  print(f"::error::Public web research preflight failed: {exc}")
+                  raise SystemExit(1)
+              except Exception as exc:
+                  print(f"::error::Public web research preflight failed ({type(exc).__name__})")
+                  raise SystemExit(1)
+
+              print(message)
+              summary_path = os.getenv("GITHUB_STEP_SUMMARY")
+              if summary_path:
+                  with open(summary_path, "a", encoding="utf-8") as summary:
+                      summary.write("### Web research connectivity\n\n" + message + "\n")
+
+          asyncio.run(verify_research_network())
+          PY
+
+      - name: Install headless Chromium for real-browser acceptance
+        if: env.PROJECT_KIND == 'game'
+        run: python -m playwright install --with-deps chromium
+
+      - name: Install the canvas used to photograph the built game
+        if: env.PROJECT_KIND == 'game'
+        run: |
+          mkdir -p /tmp/render && cd /tmp/render
+          npm install --silent @napi-rs/canvas
+
+      - name: Run the founder's requested project
+        id: project
+        env:
+          RAVINQA_LIVE_API_KEY: ${{ secrets.RAVINQA_LIVE_API_KEY }}
+          COMPANY_LLM_MODEL: deepseek/deepseek-v4.1-flash-1214-free
+          COMPANY_FOUNDER_TOKEN: ${{ github.run_id }}-${{ github.run_attempt }}
+          RENDER_DIR: /tmp/render
+          RESEARCH_OUTPUT_DIR: /tmp/live-research-output
+          RESEARCH_STAGE_OUTPUT_DIR: /tmp/live-project-stage-outputs
+        run: |
+          set +e
+          if [ "$PROJECT_KIND" = "research" ]; then
+            python -u scripts/live_research_probe.py 2>&1 | tee /tmp/project.txt
+          else
+            python -u scripts/live_project_probe.py 2>&1 | tee /tmp/project.txt
+          fi
+          code=${PIPESTATUS[0]}
+          python - <<'PY'
+          import pathlib
+          text = pathlib.Path("/tmp/project.txt").read_text() if pathlib.Path("/tmp/project.txt").exists() else ""
+          def out(kind, title, msg):
+              esc = msg.replace("%", "%25").replace("\r", "").replace("\n", "%0A")[:5000]
+              print(f"::{kind} title={title}::{esc}")
+          keep = [l for l in text.splitlines() if l.startswith(("**Status:**", "**Stopped because:**", "**Departmental software acceptance verified:**", "**Revision limit:**", "**Implementation:**", "**Build gate:**", "**Art gate:**", "**Browser gate:**", "**Last blocker:**", "**Game package:**", "**Package contents:**", "**Visual match:**", "**Required web research:**", "**Opened HTTPS sources:**", "**Substantive report gate:**", "**Report-quality blocker:**", "**Readiness blocker:**", "**Review blocker:**", "**Final report:**", "**Stage outputs:**", "**Cumulative project budget:**", "**Per-completion output ceiling:**", "| "))]
+          out("notice", "Project result", " | ".join(l.strip() for l in keep[:24]) or "no output")
+          # A unit that was rejected has stated reasons. They are the only
+          # useful content when the work stops, so they are published whole
+          # rather than filtered by hopeful keywords.
+          section = []
+          for line in text.splitlines():
+              stripped = line.strip()
+              if stripped.startswith("**") and "was not approved" in stripped:
+                  if section:
+                      out("notice", "Rejection reasons", " / ".join(section))
+                  section = [stripped.strip("*").rstrip(".")]
+              elif section and (stripped.startswith("- ") or stripped.startswith("* ")):
+                  section.append(stripped[2:])
+          if section:
+              out("notice", "Rejection reasons", " / ".join(section))
+          # A review can legitimately mention the word "error" (for example,
+          # a browser-console acceptance criterion). Do not label that prose a
+          # runtime crash. Keep review rejections as warnings; reserve error
+          # annotations for actual exceptions/tracebacks from the run.
+          for line in text.splitlines():
+              stripped = line.strip()
+              low = stripped.lower()
+              if (stripped.startswith("**The run raised:**")
+                      or low.startswith(("traceback (most recent call last)", "exception:", "runtimeerror:"))
+                      or low.startswith(("- error:", "- last_error:", "- exception:"))):
+                  out("error", "Runtime error", stripped)
+              elif ("said request_changes" in low or "was not approved" in low
+                    or stripped.startswith("**Stopped because:**")):
+                  out("warning", "Review gate / project stop", stripped)
+          PY
+          exit $code
+
+      - name: Preserve company database and diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-project-evidence
+          path: /tmp/live-project-data
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Publish complete departmental deliverables
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-project-stage-outputs
+          path: /tmp/live-project-stage-outputs
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Publish Iranian mayonnaise market-research report
+        if: always() && env.PROJECT_KIND == 'research'
+        uses: actions/upload-artifact@v4
+        with:
+          name: iran-mayonnaise-market-research
+          path: /tmp/live-research-output
+          if-no-files-found: warn
+          retention-days: 30
+
+      # upload-artifact creates the downloadable ZIP. Keep its root at the
+      # generated index.html so the founder receives the playable project,
+      # not the company's SQLite database and departmental Markdown files.
+      - name: Publish accepted browser game
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-project-output
+          path: /tmp/live-project-output
+          if-no-files-found: warn
+          retention-days: 30

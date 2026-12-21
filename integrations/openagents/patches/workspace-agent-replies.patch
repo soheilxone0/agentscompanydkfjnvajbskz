@@ -1,0 +1,52 @@
+diff --git a/workspace/backend/app/mods/workspace_mod.py b/workspace/backend/app/mods/workspace_mod.py
+index 69f85d7..3883cbd 100644
+--- a/workspace/backend/app/mods/workspace_mod.py
++++ b/workspace/backend/app/mods/workspace_mod.py
+@@ -2323,7 +2323,12 @@ async def _handle_message_posted(event: Event, ctx: PipelineContext) -> Optional
+         event.metadata["thread_unarchived"] = True
+         logger.info("workspace_mod: unarchived %s on a new message", channel.name)
+ 
+-    if event.source.startswith("human:"):
++    # Company agents post explicit replies using payload.reply_to. Resolve the
++    # quotation from the stored event exactly as for a human; never trust a
++    # machine's supplied citation and never quote across threads/workspaces.
++    # Preserve legacy agent posts which do not use payload.reply_to.
++    if event.source.startswith("human:") or (event.source.startswith("openagents:")
++                                              and (event.payload or {}).get("reply_to")):
+         from app.services.message_replies import attach_reply
+         attach_reply(event, db, workspace, channel)
+ 
+diff --git a/workspace/backend/tests/test_message_replies_recall.py b/workspace/backend/tests/test_message_replies_recall.py
+index 312f6d2..6a7e1f4 100644
+--- a/workspace/backend/tests/test_message_replies_recall.py
++++ b/workspace/backend/tests/test_message_replies_recall.py
+@@ -109,3 +109,29 @@ def test_recall_notice_reaches_incremental_pollers(client, workspace, thread):
+     assert response.status_code == 200, response.text
+     rows = response.json()['data']['events']
+     assert any(row['type'] == 'workspace.message.recalled' and row['payload']['recalled_message_id'] == original['id'] for row in rows)
++
++
++def test_machine_agent_reply_uses_real_stored_citation(client, workspace, thread):
++    original = send(client, workspace, f'channel/{thread.name}', 'Original project evidence').json()['data']
++    response = client.post('/v1/events', headers={'X-Workspace-Token': workspace['token']}, json={
++        'network': workspace['id'], 'type': 'workspace.message.posted', 'source': 'openagents:agent-alpha',
++        'target': original['target'], 'payload': {'content': 'I disagree.', 'reply_to': original['id']},
++        'metadata': {'reply_to': {'content': 'Forged quote'}, 'explicit_targets': ['agent-beta']},
++    })
++    assert response.status_code == 200, response.text
++    metadata = response.json()['data']['metadata']
++    assert metadata['in_reply_to'] == original['id']
++    assert metadata['reply_to']['message_id'] == original['id']
++    assert metadata['reply_to']['content'] == 'Original project evidence'
++    assert metadata['reply_to']['thread_id'] == thread.id
++
++
++def test_machine_agent_reply_cannot_cite_different_private_thread(client, workspace, thread, db):
++    original = send(client, workspace, f'channel/{thread.name}', 'Private source').json()['data']
++    other = Channel(workspace_id=workspace['id'], name='other-private', status='active', visibility='private')
++    db.add(other); db.commit()
++    response = client.post('/v1/events', headers={'X-Workspace-Token': workspace['token']}, json={
++        'network': workspace['id'], 'type': 'workspace.message.posted', 'source': 'openagents:agent-alpha',
++        'target': 'channel/other-private', 'payload': {'content': 'Cross-thread attempt', 'reply_to': original['id']},
++    })
++    assert response.status_code >= 400, response.text

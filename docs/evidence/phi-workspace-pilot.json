@@ -1,0 +1,474 @@
+{
+  "report": {
+    "project": {
+      "project_id": "proj_20852920d0",
+      "name": "Real-model Workspace pilot",
+      "goal": "Design a lean online English-learning business for adult professionals. Propose a specific customer, offer, pricing, and cost model. Challenge assumptions with arithmetic, discuss disagreements directly, revise a criticised draft, and have QA recheck it before the CEO reports. Treat unverified numbers as hypotheses; do not publish or spend.",
+      "brief": "",
+      "constraints": [],
+      "status": "failed",
+      "created_by": "founder",
+      "ceo_id": "ceo",
+      "team": [
+        "ceo",
+        "business_strategist",
+        "copywriter",
+        "developer",
+        "qa_reviewer",
+        "financial_analyst"
+      ],
+      "room_id": "room_cea80b3689",
+      "budget": {
+        "max_rounds": 3,
+        "max_turns": 22,
+        "max_seconds": 2100,
+        "max_tokens": 100000
+      },
+      "usage": {
+        "turns": 4,
+        "rounds": 1,
+        "tokens": 6037,
+        "seconds": 825.57,
+        "max_turns": 22,
+        "max_rounds": 3,
+        "max_tokens": 100000,
+        "max_seconds": 2100,
+        "stop_reason": ""
+      },
+      "summary": "",
+      "final_report": "",
+      "stop_reason": "error: Model call failed for financial_analyst",
+      "evolved_agents": [],
+      "metadata": {
+        "execution_mode": "workspace_agents_preview",
+        "team_supplemented_by_policy": [
+          "financial_analyst"
+        ],
+        "workspace_runtime": {
+          "channel": "company-run-proj-20852920d0-4e933b45",
+          "run_id": "4e933b452b6147a699c092f3a2b99ec6",
+          "workers": 6,
+          "simulated_plan": false,
+          "acceptance_verified": false
+        }
+      },
+      "workflow": [
+        {
+          "task_id": "task_e0376ecfe6",
+          "title": "Identify and define the target customer segment for maximum market impact.",
+          "owner": "business_strategist",
+          "description": "Assess and pinpoint the most profitable niche of adult professionals seeking English improvement.",
+          "status": "pending",
+          "order": 1
+        },
+        {
+          "task_id": "task_10fa7b8407",
+          "title": "Craft compelling value propositions.",
+          "owner": "copywriter",
+          "description": "Develop concise, persuasive messaging aligning with the value offered to adult professionals.",
+          "status": "pending",
+          "order": 2
+        },
+        {
+          "task_id": "task_923a102147",
+          "title": "Design a minimum viable product (MVP).",
+          "owner": "developer",
+          "description": "Create a functional but simplified English learning module to establish initial user engagement.",
+          "status": "pending",
+          "order": 3
+        },
+        {
+          "task_id": "task_74bf3b1dd9",
+          "title": "Evaluate cost and revenue assumptions.",
+          "owner": "financial_analyst",
+          "description": "Perform break-even analysis and forecast profitability using current market data.",
+          "status": "pending",
+          "order": 4
+        },
+        {
+          "task_id": "task_9adad551f1",
+          "title": "Verify assumptions and test feature completeness.",
+          "owner": "qa_reviewer",
+          "description": "Conduct rigorous testing to ensure all critical features function as expected and assumptions hold.",
+          "status": "pending",
+          "order": 5
+        }
+      ],
+      "goals": [
+        {
+          "id": "criterion_1",
+          "name": "Identify a specific customer, offer and proposed monthly price",
+          "weight": 1.0,
+          "threshold": 7.0
+        },
+        {
+          "id": "criterion_2",
+          "name": "Estimate costs and calculate monthly contribution per customer",
+          "weight": 1.0,
+          "threshold": 7.0
+        },
+        {
+          "id": "criterion_3",
+          "name": "Describe a measurable validation experiment and an owner",
+          "weight": 1.0,
+          "threshold": 7.0
+        }
+      ],
+      "created_at": 1795877210,
+      "updated_at": 1795878358
+    },
+    "tasks": [
+      {
+        "task_id": "task_10fa7b8407",
+        "project_id": "proj_20852920d0",
+        "title": "Craft compelling value propositions.",
+        "description": "Develop concise, persuasive messaging aligning with the value offered to adult professionals.",
+        "assignee": "copywriter",
+        "status": "pending",
+        "priority": 2,
+        "created_by": "ceo",
+        "depends_on": [],
+        "result": "",
+        "review_notes": [],
+        "round_created": 1,
+        "updated_at": 1795877508
+      },
+      {
+        "task_id": "task_74bf3b1dd9",
+        "project_id": "proj_20852920d0",
+        "title": "Evaluate cost and revenue assumptions.",
+        "description": "Perform break-even analysis and forecast profitability using current market data.",
+        "assignee": "financial_analyst",
+        "status": "pending",
+        "priority": 2,
+        "created_by": "ceo",
+        "depends_on": [],
+        "result": "",
+        "review_notes": [],
+        "round_created": 1,
+        "updated_at": 1795877508
+      },
+      {
+        "task_id": "task_923a102147",
+        "project_id": "proj_20852920d0",
+        "title": "Design a minimum viable product (MVP).",
+        "description": "Create a functional but simplified English learning module to establish initial user engagement.",
+        "assignee": "developer",
+        "status": "pending",
+        "priority": 2,
+        "created_by": "ceo",
+        "depends_on": [],
+        "result": "",
+        "review_notes": [],
+        "round_created": 1,
+        "updated_at": 1795877508
+      },
+      {
+        "task_id": "task_9adad551f1",
+        "project_id": "proj_20852920d0",
+        "title": "Verify assumptions and test feature completeness.",
+        "description": "Conduct rigorous testing to ensure all critical features function as expected and assumptions hold.",
+        "assignee": "qa_reviewer",
+        "status": "pending",
+        "priority": 2,
+        "created_by": "ceo",
+        "depends_on": [],
+        "result": "",
+        "review_notes": [],
+        "round_created": 1,
+        "updated_at": 1795877508
+      },
+      {
+        "task_id": "task_e0376ecfe6",
+        "project_id": "proj_20852920d0",
+        "title": "Identify and define the target customer segment for maximum market impact.",
+        "description": "Assess and pinpoint the most profitable niche of adult professionals seeking English improvement.",
+        "assignee": "business_strategist",
+        "status": "pending",
+        "priority": 2,
+        "created_by": "ceo",
+        "depends_on": [],
+        "result": "",
+        "review_notes": [],
+        "round_created": 1,
+        "updated_at": 1795877508
+      }
+    ],
+    "decisions": [],
+    "artifacts": [],
+    "evaluations": [],
+    "events": [
+      {
+        "event_id": "evt_df3eeda450",
+        "type": "project.failed",
+        "project_id": "proj_20852920d0",
+        "agent_id": null,
+        "room_id": null,
+        "message": "error: Model call failed for financial_analyst",
+        "payload": {},
+        "created_at": 1795878358
+      },
+      {
+        "event_id": "evt_de7e2e262d",
+        "type": "agent.turn",
+        "project_id": "proj_20852920d0",
+        "agent_id": "developer",
+        "room_id": "room_cea80b3689",
+        "message": "Objective: To design a simple text-based English learning module focusing on common business phrases. The module will include basic greetings, introductions, and professional etiqu",
+        "payload": {
+          "message_id": "ws_9df7bfe99a305d9eafd56a2bae956437",
+          "intent": "propose",
+          "round": 1,
+          "tokens": 1565
+        },
+        "created_at": 1795877997
+      },
+      {
+        "event_id": "evt_6b52378d81",
+        "type": "room.message",
+        "project_id": "proj_20852920d0",
+        "agent_id": "developer",
+        "room_id": "room_cea80b3689",
+        "message": "Objective: To design a simple text-based English learning module focusing on common business phrases. The module will include basic greetings, introductions, and professional etiqu",
+        "payload": {
+          "message_id": "ws_9df7bfe99a305d9eafd56a2bae956437"
+        },
+        "created_at": 1795877997
+      },
+      {
+        "event_id": "evt_d2e566fa53",
+        "type": "room.message",
+        "project_id": "proj_20852920d0",
+        "agent_id": "workspace_coordinator",
+        "room_id": "room_cea80b3689",
+        "message": "CEO plan for the founder's request: To create a scalable online English learning platform targeting adult professionals.\nAssignments:\n- business_strategist: Assess and pinpoint the",
+        "payload": {
+          "message_id": "ws_42a854d8ed0652e0b26cc15de01c467b"
+        },
+        "created_at": 1795877508
+      },
+      {
+        "event_id": "evt_e9f11c38a9",
+        "type": "project.staffed",
+        "project_id": "proj_20852920d0",
+        "agent_id": null,
+        "room_id": "room_cea80b3689",
+        "message": "Workspace team: ceo, business_strategist, copywriter, developer, qa_reviewer, financial_analyst",
+        "payload": {
+          "team": [
+            "ceo",
+            "business_strategist",
+            "copywriter",
+            "developer",
+            "qa_reviewer",
+            "financial_analyst"
+          ],
+          "channel": "company-run-proj-20852920d0-4e933b45"
+        },
+        "created_at": 1795877508
+      },
+      {
+        "event_id": "evt_d1de7db855",
+        "type": "project.plan",
+        "project_id": "proj_20852920d0",
+        "agent_id": "ceo",
+        "room_id": null,
+        "message": "Plan ready: 5 specialists, 5 tasks",
+        "payload": {
+          "team": [
+            "business_strategist",
+            "copywriter",
+            "developer",
+            "qa_reviewer",
+            "financial_analyst"
+          ],
+          "decisions": [
+            "Finalize target customer segment, value proposition, and MVP scope."
+          ]
+        },
+        "created_at": 1795877508
+      },
+      {
+        "event_id": "evt_a63bc7dede",
+        "type": "project.started",
+        "project_id": "proj_20852920d0",
+        "agent_id": null,
+        "room_id": null,
+        "message": "Experimental Workspace agent run started",
+        "payload": {},
+        "created_at": 1795877210
+      },
+      {
+        "event_id": "evt_71682b63ef",
+        "type": "project.created",
+        "project_id": "proj_20852920d0",
+        "agent_id": null,
+        "room_id": null,
+        "message": "Founder request received: Design a lean online English-learning business for adult professionals. Propose a specific customer, offer, pricing, and cost model. Challenge assumptions with ",
+        "payload": {},
+        "created_at": 1795877210
+      }
+    ],
+    "intents": {},
+    "usage": {
+      "records": [
+        {
+          "usage_id": "use_e01b567266",
+          "agent_id": "financial_analyst",
+          "project_id": "proj_20852920d0",
+          "provider": "openai-compatible",
+          "model": "phi-local",
+          "kind": "workspace_turn",
+          "tokens_in": 1580,
+          "tokens_out": 1,
+          "cost_usd": null,
+          "latency_ms": 360066,
+          "estimated": true,
+          "created_at": 1795878358
+        },
+        {
+          "usage_id": "use_3dabdd1c45",
+          "agent_id": "developer",
+          "project_id": "proj_20852920d0",
+          "provider": "openai-compatible",
+          "model": "phi-local",
+          "kind": "workspace_turn",
+          "tokens_in": 1412,
+          "tokens_out": 153,
+          "cost_usd": null,
+          "latency_ms": 488433,
+          "estimated": false,
+          "created_at": 1795877997
+        },
+        {
+          "usage_id": "use_cc6eb0e306",
+          "agent_id": "ceo",
+          "project_id": "proj_20852920d0",
+          "provider": "openai-compatible",
+          "model": "phi-local",
+          "kind": "plan",
+          "tokens_in": 1119,
+          "tokens_out": 477,
+          "cost_usd": null,
+          "latency_ms": 153230,
+          "estimated": false,
+          "created_at": 1795877508
+        },
+        {
+          "usage_id": "use_5a539bf5a0",
+          "agent_id": "ceo",
+          "project_id": "proj_20852920d0",
+          "provider": "openai-compatible",
+          "model": "phi-local",
+          "kind": "plan",
+          "tokens_in": 1098,
+          "tokens_out": 197,
+          "cost_usd": null,
+          "latency_ms": 144169,
+          "estimated": false,
+          "created_at": 1795877354
+        }
+      ],
+      "tokens_in": 5209,
+      "tokens_out": 828,
+      "cost_usd": 0.0,
+      "unknown_cost_calls": 4
+    },
+    "evolution": [],
+    "conflicts": []
+  },
+  "messages": [
+    {
+      "message_id": "ws_42a854d8ed0652e0b26cc15de01c467b",
+      "room_id": "room_cea80b3689",
+      "sender_id": "workspace_coordinator",
+      "sender_kind": "system",
+      "text": "CEO plan for the founder's request: To create a scalable online English learning platform targeting adult professionals.\nAssignments:\n- business_strategist: Assess and pinpoint the most profitable niche of adult professionals seeking English improvement.\n- copywriter: Develop concise, persuasive messaging aligning with the value offered to adult professionals.\n- developer: Create a functional but simplified English learning module to establish initial user engagement.\n- qa_reviewer: Conduct rigorous testing to ensure all critical features function as expected and assumptions hold.\n- financial_analyst: Perform break-even analysis and forecast profitability using current market data.\nDiscuss the objective, challenge assumptions, and address colleagues when useful.",
+      "intent": "chair",
+      "mentions": [
+        "business_strategist",
+        "copywriter",
+        "developer",
+        "qa_reviewer",
+        "financial_analyst"
+      ],
+      "reply_to": null,
+      "task_id": null,
+      "artifact_ids": [],
+      "round": 1,
+      "metadata": {
+        "provider": "openai-compatible",
+        "model": "phi-local",
+        "simulated": false,
+        "derived_from_ceo_plan": true,
+        "source": "workspace_agents_preview",
+        "workspace_event_id": "d389e5d4-99a3-5578-8074-9c59dcad3a55",
+        "workspace_channel": "company-run-proj-20852920d0-4e933b45",
+        "workspace_phase": "kickoff",
+        "workspace_run_id": "4e933b452b6147a699c092f3a2b99ec6",
+        "workspace_reply_to": ""
+      },
+      "created_at": 1795877508
+    },
+    {
+      "message_id": "ws_9df7bfe99a305d9eafd56a2bae956437",
+      "room_id": "room_cea80b3689",
+      "sender_id": "developer",
+      "sender_kind": "agent",
+      "text": "Objective: To design a simple text-based English learning module focusing on common business phrases. The module will include basic greetings, introductions, and professional etiquette, catering to the niche of adult professionals who need to improve their English for workplace communication. This MVP will use a limited vocabulary and phrases to ensure quick comprehension and ease of use. The financial model will operate on a subscription basis with a free trial to encourage sign-ups, aligning with industry standard pricing for online learning platforms.",
+      "intent": "propose",
+      "mentions": [],
+      "reply_to": "ws_42a854d8ed0652e0b26cc15de01c467b",
+      "task_id": null,
+      "artifact_ids": [],
+      "round": 2,
+      "metadata": {
+        "provider": "openai-compatible",
+        "model": "phi-local",
+        "simulated": false,
+        "stance": "support",
+        "citations": [
+          {
+            "doc_id": "doc_5b4ee2322eca8a34f517",
+            "title": "Company Handbook",
+            "scope": "shared",
+            "chunk_id": "doc_5b4ee2322eca8a34f517_1",
+            "score": 0.3334,
+            "snippet": "## How we work 1. The founder states an intent. The CEO converts it into a project with an objective,    a team, tasks and the decisions that must be settled. 2. Specialists open with a position, then *directly* critique each other. A critique must    quote the claim it targets and state the evidence that would settle it. 3. Decisions are recorded with stances (support / object) and a rationale. Disagreement is    ex"
+          },
+          {
+            "doc_id": "doc_1d0fc3ff326edae9e80d",
+            "title": "Architecture Rules",
+            "scope": "engineering",
+            "chunk_id": "doc_1d0fc3ff326edae9e80d_1",
+            "score": 0.3066,
+            "snippet": "1. **One interface per external dependency.** Models (Ollama / vLLM / hosted APIs), vector    stores and transports must be swappable behind an interface, with metering attached. 2. **Budgets live in the engine, not in prompts.** Turn, time and token limits are enforced    in code before every model call; a prompt cannot be trusted to stop a loop. 3. **Event-sourced truth.** Every action is an event with project, age"
+          },
+          {
+            "doc_id": "doc_5b4ee2322eca8a34f517",
+            "title": "Company Handbook",
+            "scope": "shared",
+            "chunk_id": "doc_5b4ee2322eca8a34f517_2",
+            "score": 0.2546,
+            "snippet": "## Hard rules - No publishing, spending, legal commitment or data deletion without founder approval. - Never invent a source. If the knowledge base has nothing, say \"hypothesis\". - One focused contribution per turn; respect the round budget. - Every agent improves itself after each project from the evidence of what actually happened.  ## Definition of done A project is done when the deliverable exists, the QA gate ha"
+          }
+        ],
+        "response_round": 1,
+        "source": "workspace_agents_preview",
+        "workspace_event_id": "e5694e77-cb32-5af1-9b15-cd16a16425ec",
+        "workspace_channel": "company-run-proj-20852920d0-4e933b45",
+        "workspace_phase": "discussion",
+        "workspace_run_id": "4e933b452b6147a699c092f3a2b99ec6",
+        "workspace_reply_to": "d389e5d4-99a3-5578-8074-9c59dcad3a55"
+      },
+      "created_at": 1795877997
+    }
+  ],
+  "structural_summary": {
+    "agent_speakers": [
+      "developer"
+    ],
+    "simulated_usage_records": 0,
+    "acceptance_requires_human_review": true
+  }
+}

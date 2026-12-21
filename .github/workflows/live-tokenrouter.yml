@@ -1,0 +1,66 @@
+name: TokenRouter live model smoke
+
+on:
+  push:
+    branches:
+      - arena/232097dc-agentscompanydkfjnvajbskz
+    paths:
+      - .github/workflows/live-tokenrouter.yml
+      - scripts/tokenrouter_live_smoke.py
+  workflow_dispatch:
+    inputs:
+      confirm_live_request:
+        description: "Send one real request (up to 64 output tokens); provider charges may apply"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tokenrouter-live-model-smoke
+  cancel-in-progress: false
+
+jobs:
+  live-model-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      COMPANY_LLM_PROVIDER: tokenrouter-com
+      COMPANY_LLM_MODEL: deepseek/deepseek-v4.1-flash-1017-free
+      COMPANY_LLM_BASE_URL: https://api.tokenrouter.com/v1
+      COMPANY_LLM_MAX_TOKENS: "64"
+      COMPANY_LLM_TIMEOUT: "45"
+      COMPANY_DATA_DIR: /tmp/ravinqa-tokenrouter-live-data
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check explicit one-shot push marker
+        id: push-consent
+        if: ${{ github.event_name == 'push' }}
+        env:
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          enabled=false
+          if [[ "$COMMIT_MESSAGE" == *"[run-tokenrouter-smoke]"* ]]; then enabled=true; fi
+          echo "enabled=$enabled" >> "$GITHUB_OUTPUT"
+      - name: Check manual run confirmation
+        id: manual-consent
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        env:
+          CONFIRM_LIVE_REQUEST: ${{ github.event.inputs.confirm_live_request }}
+        run: echo "enabled=$CONFIRM_LIVE_REQUEST" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-python@v5
+        if: ${{ steps.push-consent.outputs.enabled == 'true' || steps.manual-consent.outputs.enabled == 'true' }}
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install the application runtime
+        if: ${{ steps.push-consent.outputs.enabled == 'true' || steps.manual-consent.outputs.enabled == 'true' }}
+        run: python -m pip install -r requirements.txt
+      - name: Call the configured model once through Ravinqa's adapter
+        if: ${{ steps.push-consent.outputs.enabled == 'true' || steps.manual-consent.outputs.enabled == 'true' }}
+        env:
+          COMPANY_LLM_API_KEY: ${{ secrets.RAVINQA_LIVE_API_KEY }}
+        run: python scripts/tokenrouter_live_smoke.py
