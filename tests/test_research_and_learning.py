@@ -11,6 +11,7 @@ Three founder requirements:
 """
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import pytest
@@ -24,6 +25,39 @@ from ai_company.strategies import (MAX_PRACTICE_CHARS, PracticeRejected,
 
 
 # ------------------------------------------------- 1. research inside the loop
+
+@pytest.mark.asyncio
+async def test_research_tool_deadline_is_reported_and_removed_from_live_activity():
+    from ai_company.core.activity import get_activity_tracker
+
+    async def never_finishes():
+        await asyncio.Event().wait()
+
+    with pytest.raises(research_loop.ResearchOperationTimeout, match="research_page_read exceeded"):
+        await research_loop._run_research_operation(
+            never_finishes, kind="research_page_read", timeout_seconds=0.01,
+            agent_id="researcher", project_id="research-timeout-test")
+    assert get_activity_tracker().snapshot("research-timeout-test") == []
+
+
+@pytest.mark.asyncio
+async def test_research_tool_deadline_obeys_the_remaining_project_budget():
+    from ai_company.core.activity import get_activity_tracker
+    from ai_company.core.collaboration import BudgetState
+
+    budget = BudgetState(max_rounds=1, max_turns=10, max_seconds=1, max_tokens=1000)
+    budget.started_at -= 0.8
+
+    async def never_finishes():
+        await asyncio.Event().wait()
+
+    with pytest.raises(research_loop.ResearchOperationTimeout, match="Project time budget expired"):
+        await research_loop._run_research_operation(
+            never_finishes, kind="research_page_read", timeout_seconds=5,
+            budget=budget, agent_id="researcher", project_id="research-budget-test")
+    assert budget.seconds_left() <= 0
+    assert get_activity_tracker().snapshot("research-budget-test") == []
+
 
 @pytest.mark.asyncio
 async def test_an_agent_may_ask_for_nothing(company):
@@ -453,6 +487,25 @@ async def test_a_name_match_is_never_reported_as_a_version(company, monkeypatch)
     assert row["ecosystem"] == "pypi"
     assert "NOT the application" in row["note"]
     assert out["checked_at"] and "re-check" in out["note"]
+    assert out["source_errors"] == []
+
+
+@pytest.mark.asyncio
+async def test_software_version_sources_report_network_failures(monkeypatch):
+    import httpx
+    import ai_company.core.agent_tools as tools
+
+    class Broken:
+        def __init__(self, *args, **kwargs): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): return False
+        async def get(self, *args, **kwargs):
+            raise httpx.ConnectError("network unavailable")
+
+    monkeypatch.setattr("httpx.AsyncClient", lambda *args, **kwargs: Broken())
+    result = await tools.software_versions("not-a-real-package")
+    assert result["count"] == 0
+    assert result["source_errors"] == ["github:ConnectError", "pypi:ConnectError"]
 
 
 # ------------------------------- 4. the download decision is a real workflow
@@ -775,6 +828,84 @@ async def test_install_rejects_an_unsafe_name_before_running_pip(company, monkey
         with pytest.raises(ResearchError):
             await agent_tools.install_package(bad, db=company["service"].db)
     assert ran == []
+
+
+@pytest.mark.asyncio
+async def test_package_import_probe_has_a_deadline_and_kills_a_stuck_process(company, monkeypatch):
+    from ai_company.core import agent_tools
+
+    class FakeResponse:
+        status_code = 200
+        def json(self):
+            return {"info": {"name": "slow-import", "version": "1.0"}}
+
+    class FakeClient:
+        def __init__(self, *a, **k): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def get(self, *a, **k): return FakeResponse()
+
+    class FakeProcess:
+        returncode = 0
+        killed = False
+        async def communicate(self):
+            await asyncio.Event().wait()
+        def kill(self): self.killed = True
+        async def wait(self): return 0
+
+    probe = FakeProcess()
+    calls = 0
+
+    async def fake_exec(*command, **kwargs):
+        nonlocal calls
+        calls += 1
+        if "-c" in command:
+            return probe
+        return type("PipProcess", (), {"returncode": 0,
+            "communicate": lambda self: asyncio.sleep(0, result=(b"installed", b"")),
+            "kill": lambda self: None, "wait": lambda self: asyncio.sleep(0, result=0)})()
+
+    monkeypatch.setattr("httpx.AsyncClient", lambda *a, **k: FakeClient())
+    monkeypatch.setattr(agent_tools.asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(agent_tools, "IMPORT_PROBE_TIMEOUT_SECONDS", 0.02)
+    with pytest.raises(ResearchError, match="import verification exceeded 0.02s"):
+        await agent_tools.install_package("slow-import", db=company["service"].db)
+    assert calls == 2 and probe.killed
+
+
+@pytest.mark.asyncio
+async def test_package_install_has_one_deadline_across_metadata_and_pip(company, monkeypatch):
+    from ai_company.core import agent_tools
+
+    class FakeResponse:
+        status_code = 200
+        def json(self):
+            return {"info": {"name": "slow-package", "version": "1.0"}}
+
+    class FakeClient:
+        def __init__(self, *a, **k): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def get(self, *a, **k):
+            await asyncio.sleep(0.1)
+            return FakeResponse()
+
+    class FakeProcess:
+        returncode = 0
+        killed = False
+        async def communicate(self):
+            await asyncio.Event().wait()
+        def kill(self): self.killed = True
+        async def wait(self): return 0
+
+    process = FakeProcess()
+    monkeypatch.setattr("httpx.AsyncClient", lambda *a, **k: FakeClient())
+    monkeypatch.setattr(agent_tools, "MAX_TOOL_OPERATION_SECONDS", 0.2)
+    monkeypatch.setattr(agent_tools.asyncio, "create_subprocess_exec",
+                        lambda *a, **k: asyncio.sleep(0, result=process))
+    with pytest.raises(ResearchError, match="Package installation exceeded its 0.2s deadline"):
+        await agent_tools.install_package("slow-package", db=company["service"].db)
+    assert process.killed
 
 
 @pytest.mark.asyncio

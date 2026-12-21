@@ -15,7 +15,9 @@ import math
 import sqlite3
 from typing import Any, Callable, Dict, Optional
 
-from ..core.llm import (build_llm, call_llm, model_output_truncated, parse_json, resolve_model_config,
+from ..core.llm import (MAX_LLM_CALL_SECONDS, ModelCallTimeout, build_llm, call_llm,
+                        effective_llm_timeout,
+                        model_output_truncated, parse_json, resolve_model_config,
                         safe_model_error, safe_model_error_code)
 from ..core.document_retry import MAX_AUTOMATIC_RETRIES, RETRY_BACKOFF_SECONDS
 from ..models import AgentProfile, AgentStatus, new_id, now_ts
@@ -31,6 +33,10 @@ SIMULATED = {"mock", "offline", "deterministic"}
 # spending a project's budget on it. Re-asking is cheap; aborting the project on
 # a missing bracket before any work has happened is not recoverable.
 READINESS_FORMAT_RETRIES = 3
+# An unbounded project can still make at most two assessment passes, each with
+# three bounded format attempts, plus one bounded source-retrieval phase. Use
+# that finite worst case for stale-running recovery instead of infinity.
+MAX_READINESS_ASSESSMENT_SECONDS = MAX_LLM_CALL_SECONDS * (READINESS_FORMAT_RETRIES * 2 + 1) + 60
 # Free/cache-only providers can reject a cold readiness prompt with HTTP 429.
 # One short retry window may end before the endpoint releases its rate limit.
 # Keep retries bounded, use exponential backoff, and honor Retry-After when the
@@ -159,10 +165,10 @@ class ReadinessEngine:
                 # can still be running. Legacy records lack this bound.
                 old = json.loads(row["data"])
                 recovery_after = old.get("recovery_after")
-                if not isinstance(recovery_after, (int, float)):
-                    timeout = self.settings.llm_timeout
-                    recovery_after = (float("inf") if timeout is None else
-                                      int(row["created_at"]) + max(30, int(timeout * 2) + 10))
+                if not isinstance(recovery_after, (int, float)) or not math.isfinite(recovery_after):
+                    timeout = effective_llm_timeout(self.settings.llm_timeout)
+                    recovery_after = int(row["created_at"]) + max(
+                        MAX_READINESS_ASSESSMENT_SECONDS, int(timeout * 2) + 10)
                 if not force or now <= recovery_after:
                     raise ReadinessError(f"Readiness assessment for {agent.agent_id} is already running")
                 old.update(status="interrupted", reason="Recovered by founder after timeout; provider usage may be unknown.", updated_at=now)
@@ -180,9 +186,9 @@ class ReadinessEngine:
                     return latest
             remaining_time = budget.seconds_left()
             if remaining_time == float("inf"):
-                configured_timeout = self.settings.llm_timeout
-                recovery_after = (None if configured_timeout is None else
-                                  now + max(30, int(configured_timeout * 2) + 10))
+                configured_timeout = effective_llm_timeout(self.settings.llm_timeout)
+                recovery_after = now + max(
+                    MAX_READINESS_ASSESSMENT_SECONDS, int(configured_timeout * 2) + 10)
             else:
                 recovery_after = now + math.ceil(max(0, remaining_time)) + 10
             record = {"assessment_id": new_id("ready"), "agent_id": agent.agent_id, "project_id": project_id,
@@ -347,17 +353,25 @@ class ReadinessEngine:
             self._save(record)
             controller = getattr(self.db, "resource_controller", None)
             if controller is not None:
+                remaining = budget.seconds_left()
+                wait_timeout = (MAX_LLM_CALL_SECONDS if remaining == float("inf") else
+                                max(0.001, min(MAX_LLM_CALL_SECONDS, remaining)))
+                record.update(resource_wait_timeout_seconds=round(wait_timeout, 3))
                 try:
-                    remaining = budget.seconds_left()
-                    wait_timeout = None if remaining == float("inf") else max(0.001, remaining)
                     await asyncio.wait_for(controller.wait_for_capacity(), timeout=wait_timeout)
                 except asyncio.TimeoutError as exc:
-                    raise ReadinessDeferred("Resource limits blocked assessment until its time budget expired") from exc
+                    if remaining <= MAX_LLM_CALL_SECONDS:
+                        reason = "Resource limits blocked assessment until its time budget expired"
+                    else:
+                        reason = f"Resource limits blocked assessment for {wait_timeout:g}s; no model call was started"
+                    raise ReadinessDeferred(reason) from exc
             remaining = budget.seconds_left()
-            source_timeout = None if remaining == float("inf") else max(0.001, remaining)
+            source_timeout = (MAX_LLM_CALL_SECONDS if remaining == float("inf") else
+                              max(0.001, min(MAX_LLM_CALL_SECONDS, remaining)))
+            source_deadline = ("budget" if remaining <= MAX_LLM_CALL_SECONDS else "hard_limit")
             record.update(stage="source_retrieval",
-                          stage_timeout_seconds=(round(source_timeout, 3) if source_timeout is not None else None),
-                          deadline_kind="budget" if source_timeout is not None else "none")
+                          stage_timeout_seconds=round(source_timeout, 3),
+                          deadline_kind=source_deadline)
             self._save(record)
             sources = await asyncio.wait_for(asyncio.to_thread(self._snapshot_sources, agent, project_id),
                                              timeout=source_timeout)
@@ -378,10 +392,14 @@ class ReadinessEngine:
             record.update(provider=config.provider[:100], model=config.model[:160],
                           simulated=config.provider.lower() in SIMULATED)
             llm = build_llm(self.settings, config, db=self.db)
-            if model_timeout_seconds is not None and hasattr(llm, "timeout"):
-                # The HTTP transport's per-operation deadline must not silently
-                # remain at the shorter default on an explicitly longer retry.
-                llm.timeout = model_timeout
+            effective_model_timeout = effective_llm_timeout(model_timeout)
+            # Custom adapters used by embedders/tests may not define a timeout
+            # attribute; give them the same effective bound as built-in HTTP
+            # adapters rather than relying only on an outer caller timer.
+            try:
+                llm.timeout = effective_model_timeout
+            except (AttributeError, TypeError):
+                pass
 
             async def invoke(system: str, prompt: str, kind: str, question_id: str = ""):
                 if guard:
@@ -412,16 +430,9 @@ class ReadinessEngine:
                     if checkpoint:
                         checkpoint()
                     remaining_time = budget.seconds_left()
-                    if model_timeout is None:
-                        call_timeout = None if remaining_time == float("inf") else max(0.001, remaining_time)
-                    else:
-                        call_timeout = max(0.001, min(model_timeout, remaining_time))
-                    if call_timeout is None:
-                        deadline_kind = "none"
-                    elif model_timeout is not None and model_timeout <= remaining_time:
-                        deadline_kind = "model"
-                    else:
-                        deadline_kind = "budget"
+                    call_timeout = max(0.001, min(effective_model_timeout, remaining_time))
+                    deadline_kind = ("model" if effective_model_timeout <= remaining_time
+                                     else "budget")
                     record.update(stage="answer_model" if kind == "readiness_answer" else "review_model",
                                   stage_question_id=question_id,
                                   stage_timeout_seconds=(round(call_timeout, 3) if call_timeout is not None else None),
@@ -433,11 +444,16 @@ class ReadinessEngine:
                                   stage_response_estimated=None, stage_truncated=None,
                                   stage_response_text_chars=None)
                     self._save(record)
-                    response = await asyncio.wait_for(call_llm(llm,
+                    model_call = call_llm(llm,
                         [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
                         temperature=0.2, max_tokens=output_limit, json_mode=True, agent_id=agent_id,
-                        project_id=project_id, kind=kind, retries=0, preflight=preflight),
-                        timeout=call_timeout)
+                        project_id=project_id, kind=kind, retries=0, preflight=preflight)
+                    # The adapter already enforces the model deadline. Add an
+                    # outer timer only when the remaining project budget is the
+                    # stricter limit; equal timers could mask a capacity-wait
+                    # timeout and falsely imply that a provider request ran.
+                    response = (await asyncio.wait_for(model_call, timeout=call_timeout)
+                                if remaining_time < effective_model_timeout else await model_call)
                     budget.tokens += response.tokens_in + response.tokens_out
                     record.update(stage_response_tokens_in=response.tokens_in, stage_response_tokens_out=response.tokens_out,
                                   stage_response_estimated=response.estimated,
@@ -496,10 +512,18 @@ class ReadinessEngine:
                     record.update(failure_kind="output_truncated")
                     raise ReadinessError(f"Readiness model output was truncated (requested {output_limit} output tokens)")
                 if response.error:
+                    error_kind = safe_model_error(response.error)
+                    if error_kind in {"ReadTimeout", "ConnectTimeout"}:
+                        label = "answer" if kind == "readiness_answer" else "review"
+                        reason = (f"Readiness assessment timed out during {label} model stage "
+                                  f"({error_kind}; including capacity wait); provider usage may be unknown")
+                        record.update(failure_kind="timeout", reason=reason)
+                        self._save(record)
+                        raise ReadinessError(reason)
                     record.update(failure_kind="provider_error", provider_error_code=safe_model_error_code(response))
                     retry_note = f" after {retries} bounded automatic retries" if retries else ""
                     raise ReadinessError(
-                        f"Readiness model failed ({safe_model_error(response.error)}){retry_note}")
+                        f"Readiness model failed ({error_kind}){retry_note}")
                 return response
 
             groups = [[q] for q in questions] if split_questions else [questions]
@@ -596,6 +620,18 @@ class ReadinessEngine:
             record.update(status="interrupted", reason="Assessment interrupted; provider usage may be unknown")
             self._save(record)
             raise
+        except ModelCallTimeout as exc:
+            if exc.phase == "resource_capacity":
+                reason = str(exc)
+                record.update(status="deferred", stage="resource_wait",
+                              failure_kind="resource_wait_timeout", reason=reason,
+                              provider_request_sent=False)
+            else:
+                reason = str(exc)
+                record.update(status="error", failure_kind="timeout", reason=reason,
+                              provider_usage_unknown=True)
+            self._save(record)
+            raise ReadinessDeferred(reason) from None
         except asyncio.TimeoutError:
             stage = record.get("stage")
             if stage == "source_retrieval":

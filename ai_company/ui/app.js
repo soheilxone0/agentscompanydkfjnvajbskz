@@ -624,7 +624,7 @@ function readinessDiagnostic(r){
   const stages={starting:'آغاز آزمون',resource_wait:'انتظار ظرفیت منابع',source_retrieval:'بازیابی منابع آزمون',answer_model:'پاسخ مدل به سناریوها',review_model:'داوری پاسخ‌های آزمون'};
   const parts=[];
   if(stages[r.stage])parts.push('مرحله: '+stages[r.stage]+(r.stage_question_id?' · '+r.stage_question_id:'')+'.');
-  if(Number.isFinite(r.stage_timeout_seconds)&&r.failure_kind==='timeout')parts.push(`مهلت این مرحله ${number(Math.ceil(r.stage_timeout_seconds))} ثانیه بود (${r.deadline_kind==='budget'?'محدود به زمان باقی‌ماندهٔ کل':'محدود به مهلت مدل'}).`);
+  if(Number.isFinite(r.stage_timeout_seconds)&&r.failure_kind==='timeout')parts.push(`مهلت این مرحله ${number(Math.ceil(r.stage_timeout_seconds))} ثانیه بود (${r.deadline_kind==='budget'?'محدود به زمان باقی‌ماندهٔ کل':r.deadline_kind==='hard_limit'?'سقف ایمنی مرحله':'مهلت فراخوانی مدل'}).`);
   if(Number.isFinite(r.stage_output_tokens))parts.push(`سقف خروجی ارسالی این مرحله ${number(r.stage_output_tokens)} توکن بود${r.stage_output_limit_kind==='budget'?'؛ بودجهٔ باقی‌مانده آن را کمتر کرد':''}.`);
   if(Number.isFinite(r.stage_response_tokens_out))parts.push(`مصرف خروجی گزارش‌شده یا تخمینی: ${number(r.stage_response_tokens_out)} توکن${r.stage_response_estimated?' (تخمینی)':''}؛ متن قابل‌مشاهده ${number(r.stage_response_text_chars||0)} نویسه.`);
   if(r.failure_kind==='output_truncated'||/Readiness model output was truncated/i.test(r.reason||'')){

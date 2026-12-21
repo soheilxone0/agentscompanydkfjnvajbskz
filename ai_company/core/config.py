@@ -144,7 +144,7 @@ def _env_float(name: str, default: float) -> float:
 
 
 def _env_timeout(name: str, default: float) -> float | None:
-    """Read a request timeout; explicit ``unlimited`` disables the deadline."""
+    """Read a configured timeout; the LLM layer still enforces a hard call ceiling."""
     raw = os.getenv(name, "").strip()
     if not raw:
         return default

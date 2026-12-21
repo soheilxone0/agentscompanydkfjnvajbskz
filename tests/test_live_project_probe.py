@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 from scripts.live_project_probe import (PROJECT_MAX_ROUNDS, _progress_message,
@@ -84,6 +85,30 @@ def test_progress_heartbeat_reports_the_live_department_and_budget():
     assert "attempt=3" in message
     assert "turns=12" in message
     assert "Waiting for model output" in message
+
+
+def test_progress_heartbeat_labels_inflight_tool_operations_without_payloads():
+    message = _progress_message(
+        {"status": "running", "usage": {"turns": 4, "tokens": 900}}, 120,
+        active_calls=[{"agent_id": "researcher", "kind": "research_page_read",
+                       "activity_type": "tool", "started_at": time.time() - 32,
+                       "timeout_seconds": 45, "url": "must never be printed"}],
+    )
+    assert "in_flight=tool/researcher/research_page_read age=32s deadline=45s" in message
+    assert "must never be printed" not in message
+
+
+def test_progress_heartbeat_identifies_the_current_model_request_and_deadline():
+    message = _progress_message(
+        {"status": "running", "usage": {"turns": 22, "tokens": 60593, "seconds": 607.55}},
+        7320,
+        active_calls=[{"agent_id": "researcher", "kind": "department_deliverable",
+                       "started_at": time.time() - 7210, "timeout_seconds": 300,
+                       "prompt": "must never be printed"}],
+    )
+    assert "turns=22" in message and "tokens=60593" in message
+    assert "in_flight=researcher/department_deliverable age=7210s deadline=300s" in message
+    assert "must never be printed" not in message
 
 
 async def test_long_project_prints_heartbeats_while_awaiting_the_model(capsys):
@@ -270,6 +295,8 @@ def test_live_workflow_pins_the_requested_tokenrouter_model_and_publishes_docs()
     assert "https://api.tokenrouter.com/v1" in workflow
     assert "COMPANY_LLM_MODEL: deepseek/deepseek-v4.1-flash-1214-free" in workflow
     assert 'COMPANY_LLM_MAX_TOKENS: "35000"' in workflow
+    assert 'COMPANY_LLM_TIMEOUT: "300"' in workflow
+    assert 'PROJECT_TIMEOUT_SECONDS: "unlimited"' in workflow
     assert MAX_PROJECT_TOKENS == 500_000
     assert f'COMPANY_MAX_TOKENS: "{MAX_PROJECT_TOKENS}"' in workflow
     assert 'COMPANY_AGENT_RESEARCH: "1"' in workflow

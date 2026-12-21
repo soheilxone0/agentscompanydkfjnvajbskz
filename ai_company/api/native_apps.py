@@ -8,7 +8,8 @@ from fastapi import APIRouter, Header, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, ValidationError
 
-from ..core.llm import build_llm, call_llm, model_output_truncated, parse_json, safe_model_error
+from ..core.llm import (ModelCallTimeout, build_llm, call_llm, model_output_truncated,
+                        parse_json, safe_model_error)
 from ..core.native_apps import NativeError, NativeManager, SceneSpec
 from ..core.vault import VaultError
 
@@ -106,10 +107,10 @@ def native_router(manager: NativeManager) -> APIRouter:
                     service.engine.readiness.assert_ready(reviewer.agent_id, ready["assessment_id"])
                 except ReadinessError as exc:
                     raise NativeError(str(exc)) from None
-            response = await asyncio.wait_for(call_llm(llm,
+            response = await call_llm(llm,
                 [{"role": "system", "content": reviewer.system_prompt}, {"role": "user", "content": prompt}],
                 max_tokens=cfg.max_tokens or settings.llm_max_tokens, json_mode=True,
-                agent_id=reviewer.agent_id, kind="download_review", retries=0, preflight=preflight_review), timeout=settings.llm_timeout)
+                agent_id=reviewer.agent_id, kind="download_review", retries=0, preflight=preflight_review)
             preflight_review()
             data = parse_json(response.text, {})
             verdict = str(data.get("verdict") or "").strip().lower()
@@ -131,8 +132,11 @@ def native_router(manager: NativeManager) -> APIRouter:
             return {"job": start_install(manager, manager_review=review)}
         except NativeError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ModelCallTimeout as exc:
+            raise HTTPException(status_code=503, detail=f"{exc}; nothing was downloaded") from exc
         except asyncio.TimeoutError as exc:
-            raise HTTPException(status_code=502, detail="Manager review timed out; nothing was downloaded") from exc
+            raise HTTPException(status_code=502,
+                                detail="Manager review timed out; provider usage may be unknown, but nothing was downloaded") from exc
         except (ValueError, VaultError) as exc:
             raise HTTPException(status_code=502, detail="Manager review could not be configured; nothing was downloaded") from exc
 
@@ -168,11 +172,11 @@ def native_router(manager: NativeManager) -> APIRouter:
                     service.engine.readiness.assert_ready(agent.agent_id, ready["assessment_id"])
                 except ReadinessError as exc:
                     raise NativeError(str(exc)) from None
-            response = await asyncio.wait_for(call_llm(llm,
+            response = await call_llm(llm,
                 [{"role": "system", "content": agent.system_prompt}, {"role": "user", "content": prompt}],
                 max_tokens=cfg.max_tokens or settings.llm_max_tokens, json_mode=True,
                 agent_id=agent.agent_id, project_id=project.project_id, kind="native_scene_proposal", retries=0,
-                preflight=preflight_scene), timeout=settings.llm_timeout)
+                preflight=preflight_scene)
         except asyncio.CancelledError:
             current = service.db.get_project(payload.project_id)
             if current and current.get("status") == "cancelled":
@@ -182,8 +186,11 @@ def native_router(manager: NativeManager) -> APIRouter:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         except (ValueError, VaultError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except ModelCallTimeout as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         except asyncio.TimeoutError as exc:
-            raise HTTPException(status_code=502, detail="Agent model timed out") from exc
+            raise HTTPException(status_code=502,
+                                detail="Agent model timed out; provider usage may be unknown") from exc
         if response.error:
             raise HTTPException(status_code=502, detail=f"Agent model failed ({safe_model_error(response.error)})")
         if model_output_truncated(response) is True:

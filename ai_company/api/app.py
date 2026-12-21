@@ -25,6 +25,7 @@ from ..core.bus import get_bus
 from ..core.config import get_settings
 from ..core.db import DatabaseUnavailable
 from ..core.security import AccessDenied, ensure_safe_path, redact
+from ..core.resource_limits import ResourceCapacityTimeout
 from ..models import AgentStatus, FounderRequest, ModelConfig
 from ..org.directory import DirectoryError
 from ..runtime.company_service import ProjectConfigurationError, ProjectExecutionError, ProjectRunningError, get_service
@@ -176,6 +177,13 @@ def create_app() -> FastAPI:
     )
 
     service = get_service()
+
+    async def wait_for_resource_capacity() -> None:
+        try:
+            await service.resources.wait_for_capacity()
+        except ResourceCapacityTimeout as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
     bridge = OpenAgentsBridge(settings=settings, service=service)
     workspace = WorkspaceBridge(settings=settings, db=service.db)
     app.state.workspace_mirror = {"last_error": "", "last_project_id": None, "last_result": None,
@@ -690,7 +698,7 @@ def create_app() -> FastAPI:
                                    x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
         """One authenticated submission authorizes virtual staffing and starts work."""
         service.auth.require_founder_or_session(x_founder_token)
-        await service.resources.wait_for_capacity()
+        await wait_for_resource_capacity()
         from ..core.knowledge import KnowledgeError, _extract_text, _extract_pdf_pages
         from ..models import Artifact, ProjectStatus
         from ..runtime.workspace_agents import MODE, configuration_error
@@ -1114,7 +1122,7 @@ def create_app() -> FastAPI:
     async def knowledge_text(payload: KnowledgeText,
                              x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
         service.auth.require_founder_or_session(x_founder_token)
-        await service.resources.wait_for_capacity()
+        await wait_for_resource_capacity()
         from ..core.knowledge import KnowledgeError
         try:
             scope = service.knowledge.validate_scope(payload.scope)
@@ -1138,7 +1146,7 @@ def create_app() -> FastAPI:
                                title: Optional[str] = Form(default=None),
                                x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
         service.auth.require_founder_or_session(x_founder_token)
-        await service.resources.wait_for_capacity()
+        await wait_for_resource_capacity()
         import uuid
         from ..core.knowledge import KnowledgeError
         try:
@@ -1183,7 +1191,7 @@ def create_app() -> FastAPI:
     async def knowledge_search(q: str, scope: Optional[str] = None,
                                agent_id: Optional[str] = None, project_id: Optional[str] = None,
                                top_k: int = 5) -> Dict[str, Any]:
-        await service.resources.wait_for_capacity()
+        await wait_for_resource_capacity()
         scopes = [scope] if scope else None
         hits = await asyncio.to_thread(service.knowledge.search, q, scopes=scopes, agent_id=agent_id,
                                        project_id=project_id, top_k=max(1, min(top_k, 50)))
@@ -1212,7 +1220,7 @@ def create_app() -> FastAPI:
           {"knowledge_bases": [{"name", "documents": [...]}]}     (WeKnora export)
         """
         service.auth.require_founder_or_session(x_founder_token)
-        await service.resources.wait_for_capacity()
+        await wait_for_resource_capacity()
         from ..core.knowledge import KnowledgeError
         docs: List[Dict[str, Any]] = []
         if isinstance(payload.get("documents"), list):
@@ -1259,7 +1267,7 @@ def create_app() -> FastAPI:
     @app.post("/api/knowledge/seed", tags=["knowledge"])
     async def knowledge_seed(x_founder_token: Optional[str] = Header(default=None)) -> Dict[str, Any]:
         service.auth.require_founder_or_session(x_founder_token)
-        await service.resources.wait_for_capacity()
+        await wait_for_resource_capacity()
         count = await asyncio.to_thread(service.knowledge.seed_from_repo)
         return {"ingested": count, "stats": service.knowledge.stats()}
 

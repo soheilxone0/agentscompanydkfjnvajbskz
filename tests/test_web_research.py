@@ -39,6 +39,28 @@ def test_search_parser_accepts_alternative_engine_title_classes():
 
 
 @pytest.mark.asyncio
+async def test_public_host_dns_lookup_has_an_absolute_deadline(monkeypatch):
+    async def stuck_dns(*_args, **_kwargs):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(web.asyncio, "to_thread", stuck_dns)
+    monkeypatch.setattr(web, "DNS_LOOKUP_TIMEOUT_SECONDS", 0.02)
+    with pytest.raises(web.WebResearchError, match="lookup timed out"):
+        await web._validate_public_host("example.org")
+
+
+@pytest.mark.asyncio
+async def test_full_page_read_has_a_wall_clock_deadline(monkeypatch):
+    async def trickling_response(*_args, **_kwargs):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(web, "_download_response_inner", trickling_response)
+    monkeypatch.setattr(web, "WEB_OPERATION_TIMEOUT_SECONDS", 0.02)
+    with pytest.raises(web.WebResearchError, match="exceeded 0.02s"):
+        await web._download_response("https://example.org/page", max_bytes=1024, accept="text/html")
+
+
+@pytest.mark.asyncio
 async def test_search_falls_through_an_http_200_page_with_no_results(monkeypatch):
     original = httpx.AsyncClient
     engines = (

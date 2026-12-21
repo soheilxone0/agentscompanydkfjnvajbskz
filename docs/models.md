@@ -2,6 +2,8 @@
 
 The default `mock` provider produces deterministic simulated output for tests and demos. It is **not** evidence of independent AI reasoning. A failed real provider is reported as an error, not silently replaced with mock.
 
+Each model request has its own finite wall-clock deadline, independently of the project's total time budget. `COMPANY_LLM_TIMEOUT` may set a shorter limit, but `unlimited` only removes that configurable limit: the hard per-request ceiling remains **300 seconds**. A timed-out request is cancelled locally and metered as incomplete with unknown provider usage; cancellation cannot prove the remote service stopped or that it did not bill.
+
 | Provider | Endpoint |
 |---|---|
 | `openai-compatible` and aliases | Explicit `/v1` base URL for Ollama, llama.cpp, vLLM, etc. |

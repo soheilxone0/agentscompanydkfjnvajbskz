@@ -44,6 +44,32 @@ tick();"""
 
 # --------------------------------------------------------------------- builds
 
+@pytest.mark.asyncio
+async def test_builder_model_wait_is_bounded_by_the_remaining_project_budget(monkeypatch):
+    import asyncio
+    import ai_company.core.build_lab as build_lab
+    import ai_company.core.llm as llm_module
+    from ai_company.core.collaboration import BudgetState
+
+    entered = asyncio.Event()
+
+    async def never_finishes(*_args, **_kwargs):
+        entered.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(llm_module, "call_llm", never_finishes)
+    budget = BudgetState(max_rounds=1, max_turns=10, max_seconds=1, max_tokens=1000)
+    budget.started_at -= 0.8
+    with pytest.raises(asyncio.TimeoutError):
+        await build_lab._call_build_model(
+            object(), [], budget=budget, agent_id="builder", project_id="budget-test",
+            kind="build_files", temperature=0.2, max_tokens=100)
+    assert entered.is_set()
+    assert budget.turns == 1
+    from ai_company.core.activity import get_activity_tracker
+    assert get_activity_tracker().snapshot("budget-test") == []
+
+
 def test_a_driving_game_is_written_and_probed_not_just_described(tmp_path):
     """The whole point: real files, and the loop really paints."""
     written = write_files(tmp_path, {"index.html": GAME_HTML, "game.js": GAME_JS})

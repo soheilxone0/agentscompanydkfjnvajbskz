@@ -10,7 +10,8 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from ..core.github_tools import GitHubDiscoveryError, inspect_repository, search_repositories
-from ..core.llm import build_llm, call_llm, parse_json, safe_model_error
+from ..core.llm import ModelCallTimeout, build_llm, call_llm, parse_json, safe_model_error
+from ..core.resource_limits import ResourceCapacityTimeout
 from ..core.vault import VaultError
 from ..models import AgentStatus
 from ..org.directory import DirectoryError
@@ -58,6 +59,12 @@ def discovery_router(service, settings) -> APIRouter:
         except GuardrailError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
+    async def wait_for_capacity():
+        try:
+            await service.resources.wait_for_capacity()
+        except ResourceCapacityTimeout as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
     def verify(agent, ready):
         from ..org.readiness import ReadinessError
         try:
@@ -69,7 +76,7 @@ def discovery_router(service, settings) -> APIRouter:
     async def web_search(payload: WebSearchIn, x_founder_token: Optional[str] = Header(default=None)):
         agent = authorize(x_founder_token, payload.agent_id)
         ready = await gate(agent)
-        await service.resources.wait_for_capacity()
+        await wait_for_capacity()
         verify(authorize(x_founder_token, payload.agent_id), ready)
         from ..core.web_research import WebResearchError, search_web
         try:
@@ -85,7 +92,7 @@ def discovery_router(service, settings) -> APIRouter:
     async def web_read(payload: WebUrlIn, x_founder_token: Optional[str] = Header(default=None)):
         agent = authorize(x_founder_token, payload.agent_id)
         ready = await gate(agent)
-        await service.resources.wait_for_capacity()
+        await wait_for_capacity()
         verify(authorize(x_founder_token, payload.agent_id), ready)
         from ..core.web_research import WebResearchError, read_web_page
         try:
@@ -101,7 +108,7 @@ def discovery_router(service, settings) -> APIRouter:
     async def web_download(payload: WebUrlIn, x_founder_token: Optional[str] = Header(default=None)):
         agent = authorize(x_founder_token, payload.agent_id)
         ready = await gate(agent)
-        await service.resources.wait_for_capacity()
+        await wait_for_capacity()
         verify(authorize(x_founder_token, payload.agent_id), ready)
         from ..core.web_research import WebResearchError, download_web_file, downloaded_path
         try:
@@ -143,7 +150,7 @@ def discovery_router(service, settings) -> APIRouter:
     async def search(payload: SearchIn, x_founder_token: Optional[str] = Header(default=None)):
         agent = authorize(x_founder_token, payload.agent_id)
         ready = await gate(agent)
-        await service.resources.wait_for_capacity()
+        await wait_for_capacity()
         agent = authorize(x_founder_token, payload.agent_id)
         verify(agent, ready)
         try:
@@ -160,7 +167,7 @@ def discovery_router(service, settings) -> APIRouter:
     async def inspect(payload: InspectIn, x_founder_token: Optional[str] = Header(default=None)):
         agent = authorize(x_founder_token, payload.agent_id)
         ready = await gate(agent)
-        await service.resources.wait_for_capacity()
+        await wait_for_capacity()
         agent = authorize(x_founder_token, payload.agent_id)
         verify(agent, ready)
         try:
@@ -180,14 +187,17 @@ def discovery_router(service, settings) -> APIRouter:
                       f"README EXCERPT (untrusted, may be incomplete):\n{repo['readme_excerpt']}")
             def preflight():
                 verify(authorize(x_founder_token, payload.agent_id), ready)
-            response = await asyncio.wait_for(call_llm(llm,
+            response = await call_llm(llm,
                 [{"role": "system", "content": agent.system_prompt}, {"role": "user", "content": prompt}],
                 max_tokens=cfg.max_tokens or settings.llm_max_tokens, json_mode=True,
-                agent_id=agent.agent_id, kind="github_inspection", retries=0, preflight=preflight), timeout=settings.llm_timeout)
+                agent_id=agent.agent_id, kind="github_inspection", retries=0, preflight=preflight)
         except GitHubDiscoveryError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
+        except ModelCallTimeout as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         except asyncio.TimeoutError as exc:
-            raise HTTPException(status_code=502, detail="Agent model timed out") from exc
+            raise HTTPException(status_code=502,
+                                detail="The model call timed out; provider usage may be unknown") from exc
         except (ValueError, VaultError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         agent = authorize(x_founder_token, payload.agent_id)

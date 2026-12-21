@@ -14,7 +14,7 @@ def assessment_budget(seconds=60):
 
 
 @pytest.mark.asyncio
-async def test_unlimited_model_and_project_deadlines_allow_slow_readiness_calls(company, monkeypatch):
+async def test_unlimited_project_keeps_finite_hard_deadline_for_readiness_calls(company, monkeypatch):
     import ai_company.org.readiness as module
 
     company["settings"].llm_timeout = None
@@ -34,9 +34,9 @@ async def test_unlimited_model_and_project_deadlines_allow_slow_readiness_calls(
     result = await engine.ensure("researcher", budget=assessment_budget(seconds=-1))
     assert result["status"] == "passed"
     assert calls == ["readiness_answer", "readiness_review"]
-    assert result["deadline_kind"] == "none"
-    assert result["stage_timeout_seconds"] is None
-    assert result["recovery_after"] is None
+    assert result["deadline_kind"] == "model"
+    assert result["stage_timeout_seconds"] == 300
+    assert result["recovery_after"] >= result["created_at"] + module.MAX_READINESS_ASSESSMENT_SECONDS
 
 
 @pytest.mark.asyncio
@@ -68,7 +68,7 @@ async def test_review_timeout_retains_answers_and_never_grants_readiness(company
     assert not engine.status(company["directory"].get("researcher"))["ready"]
     assert len(calls) == 2
     usage = company["service"].db.list_usage()
-    assert [u["status"] for u in reversed(usage)] == ["completed", "cancelled"]
+    assert [u["status"] for u in reversed(usage)] == ["completed", "timeout"]
     assert usage[0]["cost_usd"] is None
     with pytest.raises(module.ReadinessError, match="explicitly retry"):
         await engine.ensure("researcher", budget=assessment_budget())

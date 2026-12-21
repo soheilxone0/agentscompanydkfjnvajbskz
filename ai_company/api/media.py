@@ -14,7 +14,9 @@ from fastapi import APIRouter, Header, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from ..core.llm import build_llm, call_llm, model_output_truncated, parse_json, safe_model_error
+from ..core.llm import (ModelCallTimeout, build_llm, call_llm,
+                        effective_llm_timeout, model_output_truncated, parse_json,
+                        safe_model_error)
 from ..core.media_studio import MediaError, MediaSpec, MediaStudio
 from ..models import AgentStatus, ProjectStatus
 
@@ -129,15 +131,21 @@ def media_router(studio: MediaStudio) -> APIRouter:
             f"FOUNDER REQUEST: {payload.request}"
         )
         try:
-            response = await asyncio.wait_for(
-                call_llm(llm, [{"role": "system", "content": agent.system_prompt},
-                               {"role": "user", "content": prompt}],
-                         temperature=0.7, max_tokens=1200, json_mode=True, retries=0,
-                         agent_id=agent.agent_id, project_id=payload.project_id, kind="media_spec"),
-                timeout=(min(120, settings.llm_timeout)
-                         if settings.llm_timeout is not None else None))
+            # This endpoint is intentionally shorter than general project calls;
+            # apply the cap at the adapter so capacity waits and provider I/O
+            # report their true phase instead of being cancelled by an outer timer.
+            llm.timeout = min(120.0, effective_llm_timeout(getattr(llm, "timeout", None)))
+            response = await call_llm(
+                llm, [{"role": "system", "content": agent.system_prompt},
+                      {"role": "user", "content": prompt}],
+                temperature=0.7, max_tokens=1200, json_mode=True, retries=0,
+                agent_id=agent.agent_id, project_id=payload.project_id, kind="media_spec")
+        except ModelCallTimeout as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         except asyncio.TimeoutError:
-            raise HTTPException(status_code=504, detail="The model did not answer in time") from None
+            raise HTTPException(
+                status_code=504,
+                detail="The model operation timed out; provider usage may be unknown") from None
         if response.error:
             raise HTTPException(status_code=502,
                                 detail=f"Model failed: {safe_model_error(response.error)}")

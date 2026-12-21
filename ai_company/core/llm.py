@@ -36,6 +36,32 @@ from ..core.tls import client_options
 
 logger = logging.getLogger(__name__)
 
+# ``COMPANY_LLM_TIMEOUT=unlimited`` means the project has no model deadline,
+# not that one provider request may keep a project alive forever. This hard
+# ceiling is deliberately separate from the project's total-run budget.
+MAX_LLM_CALL_SECONDS = 300.0
+# A caller-side guard sits just beyond the adapter deadline so the adapter can
+# return its typed timeout result before an equal outer timer cancels it.
+LLM_CALL_TIMEOUT_GRACE_SECONDS = 0.01
+
+
+def effective_llm_timeout(value: Optional[float]) -> float:
+    """Return a finite per-request deadline, even for an unlimited setting.
+
+    A request timeout is an operational safety limit, not a project budget.
+    ``None`` and non-finite values therefore use the hard ceiling; explicit
+    finite values remain configurable up to that ceiling.
+    """
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return MAX_LLM_CALL_SECONDS
+    if not math.isfinite(seconds):
+        return MAX_LLM_CALL_SECONDS
+    if seconds <= 0:
+        return 0.001
+    return min(seconds, MAX_LLM_CALL_SECONDS)
+
 
 @dataclass
 class LLMResponse:
@@ -53,6 +79,54 @@ class LLMResponse:
     def json_text(self) -> str:
         """Best-effort extraction of a JSON object from the response."""
         return extract_json(self.text)
+
+
+class ModelCallTimeout(TimeoutError):
+    """A bounded model operation elapsed; remote usage may be unknown."""
+
+    def __init__(self, timeout_seconds: float, *, phase: str = "provider"):
+        self.timeout_seconds = float(timeout_seconds)
+        self.phase = phase
+        if phase == "resource_capacity":
+            message = (f"Model-call resource capacity remained blocked for "
+                       f"{self.timeout_seconds:g}s; no provider request was sent")
+        else:
+            message = (f"Model request exceeded its {self.timeout_seconds:g}s per-call deadline; "
+                       "provider usage may be unknown")
+        super().__init__(message)
+
+
+def _consume_cancelled_task(task: asyncio.Task) -> None:
+    """Retrieve a detached adapter task's eventual exception after timeout."""
+    try:
+        task.exception()
+    except (asyncio.CancelledError, Exception):
+        pass
+
+
+async def _await_model_chat(llm, messages, *, timeout: float, **kwargs) -> LLMResponse:
+    """Enforce an absolute deadline without waiting forever for cancellation.
+
+    HTTP libraries cooperate with cancellation, but arbitrary adapters may not.
+    The supervisor must still return at the deadline; an uncooperative adapter
+    is detached and its eventual exception is consumed rather than blocking the
+    project shutdown path.
+    """
+    task = asyncio.create_task(llm.chat(messages, **kwargs))
+    try:
+        done, _ = await asyncio.wait({task}, timeout=timeout)
+    except asyncio.CancelledError:
+        if not task.done():
+            task.cancel()
+            task.add_done_callback(_consume_cancelled_task)
+        raise
+    if task not in done:
+        if task.done():
+            return task.result()
+        task.cancel()
+        task.add_done_callback(_consume_cancelled_task)
+        raise ModelCallTimeout(timeout)
+    return task.result()
 
 
 def _parse_retry_after(value: object) -> Optional[float]:
@@ -1273,7 +1347,7 @@ class OpenAICompatibleLLM:
         self.is_ollama = looks_like_ollama(base_url, provider_label)
         self.base_url = (base_url or "https://api.openai.com/v1").rstrip("/")
         self.api_key = api_key
-        self.timeout = timeout
+        self.timeout = effective_llm_timeout(timeout)
         self.provider = provider_label
         self.db = db
         self.network_route = validate_model_network_route(network_route)
@@ -1346,7 +1420,9 @@ class OpenAICompatibleLLM:
             async with httpx.AsyncClient(**client_options(
                     {"timeout": self.timeout, "event_hooks": async_hooks("model", self.db),
                      **model_http_options(self.network_route)})) as client:
-                resp = await client.post(f"{self.base_url}/chat/completions", headers=headers, json=body)
+                resp = await asyncio.wait_for(
+                    client.post(f"{self.base_url}/chat/completions", headers=headers, json=body),
+                    timeout=self.timeout)
                 if json_mode and self._supports_json_mode is not False and resp.status_code == 400:
                     try:
                         error_hint = json.dumps(resp.json(), ensure_ascii=False).lower()[:4000]
@@ -1360,7 +1436,9 @@ class OpenAICompatibleLLM:
                         # task prompt still asks for validated JSON.
                         self._supports_json_mode = False
                         body.pop("response_format", None)
-                        resp = await client.post(f"{self.base_url}/chat/completions", headers=headers, json=body)
+                        resp = await asyncio.wait_for(
+                            client.post(f"{self.base_url}/chat/completions", headers=headers, json=body),
+                            timeout=self.timeout)
                     elif self._supports_json_mode is None:
                         self._supports_json_mode = True
                 elif json_mode and resp.status_code < 400 and self._supports_json_mode is None:
@@ -1386,6 +1464,8 @@ class OpenAICompatibleLLM:
                         text = (choices[0].get("message") or {}).get("content") or ""
                     if not text:
                         error = self._empty_reply_error(raw)
+        except asyncio.TimeoutError:
+            error = f"ReadTimeout: model request exceeded {self.timeout:g}s"
         except Exception as exc:  # network/parse failures are surfaced, not hidden
             error = f"{type(exc).__name__}: {exc}"
         if self.api_key:
@@ -1414,7 +1494,7 @@ class AnthropicLLM:
         self.model = model
         self.api_key = api_key
         self.base_url = (base_url or "https://api.anthropic.com/v1").rstrip("/")
-        self.timeout = timeout
+        self.timeout = effective_llm_timeout(timeout)
         self.db = db
         self.network_route = validate_model_network_route(network_route)
 
@@ -1436,7 +1516,9 @@ class AnthropicLLM:
             async with httpx.AsyncClient(**client_options(
                     {"timeout": self.timeout, "event_hooks": async_hooks("model", self.db),
                      **model_http_options(self.network_route)})) as client:
-                resp = await client.post(f"{self.base_url}/messages", headers=headers, json=body)
+                resp = await asyncio.wait_for(
+                    client.post(f"{self.base_url}/messages", headers=headers, json=body),
+                    timeout=self.timeout)
                 if resp.status_code >= 400:
                     try:
                         raw = resp.json() if resp.content else {}
@@ -1453,6 +1535,8 @@ class AnthropicLLM:
                     raw = resp.json() if resp.content else {}
                     blocks = raw.get("content") or []
                     text = "".join(b.get("text", "") for b in blocks if isinstance(b, dict))
+        except asyncio.TimeoutError:
+            error = f"ReadTimeout: model request exceeded {self.timeout:g}s"
         except Exception as exc:
             error = f"{type(exc).__name__}: {exc}"
         if self.api_key:
@@ -1663,7 +1747,9 @@ def build_llm(settings: Settings, model_cfg: Optional[ModelConfig] = None, *, db
     if base_url:
         validate_base_url(base_url)
     if provider in {"mock", "offline", "deterministic"}:
-        return MockLLM(model or "company-mock-1", db=db)
+        llm = MockLLM(model or "company-mock-1", db=db)
+        llm.timeout = effective_llm_timeout(settings.llm_timeout)
+        return llm
     destination = model_credential_audience(provider, base_url)
     env_destination = model_credential_audience(settings.llm_provider, settings.llm_base_url)
     # A newly typed key belongs to the explicitly selected form destination;
@@ -1762,6 +1848,50 @@ async def call_llm(
             # by the owning service while this gate is closed.
             await asyncio.sleep(0.25)
 
+    async def send_request(request_messages: List[Dict[str, Any]]) -> LLMResponse:
+        """One provider attempt, with a finite wall-clock deadline and meter."""
+        from .activity import get_activity_tracker
+        timeout_seconds = effective_llm_timeout(getattr(llm, "timeout", None))
+        started = time.monotonic()
+        ticket = get_activity_tracker().begin(
+            agent_id=agent_id, project_id=project_id, kind=kind,
+            timeout_seconds=timeout_seconds)
+        try:
+            from .traffic import traffic_scope
+            with traffic_scope(agent_id=agent_id, project_id=project_id, kind=kind):
+                response = await _await_model_chat(
+                    llm, request_messages, timeout=timeout_seconds,
+                    temperature=temperature, max_tokens=max_tokens, json_mode=json_mode)
+        except ModelCallTimeout as exc:
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+            response = LLMResponse(
+                text="", provider=str(getattr(llm, "provider", "") or ""),
+                model=str(getattr(llm, "model", "") or ""), latency_ms=elapsed_ms,
+                raw={"_company_timeout": True, "_company_timeout_seconds": exc.timeout_seconds},
+                error=f"ReadTimeout: {exc}", estimated=True)
+            record(response, "timeout")
+            return response
+        except asyncio.CancelledError:
+            record(None, "cancelled", int((time.monotonic() - started) * 1000))
+            raise
+        except Exception as exc:  # network/parse failures are surfaced, not hidden
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+            record(None, "error", elapsed_ms)
+            # An adapter exception can contain a URL, bearer token or response
+            # body. Do not pass its arbitrary text into logs, API or history.
+            logger.warning("Model adapter failed (%s)", type(exc).__name__)
+            return LLMResponse(text="", provider=str(getattr(llm, "provider", "") or ""),
+                               model=str(getattr(llm, "model", "") or ""),
+                               latency_ms=elapsed_ms, estimated=True, error="provider error")
+        finally:
+            get_activity_tracker().end(ticket)
+
+        error_kind = safe_model_error(response.error) if response.error else ""
+        status = ("timeout" if error_kind in {"ReadTimeout", "ConnectTimeout"}
+                  else "error" if response.error else "completed")
+        record(response, status)
+        return response
+
     # Fit the prompt to the window this provider has already proved it accepts,
     # *before* sending. Learning the window only helps if it is used: without
     # this, every call to a small model pays for a rejection first and the
@@ -1780,39 +1910,26 @@ async def call_llm(
     response: Optional[LLMResponse] = None
     for attempt in range(retries + 1):
         await wait_for_project_resume()
-        # Waiting is not a provider call and is deliberately not recorded as
-        # billable usage. The caller's timeout/cancellation remains in force.
+        # Waiting for a resource gate is not billable model work, but it must
+        # not turn an unlimited project into an unlimited wait either.
         controller = getattr(getattr(llm, "db", None), "resource_controller", None)
         if controller is not None:
-            await controller.wait_for_capacity()
+            from .activity import track_operation
+            capacity_timeout = effective_llm_timeout(getattr(llm, "timeout", None))
+            try:
+                async with track_operation(
+                        "wait_for_model_capacity", agent_id=agent_id,
+                        project_id=project_id, timeout_seconds=capacity_timeout):
+                    await asyncio.wait_for(controller.wait_for_capacity(), timeout=capacity_timeout)
+            except asyncio.TimeoutError:
+                raise ModelCallTimeout(capacity_timeout, phase="resource_capacity") from None
         await wait_for_project_resume()
-        # A capacity wait may be arbitrarily long. Recheck the caller's
-        # authorization/readiness *after* it and before sending any prompt.
-        # A rejected preflight is not a provider call or a usage record.
+        # A capacity wait may have delayed the call. Recheck authorization and
+        # readiness immediately before sending; a rejected preflight is not a
+        # provider call or a usage record.
         if preflight is not None:
             preflight()
-        started = time.monotonic()
-        from .activity import get_activity_tracker
-        ticket = get_activity_tracker().begin(agent_id=agent_id, project_id=project_id, kind=kind)
-        try:
-            from .traffic import traffic_scope
-            with traffic_scope(agent_id=agent_id, project_id=project_id, kind=kind):
-                response = await llm.chat(messages, temperature=temperature, max_tokens=max_tokens, json_mode=json_mode)
-        except asyncio.CancelledError:
-            record(None, "cancelled", int((time.monotonic() - started) * 1000))
-            raise
-        except Exception as exc:
-            elapsed_ms = int((time.monotonic() - started) * 1000)
-            record(None, "error", elapsed_ms)
-            # An adapter exception can contain a URL, bearer token or response
-            # body. Do not pass its arbitrary text into logs, API or history.
-            logger.warning("Model adapter failed (%s)", type(exc).__name__)
-            return LLMResponse(text="", provider=str(getattr(llm, "provider", "") or ""),
-                               model=str(getattr(llm, "model", "") or ""),
-                               latency_ms=elapsed_ms, estimated=True, error="provider error")
-        finally:
-            get_activity_tracker().end(ticket)
-        record(response, "error" if response.error else "completed")
+        response = await send_request(messages)
         if not response.error:
             break
         # A prompt that did not fit the model is not a dead end: shrink it and
@@ -1826,18 +1943,9 @@ async def call_llm(
                 if fitted is None or fitted == messages:
                     continue
                 logger.info("Prompt did not fit the model window; retrying at %s%% size", int(shrink * 100))
-                try:
-                    from .traffic import traffic_scope as _scope
-                    with _scope(agent_id=agent_id, project_id=project_id, kind=kind):
-                        response = await llm.chat(fitted, temperature=temperature,
-                                                  max_tokens=max_tokens, json_mode=json_mode)
-                except asyncio.CancelledError:
-                    record(None, "cancelled", int((time.monotonic() - started) * 1000))
-                    raise
-                except Exception as exc:
-                    logger.warning("Model adapter failed (%s)", type(exc).__name__)
-                    break
-                record(response, "error" if response.error else "completed")
+                if preflight is not None:
+                    preflight()
+                response = await send_request(fitted)
                 if not response.error:
                     # The provider has just proved this size works. Remember it
                     # for this model+endpoint so the next review starts inside

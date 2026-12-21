@@ -293,7 +293,7 @@ async def test_model_timeout_records_unknown_usage_and_requires_retry(company, m
     assert record["stage"] == "answer_model" and record["failure_kind"] == "timeout"
     assert record["deadline_kind"] == "model" and "usage may be unknown" in record["reason"]
     usage = service.db.list_usage()
-    assert len(usage) == 1 and usage[0]["status"] == "cancelled" and usage[0]["cost_usd"] is None
+    assert len(usage) == 1 and usage[0]["status"] == "timeout" and usage[0]["cost_usd"] is None
     with pytest.raises(ReadinessError, match="explicitly retry"):
         await engine.ensure("researcher", budget=budget())
 

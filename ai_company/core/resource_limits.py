@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import shutil
 import threading
@@ -22,6 +23,17 @@ from ..models import now_ts
 from .resource_hard_limits import system_hard_limits
 
 MIB = 1024 * 1024
+MAX_RESOURCE_WAIT_SECONDS = 300.0
+
+
+class ResourceCapacityTimeout(TimeoutError):
+    """The cooperative gate stayed closed; the next stage was not started."""
+
+    def __init__(self, timeout_seconds: float):
+        self.timeout_seconds = float(timeout_seconds)
+        super().__init__(
+            f"Resource limits remained blocked for {self.timeout_seconds:g}s; "
+            "the next operation did not start")
 
 
 class ResourcePolicy(BaseModel):
@@ -244,13 +256,30 @@ class ResourceController:
                         "max_turns": self.settings.max_turns, "max_tokens": self.settings.max_tokens_budget,
                         "max_seconds": self.settings.max_seconds}}
 
-    async def wait_for_capacity(self) -> None:
-        """Wait without blocking the event loop; callers' own deadlines still apply."""
+    async def wait_for_capacity(self, timeout: Optional[float] = None) -> None:
+        """Wait for resource gates, but never let a closed gate hang a task forever."""
+        try:
+            requested = float(timeout) if timeout is not None else MAX_RESOURCE_WAIT_SECONDS
+        except (TypeError, ValueError, OverflowError):
+            requested = MAX_RESOURCE_WAIT_SECONDS
+        if not math.isfinite(requested):
+            requested = MAX_RESOURCE_WAIT_SECONDS
+        timeout_seconds = max(0.001, min(MAX_RESOURCE_WAIT_SECONDS, requested))
+        deadline = time.monotonic() + timeout_seconds
         while True:
             with self.lock:
                 if not self.policy.has_soft_limits():
                     return
-            status = await asyncio.to_thread(self.snapshot)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ResourceCapacityTimeout(timeout_seconds)
+            try:
+                status = await asyncio.wait_for(asyncio.to_thread(self.snapshot), timeout=remaining)
+            except asyncio.TimeoutError:
+                raise ResourceCapacityTimeout(timeout_seconds) from None
             if not status["blocked"]:
                 return
-            await asyncio.sleep(0.75)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ResourceCapacityTimeout(timeout_seconds)
+            await asyncio.sleep(min(0.75, remaining))

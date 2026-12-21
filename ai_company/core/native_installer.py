@@ -23,6 +23,7 @@ import httpx
 
 from ..models import new_id, now_ts
 from .native_apps import NativeError
+from .resource_limits import ResourceCapacityTimeout
 from ..core.tls import client_options
 
 VERSION = "5.2.5"
@@ -274,6 +275,8 @@ async def _install(manager, job: Dict[str, Any], spec: Dict[str, str]) -> None:
     except asyncio.CancelledError:
         manager.update_job(job, "interrupted", error="Server stopped; inspect the installation before retrying")
         raise
+    except ResourceCapacityTimeout as exc:
+        manager.update_job(job, "failed", error=str(exc))
     except NativeError as exc:
         manager.update_job(job, "failed", error=str(exc))
     except Exception as exc:

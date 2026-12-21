@@ -388,8 +388,8 @@ def publish_stage_outputs(db, project_id: str, state: dict, *,
     return records
 
 
-def _progress_message(project, elapsed: int) -> str:
-    """Compact heartbeat for a long model call; never emits credential data."""
+def _progress_message(project, elapsed: int, active_calls: list[dict] | None = None) -> str:
+    """Compact heartbeat for a long call; never emits prompts or credential data."""
     def field(obj, key, default=None):
         return obj.get(key, default) if isinstance(obj, dict) else getattr(obj, key, default)
 
@@ -415,6 +415,25 @@ def _progress_message(project, elapsed: int) -> str:
         for key in ("turns", "tokens", "seconds"):
             if usage.get(key) is not None:
                 parts.append(f"{key}={usage[key]}")
+    for call in (active_calls or [])[:3]:
+        if not isinstance(call, dict):
+            continue
+        agent = str(call.get("agent_id") or "unknown").replace(" ", "_")[:80]
+        kind = str(call.get("kind") or "model").replace(" ", "_")[:80]
+        try:
+            age = max(0, int(time.time() - float(call.get("started_at") or time.time())))
+        except (TypeError, ValueError, OverflowError):
+            age = 0
+        activity_type = str(call.get("activity_type") or "model").replace(" ", "_")[:32]
+        identity = f"{agent}/{kind}" if activity_type == "model" else f"{activity_type}/{agent}/{kind}"
+        label = f"in_flight={identity} age={age}s"
+        try:
+            timeout = float(call.get("timeout_seconds"))
+        except (TypeError, ValueError):
+            timeout = 0
+        if timeout > 0:
+            label += f" deadline={timeout:g}s"
+        parts.append(label)
     return "[live-project] heartbeat: " + " | ".join(parts)
 
 
@@ -426,6 +445,7 @@ async def _run_with_heartbeats(service, project_id: str, *, interval: float = HE
     runner = (service.run_project_blocking(project_id, plan=plan)
               if plan is not None else service.run_project_blocking(project_id))
     task = asyncio.create_task(runner)
+    from ai_company.core.activity import get_activity_tracker
     started = time.monotonic()
     announcements = stage_announcements if stage_announcements is not None else set()
     try:
@@ -436,7 +456,8 @@ async def _run_with_heartbeats(service, project_id: str, *, interval: float = HE
             elapsed = int(time.monotonic() - started)
             try:
                 project = service.get_project(project_id)
-                message = _progress_message(project, elapsed) if project else (
+                active_calls = get_activity_tracker().snapshot(project_id)
+                message = _progress_message(project, elapsed, active_calls=active_calls) if project else (
                     f"[live-project] heartbeat: elapsed={elapsed}s | project record unavailable")
                 if project:
                     metadata = (project.get("metadata", {}) if isinstance(project, dict)

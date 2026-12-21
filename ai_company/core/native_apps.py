@@ -21,6 +21,7 @@ from typing import Annotated, Any, Dict, List, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..models import AgentStatus, ProjectStatus, new_id, now_ts
+from .resource_limits import ResourceCapacityTimeout
 
 MAX_JOB_SECONDS = 300
 
@@ -309,6 +310,8 @@ class NativeManager:
         except asyncio.CancelledError:
             self.update_job(job, "interrupted", error="Server stopped; the host process may not have stopped completely")
             raise
+        except ResourceCapacityTimeout as exc:
+            self.update_job(job, "failed", error=str(exc))
         except NativeError as exc:
             self.update_job(job, "failed", error=str(exc))
         except Exception as exc:

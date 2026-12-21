@@ -30,8 +30,8 @@ from ..core.evaluation import (MAX_REVIEW_ARTIFACT_CHARS, grade_goals, model_rev
                                normalize_goals, review_artifact_excerpt, review_gate_reasons,
                                review_verdict)
 from ..core.integrations import Integrations
-from ..core.llm import (build_llm, call_llm, extract_body, model_output_truncated, parse_json,
-                        safe_model_error)
+from ..core.llm import (ModelCallTimeout, build_llm, call_llm, extract_body,
+                        model_output_truncated, parse_json, safe_model_error)
 from ..core.prompt_limits import WORKSPACE_MESSAGE_LIMIT
 from ..models import AgentStatus, Artifact, Evaluation, Message, Project, ProjectStatus, Room, Task, TaskStatus, now_ts
 from .workspace_bridge import WorkspaceBridge, WorkspaceBridgeError
@@ -499,8 +499,10 @@ class WorkspaceAgentRun:
                     [{"role": "system", "content": agent.system_prompt}, {"role": "user", "content": user_prompt}],
                     temperature=cfg.temperature if cfg.temperature is not None else round(agent.creativity * 2, 2),
                     max_tokens=max_output, json_mode=json_mode, agent_id=agent_id,
-                    project_id=self.project.project_id, kind=f"workspace_{kind}", retries=0, preflight=preflight),
-                    timeout=self.settings.llm_timeout)
+                    project_id=self.project.project_id, kind=f"workspace_{kind}", retries=0, preflight=preflight))
+            except ModelCallTimeout as exc:
+                self.budget.stop_reason = str(exc)
+                raise WorkspaceAgentsError(self.budget.stop_reason) from exc
             except asyncio.TimeoutError as exc:
                 self.budget.stop_reason = f"time budget exhausted ({self.budget.max_seconds}s)"
                 raise WorkspaceAgentsError(self.budget.stop_reason) from exc

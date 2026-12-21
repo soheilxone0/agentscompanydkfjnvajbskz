@@ -11,7 +11,9 @@ import json
 import logging
 from typing import Any, Callable, Dict, Optional
 
-from ..core.llm import build_llm, call_llm, model_output_truncated, parse_json, resolve_model_config, safe_model_error
+from ..core.llm import (ModelCallTimeout, build_llm, call_llm,
+                        model_output_truncated, parse_json, resolve_model_config,
+                        safe_model_error)
 from ..models import AgentProfile, AgentStatus, EvolutionRecord, Project, now_ts
 from ..strategies import STRATEGIES
 from .evolution import ReflectionStopped, _claim_valid, _configuration
@@ -284,9 +286,13 @@ class ManagementEngine:
         except ReflectionStopped:
             self._finish(attempt, "error", "Workspace review stopped")
             raise
+        except ModelCallTimeout as exc:
+            reason = str(exc)[:300]
+            self._finish(attempt, "error", reason)
+            return {"status": "error", "updated": [], "reason": reason}
         except asyncio.TimeoutError:
             self._finish(attempt, "error", "CEO review timed out; provider usage may be unknown")
-            return {"status": "error", "updated": [], "reason": "CEO review timed out"}
+            return {"status": "error", "updated": [], "reason": "CEO review timed out; provider usage may be unknown"}
         except Exception as exc:
             reason = str(exc) if isinstance(exc, ReadinessError) else f"CEO review failed ({type(exc).__name__})"
             self._finish(attempt, "invalid" if isinstance(exc, ReadinessError) else "error", reason)

@@ -102,6 +102,17 @@ def test_thresholds_unknowns_disk_network_and_memory_percent_fail_closed(company
 
 
 @pytest.mark.asyncio
+async def test_resource_capacity_wait_has_a_hard_deadline(company, monkeypatch):
+    from ai_company.core.resource_limits import ResourceCapacityTimeout, ResourcePolicy
+
+    resources = company["service"].resources
+    resources.policy = ResourcePolicy(memory_mib=128, hard_enabled=False)
+    monkeypatch.setattr(resources, "snapshot", lambda: {"blocked": True})
+    with pytest.raises(ResourceCapacityTimeout, match="next operation did not start"):
+        await resources.wait_for_capacity(timeout=0.02)
+
+
+@pytest.mark.asyncio
 async def test_gate_waits_then_resumes_and_cancelled_wait_is_not_a_model_call(company, monkeypatch):
     from ai_company.core.llm import LLMResponse, call_llm
     service = company["service"]
@@ -129,6 +140,36 @@ async def test_gate_waits_then_resumes_and_cancelled_wait_is_not_a_model_call(co
     with pytest.raises(asyncio.TimeoutError):
         await asyncio.wait_for(call_llm(llm, [{"role": "user", "content": "hello"}], retries=0), 0.15)
     assert llm.calls == 1 and service.db.usage_totals()["calls"] == 1
+
+
+@pytest.mark.asyncio
+async def test_capacity_wait_timeout_is_bounded_and_records_no_provider_usage(company, monkeypatch):
+    from ai_company.core.llm import ModelCallTimeout, call_llm
+
+    service = company["service"]
+    project = service.create_project(goal="A capacity wait must be bounded")
+    entered = asyncio.Event()
+
+    async def blocked_capacity():
+        entered.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(service.resources, "wait_for_capacity", blocked_capacity)
+
+    class Model:
+        db, provider, model, timeout = service.db, "test", "capacity", 0.02
+        calls = 0
+        async def chat(self, *_args, **_kwargs):
+            self.calls += 1
+            raise AssertionError("a provider request must not be sent while capacity is blocked")
+
+    llm = Model()
+    with pytest.raises(ModelCallTimeout, match="no provider request was sent") as raised:
+        await call_llm(llm, [{"role": "user", "content": "wait for capacity"}],
+                       project_id=project.project_id, retries=0)
+    assert entered.is_set() and raised.value.phase == "resource_capacity"
+    assert llm.calls == 0
+    assert service.db.list_usage(project.project_id) == []
 
 
 @pytest.mark.asyncio

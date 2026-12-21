@@ -42,20 +42,59 @@ def test_default_and_explicit_environment_output_limit(monkeypatch):
     assert Settings().llm_max_tokens == 1
 
 
-def test_model_request_timeout_accepts_explicit_unlimited(monkeypatch):
+def test_unlimited_project_setting_keeps_a_finite_per_call_model_deadline(monkeypatch):
     from ai_company.core.config import Settings
-    from ai_company.core.llm import OpenAICompatibleLLM
+    from ai_company.core.llm import MAX_LLM_CALL_SECONDS, OpenAICompatibleLLM, effective_llm_timeout
 
     monkeypatch.delenv("COMPANY_LLM_TIMEOUT", raising=False)
     assert Settings().llm_timeout == 90.0
     monkeypatch.setenv("COMPANY_LLM_TIMEOUT", "unlimited")
     settings = Settings()
-    assert settings.llm_timeout is None
+    assert settings.llm_timeout is None  # the project-level preference remains explicit
     llm = OpenAICompatibleLLM("test-model", "https://example.invalid/v1", timeout=settings.llm_timeout)
-    assert llm.timeout is None  # httpx interprets None as no transport deadline
+    assert llm.timeout == MAX_LLM_CALL_SECONDS
+    assert effective_llm_timeout(900) == MAX_LLM_CALL_SECONDS
+    assert effective_llm_timeout(float("inf")) == MAX_LLM_CALL_SECONDS
+    assert effective_llm_timeout(12) == 12
 
 
 @pytest.mark.asyncio
+async def test_direct_model_adapter_request_has_an_absolute_deadline(monkeypatch):
+    import asyncio
+    from ai_company.core.llm import OpenAICompatibleLLM, safe_model_error
+
+    class StuckClient:
+        async def __aenter__(self): return self
+        async def __aexit__(self, *_args): return False
+        async def post(self, *_args, **_kwargs):
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr("httpx.AsyncClient", lambda *_a, **_k: StuckClient())
+    model = OpenAICompatibleLLM("slow", "https://example.invalid/v1", timeout=0.02)
+    result = await asyncio.wait_for(
+        model.chat([{"role": "user", "content": "wait forever"}]), timeout=0.5)
+    assert safe_model_error(result.error) == "ReadTimeout"
+
+
+@pytest.mark.asyncio
+@pytest.mark.asyncio
+async def test_anthropic_adapter_request_has_an_absolute_deadline(monkeypatch):
+    import asyncio
+    from ai_company.core.llm import AnthropicLLM, safe_model_error
+
+    class StuckClient:
+        async def __aenter__(self): return self
+        async def __aexit__(self, *_args): return False
+        async def post(self, *_args, **_kwargs):
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr("httpx.AsyncClient", lambda *_a, **_k: StuckClient())
+    model = AnthropicLLM("slow", "test-key", base_url="https://example.invalid/v1", timeout=0.02)
+    result = await asyncio.wait_for(
+        model.chat([{"role": "user", "content": "wait forever"}]), timeout=0.5)
+    assert safe_model_error(result.error) == "ReadTimeout"
+
+
 @pytest.mark.parametrize("configured,expected", [(None, 8192), (300, 300), (4096, 4096), (16000, 16000)])
 async def test_readiness_answer_and_review_honor_effective_output_limit(company, monkeypatch, configured, expected):
     import ai_company.org.readiness as module

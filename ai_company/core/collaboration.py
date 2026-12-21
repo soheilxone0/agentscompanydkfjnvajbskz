@@ -39,6 +39,7 @@ from ..models import (
 from ..org.directory import AgentDirectory, get_directory
 from ..org.evolution import EvolutionEngine
 from ..org.staffing import StaffingConflict, apply_document_staffing, proposed_roles
+from .activity import track_operation
 from .bus import EventBus, IntentTracker, get_bus, get_tracker
 from .config import Settings, get_settings
 from .db import Database, get_db
@@ -46,8 +47,9 @@ from .knowledge import KnowledgeBase, get_knowledge
 from .evaluation import (grade_goals, model_review_verdict, normalize_goals, review_chunks,
                          review_gate_reasons, review_verdict)
 from .integrations import Integrations
-from .llm import (LLMResponse, build_llm, call_llm, extract_body, model_output_truncated,
-                  parse_json, resolve_model_config, safe_model_error)
+from .llm import (MAX_LLM_CALL_SECONDS, LLMResponse, ModelCallTimeout, build_llm,
+                  call_llm, extract_body, model_output_truncated, parse_json,
+                  resolve_model_config, safe_model_error)
 
 logger = logging.getLogger(__name__)
 
@@ -459,7 +461,8 @@ class CollaborationEngine:
             return "", []
         evidence = await research_loop.gather(
             plan, db=self.db, request=project.goal, research_request=project.goal,
-            require_web_research=required)
+            require_web_research=required, budget=budget,
+            agent_id=owner.agent_id, project_id=project.project_id)
         status = evidence.get("research_status") or "not_required"
         if (not required and not evidence.get("searched") and not evidence.get("read")
                 and not evidence.get("software_found") and not evidence.get("built")):
@@ -539,14 +542,23 @@ class CollaborationEngine:
                 context += "\nNo high-relevance exact source passage matched this turn; do not infer document support from the digest alone."
         return context
 
-    async def wait_for_resources(self, budget: BudgetState) -> None:
+    async def wait_for_resources(self, budget: BudgetState, *,
+                                 agent_id: Optional[str] = None,
+                                 project_id: Optional[str] = None) -> None:
         controller = getattr(self.db, "resource_controller", None)
         if controller is None:
             return
         try:
-            await budget.wait_for(controller.wait_for_capacity())
+            async with track_operation(
+                    "wait_for_model_capacity", agent_id=agent_id, project_id=project_id,
+                    timeout_seconds=MAX_LLM_CALL_SECONDS):
+                await budget.wait_for(controller.wait_for_capacity(), timeout=MAX_LLM_CALL_SECONDS)
         except asyncio.TimeoutError as exc:
-            budget.stop_reason = "Resource limits blocked work until its time budget expired"
+            if budget.seconds_left() <= 0:
+                budget.stop_reason = "Resource limits blocked work until its time budget expired"
+            else:
+                budget.stop_reason = (f"Resource limits blocked work for {MAX_LLM_CALL_SECONDS:g}s; "
+                                      "no model request was sent")
             raise GuardrailError(budget.stop_reason) from exc
 
     # =================================================================== turns
@@ -580,7 +592,8 @@ class CollaborationEngine:
         if stop:
             budget.stop_reason = stop
             raise GuardrailError(stop)
-        await self.wait_for_resources(budget)
+        await self.wait_for_resources(budget, agent_id=agent.agent_id,
+                                      project_id=project.project_id)
         # Reload each turn; an agent paused during a run must not be scheduled again.
         agent = self.directory.get(agent.agent_id)
         if agent.status != AgentStatus.ACTIVE:
@@ -802,7 +815,10 @@ Reply in the same language as the founder's request unless the founder requests 
                 max_tokens=max_output,
                 json_mode=json_mode, agent_id=agent.agent_id, project_id=project.project_id,
                 kind=purpose, retries=0, preflight=turn_preflight,
-            ), timeout=self.settings.llm_timeout)
+            ))
+        except ModelCallTimeout as exc:
+            budget.stop_reason = str(exc)
+            raise GuardrailError(budget.stop_reason) from exc
         except asyncio.TimeoutError as exc:
             budget.stop_reason = f"time budget exhausted ({budget.max_seconds}s)"
             raise GuardrailError(budget.stop_reason) from exc
@@ -863,7 +879,10 @@ Reply in the same language as the founder's request unless the founder requests 
                     max_tokens=max_output,
                     json_mode=json_mode, agent_id=agent.agent_id, project_id=project.project_id,
                     kind=purpose, retries=0, preflight=turn_preflight,
-                ), timeout=self.settings.llm_timeout)
+                ))
+            except ModelCallTimeout as exc:
+                budget.stop_reason = str(exc)
+                raise GuardrailError(budget.stop_reason) from exc
             except asyncio.TimeoutError as exc:
                 budget.stop_reason = f"time budget exhausted ({budget.max_seconds}s)"
                 raise GuardrailError(budget.stop_reason) from exc
@@ -1133,7 +1152,7 @@ Reply in the same language as the founder's request unless the founder requests 
                            budget: BudgetState, *, checkpoint: Optional[Callable[[], None]] = None,
                            workspace_run_id: Optional[str] = None) -> Dict[str, Any]:
         self._ensure_project_not_cancelled(project.project_id)
-        await self.wait_for_resources(budget)
+        await self.wait_for_resources(budget, project_id=project.project_id)
         ceo = self.directory.get_ceo()
         ceo_readiness = await self.ensure_ready(ceo.agent_id, project, budget, checkpoint=checkpoint,
                                                 workspace_run_id=workspace_run_id)
@@ -1329,7 +1348,10 @@ keep each task description under 20 words. Return valid JSON without comments.""
                         max_tokens=output_limit, json_mode=True,
                         agent_id=ceo.agent_id, project_id=project.project_id, kind="plan", retries=0,
                         preflight=planning_preflight,
-                    ), timeout=self.settings.llm_timeout)
+                    ))
+                except ModelCallTimeout as exc:
+                    budget.stop_reason = str(exc)
+                    raise GuardrailError(budget.stop_reason) from exc
                 except asyncio.TimeoutError as exc:
                     budget.stop_reason = f"time budget exhausted ({budget.max_seconds}s)"
                     raise GuardrailError(budget.stop_reason) from exc

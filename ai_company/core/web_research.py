@@ -41,6 +41,10 @@ SEARCH_ENGINES = (
 MAX_SEARCH_BYTES = 1_000_000
 MAX_PAGE_BYTES = 1_500_000
 MAX_RESULTS = 10
+DNS_LOOKUP_TIMEOUT_SECONDS = 5.0
+SEARCH_ENGINE_TIMEOUT_SECONDS = 15.0
+WEB_OPERATION_TIMEOUT_SECONDS = 45.0
+SEARCH_OPERATION_TIMEOUT_SECONDS = SEARCH_ENGINE_TIMEOUT_SECONDS * len(SEARCH_ENGINES)
 
 
 class WebResearchError(ValueError):
@@ -159,7 +163,11 @@ def _clean_url(url: str) -> str:
 
 async def _validate_public_host(host: str) -> set[str]:
     try:
-        addresses = await asyncio.to_thread(socket.getaddrinfo, host, 443, type=socket.SOCK_STREAM)
+        addresses = await asyncio.wait_for(
+            asyncio.to_thread(socket.getaddrinfo, host, 443, type=socket.SOCK_STREAM),
+            timeout=DNS_LOOKUP_TIMEOUT_SECONDS)
+    except asyncio.TimeoutError as exc:
+        raise WebResearchError("The public host lookup timed out") from exc
     except OSError as exc:
         raise WebResearchError("The public host could not be resolved") from exc
     ips = {item[4][0].split("%", 1)[0] for item in addresses}
@@ -183,6 +191,17 @@ def _connected_peer(response: httpx.Response) -> str | None:
 
 
 async def _download_response(url: str, *, max_bytes: int, accept: str) -> tuple[bytes, str, str]:
+    """Bound DNS, connection, and the full body read by one wall-clock limit."""
+    try:
+        return await asyncio.wait_for(
+            _download_response_inner(url, max_bytes=max_bytes, accept=accept),
+            timeout=WEB_OPERATION_TIMEOUT_SECONDS)
+    except asyncio.TimeoutError as exc:
+        raise WebResearchError(
+            f"The public web request exceeded {WEB_OPERATION_TIMEOUT_SECONDS:g}s") from exc
+
+
+async def _download_response_inner(url: str, *, max_bytes: int, accept: str) -> tuple[bytes, str, str]:
     url = _clean_url(url)
     host = urlsplit(url).hostname or ""
     allowed_ips = await _validate_public_host(host)
@@ -242,12 +261,16 @@ async def search_web(query: str, *, limit: int = 8) -> dict[str, Any]:
 
     for engine in SEARCH_ENGINES:
         try:
-            async with httpx.AsyncClient(**client_options({"timeout": httpx.Timeout(15.0), "follow_redirects": False, "headers": {"User-Agent": "Ravinqa-WebResearch/1.0", "Accept": "text/html"}})) as client:
+            async with httpx.AsyncClient(**client_options({"timeout": httpx.Timeout(SEARCH_ENGINE_TIMEOUT_SECONDS), "follow_redirects": False, "headers": {"User-Agent": "Ravinqa-WebResearch/1.0", "Accept": "text/html"}})) as client:
                 if engine["method"] == "post":
-                    attempt = await client.post(engine["url"], data={engine["param"]: clean})
+                    attempt = await asyncio.wait_for(
+                        client.post(engine["url"], data={engine["param"]: clean}),
+                        timeout=SEARCH_ENGINE_TIMEOUT_SECONDS)
                 else:
-                    attempt = await client.get(engine["url"], params={engine["param"]: clean})
-        except httpx.HTTPError as exc:
+                    attempt = await asyncio.wait_for(
+                        client.get(engine["url"], params={engine["param"]: clean}),
+                        timeout=SEARCH_ENGINE_TIMEOUT_SECONDS)
+        except (httpx.HTTPError, asyncio.TimeoutError) as exc:
             failures.append(f"{engine['id']}:{type(exc).__name__}")
             continue
         if attempt.status_code != 200 or len(attempt.content) > MAX_SEARCH_BYTES:

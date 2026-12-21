@@ -251,6 +251,49 @@ async def test_a_bounded_run_still_times_out_on_time():
 
 
 @pytest.mark.asyncio
+async def test_a_model_that_ignores_cancellation_cannot_hold_an_unbounded_project(company):
+    """Unlimited project budgets do not grant one provider call unlimited time.
+
+    The adapter deliberately swallows cancellation after its deadline. The
+    caller must still return promptly, mark usage as uncertain, and release the
+    live-activity ticket rather than waiting for adapter cleanup indefinitely.
+    """
+    from ai_company.core.activity import get_activity_tracker
+    from ai_company.core.llm import call_llm, safe_model_error
+
+    service = company["service"]
+    project = service.create_project(goal="A call must have its own deadline")
+    entered, cancelled, release, finished = (asyncio.Event() for _ in range(4))
+
+    class StubbornModel:
+        provider, model, db, timeout = "test", "stubborn", service.db, 0.03
+
+        async def chat(self, *_args, **_kwargs):
+            entered.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                cancelled.set()
+                await release.wait()
+                finished.set()
+                return LLMResponse(text="too late", provider=self.provider, model=self.model)
+
+    result = await asyncio.wait_for(call_llm(
+        StubbornModel(), [{"role": "user", "content": "never answer"}],
+        project_id=project.project_id, retries=0), timeout=1)
+    assert entered.is_set()
+    await asyncio.wait_for(cancelled.wait(), timeout=1)
+    assert safe_model_error(result.error) == "ReadTimeout"
+    assert result.raw["_company_timeout"] is True
+    usage = service.db.list_usage(project.project_id)
+    assert len(usage) == 1 and usage[0]["status"] == "timeout"
+    assert usage[0]["cost_usd"] is None  # the provider may still have processed it
+    assert get_activity_tracker().snapshot(project.project_id) == []
+    release.set()
+    await asyncio.wait_for(finished.wait(), timeout=1)
+
+
+@pytest.mark.asyncio
 async def test_a_known_window_is_used_before_the_request_is_sent(company):
     """Learning is only useful if the next call starts inside the window.
 

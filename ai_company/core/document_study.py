@@ -15,7 +15,9 @@ from typing import Any, Dict, List, Optional
 
 from ..models import AgentStatus, Project, new_id, now_ts
 from .collaboration import BudgetState, GuardrailError, _NO_TOKEN_CAP
-from .llm import build_llm, call_llm, model_output_truncated, safe_model_error
+from .llm import (LLM_CALL_TIMEOUT_GRACE_SECONDS, ModelCallTimeout, build_llm,
+                 call_llm, effective_llm_timeout, model_output_truncated,
+                 safe_model_error)
 from .document_retry import (MAX_AUTOMATIC_RETRIES, RETRY_BACKOFF_SECONDS, account_response,
                              account_timeout, retryable_error)
 
@@ -301,6 +303,12 @@ class DocumentStudy:
                 if not picked:
                     raise StudyError("Document index is incomplete")
                 llm = build_llm(self.settings, cfg, db=self.db)
+                model_timeout = effective_llm_timeout(
+                    getattr(llm, "timeout", self.settings.llm_timeout))
+                try:
+                    llm.timeout = model_timeout
+                except (AttributeError, TypeError):
+                    pass
                 from ..org.readiness import ReadinessError
                 try:
                     self.service.engine.readiness.assert_ready(agent.agent_id, ready["assessment_id"])
@@ -374,12 +382,17 @@ class DocumentStudy:
                             max_tokens=max_output, json_mode=False,
                             agent_id=agent.agent_id, project_id=study.get("project_id") or None,
                             kind="document_study", retries=0, preflight=preflight),
-                            timeout=self.settings.llm_timeout)
+                            timeout=model_timeout + LLM_CALL_TIMEOUT_GRACE_SECONDS)
+                    except ModelCallTimeout as exc:
+                        raise StudyError(str(exc)) from None
                     except asyncio.TimeoutError:
-                        if not auto_retry or retries_for_batch >= MAX_AUTOMATIC_RETRIES:
-                            account_timeout(budget, reservation)
-                            raise StudyError("Model study timed out; the last batch was not advanced and may have been billed") from None
                         account_timeout(budget, reservation)
+                        if budget.seconds_left() <= 0:
+                            raise StudyError(
+                                "Project time budget expired during document study; "
+                                "the last batch was not advanced and may have been billed") from None
+                        if not auto_retry or retries_for_batch >= MAX_AUTOMATIC_RETRIES:
+                            raise StudyError("Model study timed out; the last batch was not advanced and may have been billed") from None
                         retries_for_batch += 1
                         study["automatic_retries"] = study.get("automatic_retries", 0) + 1
                         save_retry_state("waiting", "ReadTimeout")

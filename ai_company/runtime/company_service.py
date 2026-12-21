@@ -22,12 +22,14 @@ from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field
 
+from ..core.activity import track_operation
 from ..core.bus import get_bus
 from ..core.collaboration import (UNLIMITED, BudgetState, CollaborationEngine, GuardrailError,
                                   ModelRunError, get_engine)
 from ..core.config import Settings, get_settings
 from ..core.db import Database, get_db
 from ..core.knowledge import get_knowledge
+from ..core.llm import MAX_LLM_CALL_SECONDS
 from ..core.security import AccessDenied, AgentGuard, FounderAuth
 from ..models import (
     AgentProfile, AgentStatus, ApprovalRequest, Decision, DecisionStatus, Message, ModelConfig, Project,
@@ -381,9 +383,17 @@ class CompanyService:
             if plan is not None and (project.metadata.get("ceo_intake") or {}).get("document_id"):
                 raise GuardrailError("A supplied plan cannot bypass founder document processing")
             try:
-                await budget.wait_for(self.resources.wait_for_capacity())
+                async with track_operation(
+                        "wait_for_model_capacity", project_id=project.project_id,
+                        timeout_seconds=MAX_LLM_CALL_SECONDS):
+                    await budget.wait_for(self.resources.wait_for_capacity(), timeout=MAX_LLM_CALL_SECONDS)
             except asyncio.TimeoutError as exc:
-                raise GuardrailError("Resource limits blocked the project until its time budget expired") from exc
+                if budget.seconds_left() <= 0:
+                    reason = "Resource limits blocked the project until its time budget expired"
+                else:
+                    reason = (f"Resource limits blocked the project for {MAX_LLM_CALL_SECONDS:g}s; "
+                              "no model request was sent")
+                raise GuardrailError(reason) from exc
             if workspace_run_id:
                 runtime = WorkspaceAgentRun(self, project, budget, workspace_run_id)
                 self._workspace_runtimes[project.project_id] = runtime

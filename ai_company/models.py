@@ -412,7 +412,7 @@ class UsageRecord(BaseModel):
     estimated: bool = False
     # An interrupted/failed call may have unknown billable usage even when its
     # recorded token fields are zero; old rows without this field are unknown.
-    status: str = "completed"  # completed | error | cancelled
+    status: str = "completed"  # completed | error | timeout | cancelled
     created_at: int = Field(default_factory=now_ts)
 
 

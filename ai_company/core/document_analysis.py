@@ -14,7 +14,9 @@ from typing import Any, Dict, List
 
 from .collaboration import _NO_TOKEN_CAP
 from .document_study import StudyError
-from .llm import build_llm, call_llm, model_output_truncated, safe_model_error
+from .llm import (LLM_CALL_TIMEOUT_GRACE_SECONDS, ModelCallTimeout, build_llm,
+                 call_llm, effective_llm_timeout, model_output_truncated,
+                 safe_model_error)
 from .document_retry import (MAX_AUTOMATIC_RETRIES, RETRY_BACKOFF_SECONDS, account_response,
                              account_timeout, retryable_error)
 from ..models import now_ts
@@ -204,6 +206,12 @@ async def planning_digest(manager, study_id: str, budget, ready: dict, *, checkp
                 agent = manager.service.directory.get(study["agent_id"])
                 cfg = manager.service.engine._model_config(agent)
                 llm = build_llm(manager.settings, cfg, db=manager.db)
+                model_timeout = effective_llm_timeout(
+                    getattr(llm, "timeout", manager.settings.llm_timeout))
+                try:
+                    llm.timeout = model_timeout
+                except (AttributeError, TypeError):
+                    pass
 
                 def preflight():
                     assert_complete_current(manager, study_id, guard=guard, ready=ready)
@@ -230,9 +238,16 @@ async def planning_digest(manager, study_id: str, budget, ready: dict, *, checkp
                              {"role": "user", "content": prompt}],
                             max_tokens=max_output, json_mode=False, agent_id=agent.agent_id,
                             project_id=study["project_id"], kind="document_synthesis", retries=0,
-                            preflight=preflight), timeout=manager.settings.llm_timeout)
+                            preflight=preflight),
+                            timeout=model_timeout + LLM_CALL_TIMEOUT_GRACE_SECONDS)
+                    except ModelCallTimeout as exc:
+                        raise StudyError(str(exc)) from None
                     except asyncio.TimeoutError:
                         account_timeout(budget, reservation)
+                        if budget.seconds_left() <= 0:
+                            raise StudyError(
+                                "Project time budget expired during document synthesis; "
+                                "the call may have been billed") from None
                         if not auto_retry or retries >= MAX_AUTOMATIC_RETRIES:
                             raise StudyError("Document synthesis timed out; this call may have been billed") from None
                         retries += 1

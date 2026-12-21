@@ -21,7 +21,9 @@ from ..strategies import (MAX_ACTIVE_STRATEGIES, MAX_LEARNED_PRACTICES, STRATEGI
 from ..core.bus import EventBus, IntentTracker, get_tracker
 from ..core.config import Settings, get_settings
 from ..core.db import Database, get_db
-from ..core.llm import build_llm, call_llm, model_output_truncated, parse_json, resolve_model_config, safe_model_error
+from ..core.llm import (ModelCallTimeout, build_llm, call_llm,
+                        model_output_truncated, parse_json, resolve_model_config,
+                        safe_model_error)
 from .directory import AgentDirectory
 from .prompt_context import evidence_excerpt, fit_evidence_prompt
 
@@ -407,9 +409,12 @@ class EvolutionEngine:
         except ReflectionStopped:
             self._finish_attempt(attempt, "error", "Workspace reflection stopped")
             raise
+        except ModelCallTimeout as exc:
+            self._finish_attempt(attempt, "error", str(exc)[:300])
+            raise ReflectionStopped(str(exc)) from None
         except asyncio.TimeoutError:
-            self._finish_attempt(attempt, "error", "reflection timed out")
-            raise ReflectionStopped("reflection timed out") from None
+            self._finish_attempt(attempt, "error", "reflection timed out; provider usage may be unknown")
+            raise ReflectionStopped("reflection timed out; provider usage may be unknown") from None
         except Exception as exc:
             # Only the class name used to be logged, so a TypeError inside
             # reflection was undebuggable from the outside: the founder saw

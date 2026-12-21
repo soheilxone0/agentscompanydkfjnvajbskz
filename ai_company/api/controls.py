@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field, SecretStr
 from ..core.bus import get_bus
 from ..core.evaluation import normalize_goals
 from ..core.integrations import Integrations, validate_app_url
-from ..core.llm import (build_llm, call_llm, model_credential_audience, model_output_truncated,
+from ..core.llm import (ModelCallTimeout, build_llm, call_llm, model_credential_audience, model_output_truncated,
                         normalize_model_api_key, parse_json, resolve_model_config, safe_model_error,
                         safe_model_error_code, validate_base_url)
 from ..core.resource_limits import ResourcePolicy
@@ -125,6 +125,8 @@ Recommend missing roles only; do not claim they have been hired. The founder mus
                                     max_tokens=cfg.max_tokens or settings.llm_max_tokens, json_mode=True, agent_id=ceo.agent_id,
                                     kind="company_proposal", retries=0, preflight=preflight)
             preflight()
+        except ModelCallTimeout as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         except (ValueError, VaultError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         if result.error:
@@ -384,6 +386,8 @@ Recommend missing roles only; do not claim they have been hired. The founder mus
             limit = cfg.max_tokens or settings.llm_max_tokens
             result = await call_llm(llm, [{"role": "user", "content": "Reply with a short greeting."}],
                                     max_tokens=limit, agent_id=payload.agent_id, kind="connection_test", retries=0)
+        except ModelCallTimeout as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         except (DirectoryError, ValueError, VaultError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         # Judged by the endpoint's finish reason and an empty answer, not by

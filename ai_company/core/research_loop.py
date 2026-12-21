@@ -14,14 +14,19 @@ the system decides what counts as evidence.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
-from .agent_tools import (ResearchError, find_software, install_package,
-                          software_versions, web_read, web_search)
-from .llm import call_llm, parse_json, safe_model_error
+from .activity import track_operation
+from .agent_tools import (MAX_TOOL_OPERATION_SECONDS, SOFTWARE_LOOKUP_TIMEOUT_SECONDS,
+                          SOFTWARE_VERSION_TIMEOUT_SECONDS, ResearchError, find_software,
+                          install_package, software_versions, web_read, web_search)
+from .llm import (LLM_CALL_TIMEOUT_GRACE_SECONDS, call_llm,
+                  effective_llm_timeout, parse_json, safe_model_error)
+from .web_research import SEARCH_OPERATION_TIMEOUT_SECONDS, WEB_OPERATION_TIMEOUT_SECONDS
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +38,53 @@ MAX_BUILDS = 1            # one real build attempt per pass
 EVIDENCE_CHARS = 4000     # useful page evidence per source without tiny excerpts
 MIN_REQUIRED_PAGE_READS = 2  # a required research pass needs more than search snippets
 MIN_READABLE_PAGE_CHARS = 80  # reject shells, blocked pages and empty extraction
+
+
+class ResearchOperationTimeout(TimeoutError):
+    """A named search, page, or software operation exceeded its deadline."""
+
+
+def _budget_seconds_left(budget) -> float:
+    if budget is None:
+        return float("inf")
+    try:
+        return float(budget.seconds_left())
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return float("inf")
+
+
+def _operation_failure(label: str, exc: Exception) -> str:
+    if isinstance(exc, ResearchOperationTimeout):
+        return f"{label}:timeout:{str(exc)[:120]}"
+    if type(exc).__name__ == "WebResearchError":
+        return f"{label}:WebResearchError:{str(exc)[:120]}"
+    return f"{label}:{type(exc).__name__}"
+
+
+async def _run_research_operation(operation: Callable[[], Any], *, kind: str,
+                                  timeout_seconds: float, budget=None,
+                                  agent_id: str = "", project_id: str = ""):
+    """Track and await one tool call under both its own and project deadlines."""
+    timeout = max(0.001, float(timeout_seconds))
+    project_remaining = _budget_seconds_left(budget)
+    if project_remaining <= 0:
+        raise ResearchOperationTimeout(f"Project time budget expired before {kind}")
+    visible_timeout = min(timeout, project_remaining)
+    async with track_operation(kind, agent_id=agent_id or None,
+                               project_id=project_id or None,
+                               timeout_seconds=visible_timeout):
+        try:
+            awaitable = operation()
+            if budget is not None and hasattr(budget, "wait_for"):
+                return await budget.wait_for(awaitable, timeout=timeout)
+            return await asyncio.wait_for(awaitable, timeout=timeout)
+        except asyncio.TimeoutError as exc:
+            if _budget_seconds_left(budget) <= 0:
+                reason = f"Project time budget expired during {kind}"
+            else:
+                reason = f"{kind} exceeded its {timeout:g}s deadline"
+            raise ResearchOperationTimeout(reason) from exc
+
 
 PLANNER_INSTRUCTION = """You are about to write the {unit} deliverable.
 
@@ -256,11 +308,23 @@ async def plan_research(llm, *, unit: str, context: str, budget=None,
         research_requirement="MANDATORY" if required else "not mandatory",
         context=(context or "")[:6000])
     try:
-        response = await call_llm(llm, [{"role": "user", "content": prompt}],
-                                  temperature=0.2, max_tokens=2048, json_mode=True,
-                                  agent_id=agent_id, project_id=project_id,
-                                  kind="research_plan", retries=0)
+        request_call = call_llm(llm, [{"role": "user", "content": prompt}],
+                                temperature=0.2, max_tokens=2048, json_mode=True,
+                                agent_id=agent_id, project_id=project_id,
+                                kind="research_plan", retries=0)
+        model_timeout = effective_llm_timeout(getattr(llm, "timeout", None))
+        caller_timeout = model_timeout + LLM_CALL_TIMEOUT_GRACE_SECONDS
+        if budget is not None and hasattr(budget, "wait_for"):
+            response = await budget.wait_for(request_call, timeout=caller_timeout)
+        else:
+            response = await asyncio.wait_for(request_call, timeout=caller_timeout)
+    except asyncio.CancelledError:
+        if budget is not None:
+            budget.turns += 1
+        raise
     except Exception as exc:
+        if budget is not None:
+            budget.turns += 1
         logger.info("Research planning failed (%s)", type(exc).__name__)
         # An explicit research task still gets a request-derived query. For
         # ordinary work, a planner failure remains an empty optional plan.
@@ -335,9 +399,14 @@ async def gather(plan: Dict[str, Any], *, db=None, llm=None, request: str = "",
     search_source_by_url: Dict[str, Dict[str, Any]] = {}
     for query in queries:
         try:
-            found = await web_search(query)
+            found = await _run_research_operation(
+                lambda: web_search(query), kind="research_web_search",
+                timeout_seconds=SEARCH_OPERATION_TIMEOUT_SECONDS, budget=budget,
+                agent_id=agent_id, project_id=project_id)
         except Exception as exc:
-            errors.append(f"search:{type(exc).__name__}")
+            errors.append(_operation_failure("search", exc))
+            if _budget_seconds_left(budget) <= 0:
+                break
             continue
         searches_completed += 1
         rows = (found.get("results") or []) if isinstance(found, dict) else []
@@ -361,12 +430,16 @@ async def gather(plan: Dict[str, Any], *, db=None, llm=None, request: str = "",
     # concluding that research is complete.
     fallback_query = _fallback_search_query(search_request)
     if (required and not search_page_urls and fallback_query
-            and fallback_query not in queries and len(queries) < MAX_QUERIES):
+            and fallback_query not in queries and len(queries) < MAX_QUERIES
+            and _budget_seconds_left(budget) > 0):
         fallback_used = True
         try:
-            found = await web_search(fallback_query)
+            found = await _run_research_operation(
+                lambda: web_search(fallback_query), kind="research_web_search",
+                timeout_seconds=SEARCH_OPERATION_TIMEOUT_SECONDS, budget=budget,
+                agent_id=agent_id, project_id=project_id)
         except Exception as exc:
-            errors.append(f"search:{type(exc).__name__}")
+            errors.append(_operation_failure("search", exc))
         else:
             searches_completed += 1
             rows = (found.get("results") or []) if isinstance(found, dict) else []
@@ -398,9 +471,12 @@ async def gather(plan: Dict[str, Any], *, db=None, llm=None, request: str = "",
         attempted_urls.add(url)
         read_attempts += 1
         try:
-            page = await web_read(url)
+            page = await _run_research_operation(
+                lambda: web_read(url), kind="research_page_read",
+                timeout_seconds=WEB_OPERATION_TIMEOUT_SECONDS, budget=budget,
+                agent_id=agent_id, project_id=project_id)
         except Exception as exc:
-            errors.append(f"read:{type(exc).__name__}")
+            errors.append(_operation_failure("read", exc))
             return False
         if not isinstance(page, dict):
             errors.append("read:invalid_response")
@@ -427,11 +503,11 @@ async def gather(plan: Dict[str, Any], *, db=None, llm=None, request: str = "",
         return True
 
     for url in planned_pages[:planned_page_limit]:
-        if read_attempts >= MAX_READS:
+        if read_attempts >= MAX_READS or _budget_seconds_left(budget) <= 0:
             break
         await read_source(url)
 
-    if required and search_page_urls:
+    if required and search_page_urls and _budget_seconds_left(budget) > 0:
         # Reserve up to two page reads for search-result discovery even when
         # direct seed pages already satisfy the minimum. Otherwise the code
         # reserved this budget on paper but only used it after a near-total
@@ -439,7 +515,8 @@ async def gather(plan: Dict[str, Any], *, db=None, llm=None, request: str = "",
         # successful but narrow seed set.
         search_read_limit = min(MIN_REQUIRED_PAGE_READS, MAX_READS - read_attempts)
         for url in search_page_urls:
-            if read_attempts >= MAX_READS or search_read_limit <= 0:
+            if (read_attempts >= MAX_READS or search_read_limit <= 0
+                    or _budget_seconds_left(budget) <= 0):
                 break
             was_new = url not in attempted_urls
             await read_source(url)
@@ -449,31 +526,52 @@ async def gather(plan: Dict[str, Any], *, db=None, llm=None, request: str = "",
     software: List[Dict[str, Any]] = []
     versions: List[Dict[str, Any]] = []
     for name in plan.get("software") or []:
+        if _budget_seconds_left(budget) <= 0:
+            break
         try:
-            found = await find_software(name)
-        except (ResearchError, Exception) as exc:
-            errors.append(f"software:{type(exc).__name__}")
+            found = await _run_research_operation(
+                lambda: find_software(name), kind="research_software_lookup",
+                timeout_seconds=SOFTWARE_LOOKUP_TIMEOUT_SECONDS, budget=budget,
+                agent_id=agent_id, project_id=project_id)
+        except Exception as exc:
+            errors.append(_operation_failure("software", exc))
+            if _budget_seconds_left(budget) <= 0:
+                break
         else:
+            for source_error in (found.get("source_errors") or [])[:6]:
+                errors.append(f"software_source:{str(source_error)[:100]}")
             for candidate in (found.get("candidates") or [])[:3]:
                 software.append(candidate)
         # A name match is not a version. Ask the sources what actually exists,
         # and keep the answer separate so a quote can be checked for a date.
         try:
-            checked = await software_versions(name)
+            checked = await _run_research_operation(
+                lambda: software_versions(name), kind="research_software_versions",
+                timeout_seconds=SOFTWARE_VERSION_TIMEOUT_SECONDS, budget=budget,
+                agent_id=agent_id, project_id=project_id)
         except Exception as exc:
-            errors.append(f"versions:{type(exc).__name__}")
+            errors.append(_operation_failure("versions", exc))
+            if _budget_seconds_left(budget) <= 0:
+                break
         else:
+            for source_error in (checked.get("source_errors") or [])[:6]:
+                errors.append(f"version_source:{str(source_error)[:100]}")
             for row in (checked.get("versions") or [])[:3]:
                 versions.append({**row, "checked_at": checked.get("checked_at")})
 
     installed: List[Dict[str, Any]] = []
     for name in plan.get("install") or []:
+        if _budget_seconds_left(budget) <= 0:
+            break
         try:
-            record = await install_package(name, db=db)
+            record = await _run_research_operation(
+                lambda: install_package(name, db=db), kind="research_package_install",
+                timeout_seconds=MAX_TOOL_OPERATION_SECONDS, budget=budget,
+                agent_id=agent_id, project_id=project_id)
         except ResearchError as exc:
             errors.append(f"install:{name}:{str(exc)[:120]}")
         except Exception as exc:
-            errors.append(f"install:{name}:{type(exc).__name__}")
+            errors.append(_operation_failure(f"install:{name}", exc))
         else:
             installed.append(record)
 

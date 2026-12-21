@@ -67,6 +67,20 @@ async def test_call_llm_tracker_tracks_a_real_inflight_adapter_call():
     assert get_activity_tracker().snapshot("project-test") == []
 
 
+@pytest.mark.asyncio
+async def test_tool_operation_activity_is_visible_only_while_the_operation_runs():
+    from ai_company.core.activity import get_activity_tracker, track_operation
+
+    async with track_operation("research_page_read", agent_id="researcher",
+                               project_id="project-tool", timeout_seconds=45):
+        active = get_activity_tracker().snapshot("project-tool")
+        assert len(active) == 1
+        assert active[0]["activity_type"] == "tool"
+        assert active[0]["kind"] == "research_page_read"
+        assert active[0]["timeout_seconds"] == 45
+    assert get_activity_tracker().snapshot("project-tool") == []
+
+
 def test_activity_api_requires_founder_auth_when_enabled(client, company):
     company["settings"].require_founder_token = True
     assert client.get("/api/activity").status_code == 403

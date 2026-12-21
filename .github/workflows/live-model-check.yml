@@ -181,12 +181,12 @@ jobs:
       PYTHONPATH: ${{ github.workspace }}
       COMPANY_LLM_PROVIDER: openai-compatible
       COMPANY_LLM_BASE_URL: https://api.tokenrouter.com/v1
-      # Ask for enough room for code; model timeouts and project budgets are
-      # disabled so a slow, still-running answer is not rejected as late.
-      # The founder approved 500,000 tokens as the cumulative project budget;
-      # each individual completion remains capped at the requested 35,000.
+      # The project has no cumulative wall-clock cap, but a single provider
+      # request is hard-limited to five minutes so an unresponsive endpoint
+      # cannot hold the runner indefinitely. The founder approved 500,000
+      # cumulative tokens; each completion remains capped at 35,000.
       COMPANY_LLM_MAX_TOKENS: "35000"
-      COMPANY_LLM_TIMEOUT: "unlimited"
+      COMPANY_LLM_TIMEOUT: "300"
       COMPANY_AGENT_RESEARCH: "1"
       COMPANY_MAX_ROUNDS: "-1"
       COMPANY_MAX_TURNS: "-1"

@@ -45,6 +45,8 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from .resource_limits import ResourceCapacityTimeout
+
 from ..models import AgentStatus, ProjectStatus, new_id, now_ts
 from ..core.tls import client_options
 
@@ -547,6 +549,8 @@ class MediaStudio:
             self.update_job(job, "interrupted",
                             error="Server stopped; the ComfyUI job may still be running on the host")
             raise
+        except ResourceCapacityTimeout as exc:
+            self.update_job(job, "failed", error=str(exc))
         except MediaError as exc:
             self.update_job(job, "failed", error=str(exc))
         except Exception as exc:

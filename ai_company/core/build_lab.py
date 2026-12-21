@@ -67,16 +67,29 @@ async def _call_build_model(llm, messages, *, budget, agent_id: str, project_id:
     is not a bad build: ask again with more output room, up to a hard ceiling,
     before the department spends another review round repeating the same call.
     """
-    from .llm import call_llm, reply_was_starved, safe_model_error
+    from .llm import (LLM_CALL_TIMEOUT_GRACE_SECONDS, call_llm,
+                      effective_llm_timeout, reply_was_starved,
+                      safe_model_error)
 
     retry = 0
     starved_retry = 0
     output_tokens = max(1, min(int(max_tokens), _BUILD_MAX_OUTPUT_TOKENS))
     while True:
-        response = await call_llm(
+        request_call = call_llm(
             llm, messages, temperature=temperature, max_tokens=output_tokens,
             json_mode=True, agent_id=agent_id, project_id=project_id,
             kind=kind, retries=0)
+        model_timeout = effective_llm_timeout(getattr(llm, "timeout", None))
+        caller_timeout = model_timeout + LLM_CALL_TIMEOUT_GRACE_SECONDS
+        try:
+            if budget is not None and hasattr(budget, "wait_for"):
+                response = await budget.wait_for(request_call, timeout=caller_timeout)
+            else:
+                response = await asyncio.wait_for(request_call, timeout=caller_timeout)
+        except (asyncio.TimeoutError, asyncio.CancelledError):
+            if budget is not None:
+                budget.turns += 1
+            raise
         if budget is not None:
             budget.tokens += response.tokens_in + response.tokens_out
             budget.turns += 1
